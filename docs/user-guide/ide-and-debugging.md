@@ -16,43 +16,25 @@ The extension in `editors/vscode/` provides:
 Configurable extension settings:
 
 - `eager.server.path`: Custom path/command for `eager-script-lsp` (defaults to `uv run eager-script-lsp`).
-- `eager.player.backend`: `pil` (default), `pyglet`, or `terminal`.
-- `eager.player.watch`: Enable hot-reload watcher (`true` by default).
+- `eager.player.backend`: `pyglet` (default) or `null`.
 
 ---
 
-## CLI Debugging & Inspection Tools
+## CLI Debugging & Verification Tools
 
-### Warp to a Scene
+### Validate Syntax, Reachability & Assets
 
-Jump directly to any scene label without replaying from the beginning:
-
-```bash
-uv run eager run my_story --warp shrine_twilight --skip-title
-```
-
-Add `--no-warp-sim` to skip state simulation when warping.
-
-### Live Hot-Reload
+Check your screenplay syntax, broken scene jumps, and referenced assets:
 
 ```bash
-uv run eager run my_story --watch
-```
-
-### Scene Graph & Topology
-
-Inspect scene entry points and export a Mermaid flowchart of your story:
-
-```bash
-uv run eager inspect my_story/main.es
-uv run eager graph my_story/main.es --format mermaid
+uv run eager check my_story --assets
 ```
 
 ### Headless Verification
 
-Run all choice paths or render frames headlessly in CI:
+Run all choice paths or simulate a headless playthrough in CI:
 
 ```bash
 uv run eager test-run my_story/main.es --all-paths
-uv run eager render my_story/main.es --auto-choose 0
+uv run eager run my_story/main.es --backend null --max-steps 50 --choice 0
 ```

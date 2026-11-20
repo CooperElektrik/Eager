@@ -52,4 +52,4 @@ Eager maintains clean domain exception hierarchies:
 
 ## Graphics layers
 
-Stage elements render in virtual coordinates; UI elements draw in window pixels. Backends (`pil`, `pyglet`, `miniaudio`) are optional lazy imports. Pillow-SIMD and regular Pillow are mutually exclusive; install the former via `scripts/install_pillow_simd.py`.
+Stage elements render in virtual coordinates; UI elements draw in window pixels. Backends (`pyglet`) are optional lazy imports; `NullRenderer` and `NullAudioBackend` are always available with zero external dependencies.

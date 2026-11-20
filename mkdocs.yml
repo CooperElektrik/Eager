@@ -88,7 +88,7 @@ nav:
     - Getting Started: user-guide/getting-started.md
     - Screenplay Syntax (.es): user-guide/screenplay-syntax.md
     - Staging, Visuals & Audio: user-guide/staging-and-effects.md
-    - Project, i18n & Distribution: user-guide/project-and-distribution.md
+    - Project & Distribution: user-guide/project-and-distribution.md
     - IDE & Debugging Workflow: user-guide/ide-and-debugging.md
   - Developer Guides:
     - Architecture & Design:

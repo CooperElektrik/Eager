@@ -4,11 +4,11 @@ Unified visual novel engine package (`import eager`).
 
 ## Layers
 
-- `eager.core` — dependency-free primitives, events, saves, state, assets, i18n
+- `eager.core` — dependency-free primitives, events, saves, state, assets
 - `eager.script` — dependency-free screenplay parser, AST, expressions, scene graph, validator, project config
-- `eager.vm` — headless `StoryVM` and catalog tools
-- `eager.stage` — `StageCompositor`, `StageDirector`, particles
-- `eager.ui` — `UIOverlay`, `ScreenManager`, `BasePlayer`, `PILPlayer`, `PygletPlayer`, `TerminalPlayer`
+- `eager.vm` — headless `StoryVM` and PRNG
+- `eager.stage` — `Stage`, `StageCompositor`, `StageDirector`
+- `eager.ui` — `UIOverlay`, `ScreenManager`, `BasePlayer`, `PygletPlayer`
 - `eager.session` — `GameSession` orchestrator
-- `eager.backends` — `NullRenderer`, `PILRenderer`, `PygletRenderer`, `NullAudioBackend`, `MiniaudioAudioBackend`, `PygletAudioBackend`
+- `eager.backends` — `NullRenderer`, `PygletRenderer`, `NullAudioBackend`, `PygletAudioBackend`
 - `eager.cli` — unified `eager` CLI

@@ -61,7 +61,7 @@ python packaging/build_export.py --platform debian --output dist/debian
 1. `build_export.py` invokes PyInstaller against `packaging/eager.spec`.
 2. PyInstaller produces a **one-file executable** (`eager` / `eager.exe`)
    that bundles the Python interpreter, all Eager packages, and the optional
-   renderer backends (Pyglet, PIL, miniaudio).
+   renderer backend (Pyglet).
 3. Data files (example assets, locales, demo story, template project) are
    copied alongside the executable so the runtime can access them as real
    files.

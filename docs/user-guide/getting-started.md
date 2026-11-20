@@ -2,19 +2,7 @@
 
 This guide walks you through creating, running, and validating your first visual novel with Eager.
 
-## 1. Verify Your Environment
-
-Before creating a project, check which rendering and audio backends are available:
-
-```bash
-uv run eager doctor
-```
-
-By default, Eager uses the software **PIL** renderer (`--backend pil`). For hardware-accelerated OpenGL rendering, ensure `pyglet` is installed and pass `--backend pyglet`.
-
----
-
-## 2. Create a New Project
+## 1. Create a New Project
 
 Scaffold a starter project:
 
@@ -22,17 +10,11 @@ Scaffold a starter project:
 uv run eager new my_story
 ```
 
-Or scaffold a copy of the full showcase demo (complete with backgrounds, sprites, and translations):
-
-```bash
-uv run eager new my_demo --demo
-```
-
 A new project has the following layout:
 
 ```text
 my_story/
-├── game.toml            # Project title, window size, theme, and entry script
+├── game.toml            # Project title, window size, and entry script
 ├── main.es              # Main screenplay file
 └── assets/
     ├── bg/              # Background images
@@ -42,36 +24,27 @@ my_story/
 
 ---
 
-## 3. Run Your Visual Novel
+## 2. Run Your Visual Novel
 
-Launch the project directory directly:
+Launch the project directory directly (defaults to the Pyglet OpenGL renderer):
 
 ```bash
 uv run eager run my_story
 ```
 
-For live authoring, enable **hot-reload** (`--watch`) so the game reloads automatically whenever you save `main.es`:
+You can also run a standalone `.es` file directly, or use the headless `null` backend:
 
 ```bash
-uv run eager run my_story --watch
-```
+# Graphical window (Pyglet)
+uv run eager run my_story/main.es
 
-You can also play a standalone `.es` file directly:
-
-```bash
-# Default graphical window (PIL)
-uv run eager play my_story/main.es
-
-# Hardware-accelerated OpenGL window
-uv run eager play my_story/main.es --backend pyglet
-
-# Terminal text mode (no graphics required)
-uv run eager play my_story/main.es --backend terminal
+# Headless simulation (no window required)
+uv run eager run my_story/main.es --backend null --max-steps 50
 ```
 
 ---
 
-## 4. Validate Before Sharing
+## 3. Validate Before Sharing
 
 Check your screenplay syntax, scene links, and referenced assets:
 

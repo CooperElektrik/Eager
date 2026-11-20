@@ -32,26 +32,19 @@ Full-featured Language Server Protocol (LSP 3.17+) server for Eager-Script (`.es
 ### 5. Semantic Tokens & Syntax Highlighting
 - Rich semantic classification for speakers, character aliases, emotion tags, built-in functions, directives, hook commands, and dialogue formatting tags.
 
-### 6. Code Lenses & Actions
-- **Warp & Play**: Launch interactive playthroughs directly from any scene heading within supported editor environments.
-
 ---
 
 ## Installation
 
 ```bash
-# Standalone installation
 pip install eager-script-lsp
-
-# As an extra from eager
-pip install 'eager[lsp]'
 ```
 
 ---
 
 ## Command-Line Usage
 
-The `eager-script-lsp` binary can be run standalone or through `eager lsp`:
+The `eager-script-lsp` binary can be run directly:
 
 ```bash
 # Display version information

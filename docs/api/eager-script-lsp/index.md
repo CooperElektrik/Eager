@@ -28,6 +28,4 @@ from eager_script_lsp.document import Document
     - [Diagnostics](features/diagnostics.md): Syntax and semantic error/warning reporting.
     - [Hover](features/hover.md): Hover documentation and variable/scene previews.
     - [Navigation](features/navigation.md): Definition jumping, reference finding, and symbol outline.
-    - [Code Lenses](features/lenses.md): In-editor scene jump references and action triggers.
-    - [Refactor](features/refactor.md): Safe symbol rename and code action assists.
     - [Semantic Tokens](features/tokens.md): Semantic tokenization for editor syntax highlighting.
