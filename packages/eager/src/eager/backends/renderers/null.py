@@ -70,6 +70,23 @@ class NullRenderer:
             self.draw_item(item)
         self.end_frame()
 
+    def play_video(self, asset_id: str, *, skippable: bool = True) -> bool:
+        """No-op video playback stub for headless mode."""
+        _ = (asset_id, skippable)
+        return False
+
+    def stop_video(self) -> None:
+        """No-op video stop stub for headless mode."""
+
+    def is_video_playing(self) -> bool:
+        """Headless renderer never blocks on video playback."""
+        return False
+
+    @property
+    def is_video_skippable(self) -> bool:
+        """Return whether an active video is skippable."""
+        return True
+
     def draw_rect(
         self,
         x: float,

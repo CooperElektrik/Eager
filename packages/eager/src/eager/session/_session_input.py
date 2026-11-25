@@ -195,6 +195,30 @@ def handle_input(session: GameSession, action: InputAction, **payload: Any) -> A
     if session.screens.is_active:
         return _handle_screen_input(session, action, payload)
 
+    renderer = session.renderer or getattr(session, "_last_renderer", None)
+    if renderer is not None and hasattr(renderer, "is_video_playing") and renderer.is_video_playing() is True:
+        if action in (InputAction.ADVANCE, InputAction.CONFIRM, InputAction.POINTER_CLICK, InputAction.CANCEL) and getattr(
+            renderer, "is_video_skippable", True
+        ):
+            renderer.stop_video()
+        return True
+
+    if getattr(session, "active_text_input", None) is not None:
+        if action == InputAction.CONFIRM:
+            return session.submit_text_input()
+        raw_key = str(payload.get("key", ""))
+        if raw_key == "backspace":
+            session.text_input_buffer = session.text_input_buffer[:-1]
+            return True
+        text_char = payload.get("text")
+        if isinstance(text_char, str) and text_char and text_char.isprintable():
+            max_len = session.active_text_input.max_length if session.active_text_input else 32
+            if len(session.text_input_buffer) < max_len:
+                session.text_input_buffer += text_char
+            return True
+        if action not in (InputAction.QUIT, InputAction.GAME_MENU):
+            return True
+
     if action == InputAction.SCROLL:
         dy = float(payload.get("dy", 0.0))
         if dy > 0:

@@ -142,11 +142,29 @@ class ChoicePromptEvent:
 
     options: tuple[ChoiceOption, ...]
     line_number: int
+    timeout: float | None = None
+    default_index: int = 0
 
     @property
     def type(self) -> str:
         """Event type identifier ('choice_prompt')."""
         return "choice_prompt"
+
+
+@dataclass(frozen=True, slots=True)
+class TextInputPromptEvent:
+    """Emitted when story progression pauses for player text input."""
+
+    var_name: str
+    prompt: str
+    default: str = ""
+    max_length: int = 32
+    line_number: int = 0
+
+    @property
+    def type(self) -> str:
+        """Event type identifier ('text_input_prompt')."""
+        return "text_input_prompt"
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,6 +216,7 @@ StoryEvent: TypeAlias = (
     | FreshBoxEvent
     | NarrationEvent
     | ChoicePromptEvent
+    | TextInputPromptEvent
     | HookEvent
     | SceneExitEvent
     | StoryEndEvent

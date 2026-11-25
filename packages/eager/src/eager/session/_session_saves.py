@@ -53,6 +53,12 @@ def restore_checkpoint(session: GameSession, checkpoint: Checkpoint) -> None:
         session.backlog.entries = session.backlog.entries[: checkpoint.backlog_len]
 
     session.active_choice_prompt = session.vm.pending_choice
+    session._choice_timeout_remaining = (
+        session.active_choice_prompt.timeout if session.active_choice_prompt is not None else None
+    )
+    session._choice_timeout_total = session._choice_timeout_remaining
+    session.active_text_input = getattr(session.vm, "pending_text_input", None)
+    session.text_input_buffer = session.active_text_input.default if session.active_text_input is not None else ""
     session.is_finished = session.vm.is_ended
     session.mode = "ended" if session.is_finished else "game"
 

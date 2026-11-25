@@ -66,10 +66,14 @@ class StageDirector:
         *,
         audio: AudioMixer | None = None,
         skip_mode_cb: Callable[[], bool] | None = None,
+        unlocks: Any | None = None,
+        video_cb: Callable[[str, bool], None] | None = None,
     ) -> None:
         self.compositor = compositor
         self.audio = audio
         self.skip_mode_cb = skip_mode_cb
+        self.unlocks = unlocks
+        self.video_cb = video_cb
         self.characters: dict[str, CharacterConfig] = {}
         self.scene_backgrounds: dict[str, tuple[str, str, float]] = {}
         self.ui_state: UIState = UIState()
@@ -216,6 +220,11 @@ class StageDirector:
         dispatcher.on_hook("fade_out")(_wrap_hook(self.handle_fade_out))
         dispatcher.on_hook("flash")(_wrap_hook(self.handle_flash))
         dispatcher.on_hook("shake")(_wrap_hook(self.handle_shake))
+        dispatcher.on_hook("camera")(_wrap_hook(self.handle_camera))
+        dispatcher.on_hook("video")(_wrap_hook(self.handle_video))
+        dispatcher.on_hook("unlock")(_wrap_hook(self.handle_unlock))
+        dispatcher.on_hook("achievement")(_wrap_hook(self.handle_achievement))
+        dispatcher.on_hook("crossfade_bgm")(_wrap_hook(self.handle_crossfade_bgm))
         dispatcher.on_hook("play")(_wrap_hook(self.handle_play))
         dispatcher.on_hook("stop")(_wrap_hook(self.handle_stop))
         dispatcher.on_hook("pause")(_wrap_hook(self.handle_pause))
@@ -521,6 +530,78 @@ class StageDirector:
         duration = parsed.get_float("duration", 0.3)
         self.compositor.shake(intensity=intensity, duration=duration)
 
+    def handle_camera(self, args: str) -> None:
+        """Handle `~ camera pan x=... y=... zoom=... duration=...` or `~ camera reset [duration=0.5]`."""
+        parsed = parse_hook_args(args)
+        action = (parsed.positional[0].lower() if parsed.positional else "pan").strip()
+        duration = parsed.get_float("duration", 0.5)
+        easing = parsed.get_str("easing", "ease_in_out_quad") or "ease_in_out_quad"
+        if action == "reset":
+            self.compositor.reset_camera(duration=duration, easing=easing)
+            return
+        x = parsed.get_float("x") if "x" in parsed.kwargs else None
+        y = parsed.get_float("y") if "y" in parsed.kwargs else None
+        zoom = parsed.get_float("zoom") if "zoom" in parsed.kwargs else None
+        self.compositor.set_camera(x=x, y=y, zoom=zoom, duration=duration, easing=easing)
+
+    def handle_video(self, args: str) -> None:
+        """Handle `~ video <asset_id> [skippable=true|false]`."""
+        parsed = parse_hook_args(args)
+        if not parsed.positional:
+            return
+        asset_id = parsed.positional[0]
+        skippable = parsed.get_bool("skippable", True)
+        if self.video_cb is not None:
+            self.video_cb(asset_id, skippable)
+
+    def handle_unlock(self, args: str) -> None:
+        """Handle `~ unlock <cg|track|scene|achievement> <id>`."""
+        if self.unlocks is None:
+            return
+        parsed = parse_hook_args(args)
+        if len(parsed.positional) < 2:
+            return
+        kind = parsed.positional[0].lower()
+        item_id = parsed.positional[1]
+        if kind == "cg":
+            self.unlocks.unlock_cg(item_id)
+        elif kind in ("track", "music", "bgm"):
+            self.unlocks.unlock_track(item_id)
+        elif kind == "scene":
+            self.unlocks.unlock_scene(item_id)
+        elif kind == "achievement":
+            self.unlocks.unlock_achievement(item_id)
+
+    def handle_achievement(self, args: str) -> None:
+        """Handle `~ achievement <id>`."""
+        if self.unlocks is None:
+            return
+        parsed = parse_hook_args(args)
+        if parsed.positional:
+            self.unlocks.unlock_achievement(parsed.positional[0])
+
+    def handle_crossfade_bgm(self, args: str) -> None:
+        """Handle `~ crossfade_bgm <asset_id> [duration=1.0] [volume=1.0]`."""
+        if self.audio is None:
+            return
+        parsed = parse_hook_args(args)
+        if not parsed.positional:
+            return
+        asset_id = parsed.positional[0]
+        duration = parsed.get_float("duration", 1.0)
+        volume = parsed.get_float("volume") if "volume" in parsed.kwargs else None
+        loop_start = parsed.get_float("loop_start") if "loop_start" in parsed.kwargs else None
+        loop_end = parsed.get_float("loop_end") if "loop_end" in parsed.kwargs else None
+        self.audio.crossfade_bgm(
+            asset_id,
+            duration=duration,
+            volume=volume,
+            loop_start=loop_start,
+            loop_end=loop_end,
+        )
+        if self.unlocks is not None:
+            self.unlocks.unlock_track(asset_id)
+
     def _is_skip_active(self) -> bool:
         if self.skip_mode_cb is not None:
             try:
@@ -582,6 +663,8 @@ class StageDirector:
             loop_start=loop_start,
             loop_end=loop_end,
         )
+        if target_channel == "music" and self.unlocks is not None:
+            self.unlocks.unlock_track(track)
 
     def handle_stop(self, args: str, channel: str | None = None) -> None:
         """Handle `~ stop channel [fade=X]` or `~ stop_<channel> [fade=X]`."""
@@ -786,8 +869,10 @@ class StageDirector:
             self.audio.stop("voice")
 
     def handle_scene_enter_event(self, event: SceneEnterEvent) -> None:
-        """Trigger registered background transitions when entering new scenes."""
+        """Trigger registered background transitions and unlock non-anonymous scenes."""
         scene_id = event.scene_id
+        if scene_id and self.unlocks is not None and "__anon_" not in scene_id:
+            self.unlocks.unlock_scene(scene_id)
         if scene_id and scene_id in self.scene_backgrounds:
             asset_id, trans, dur = self.scene_backgrounds[scene_id]
             logger.debug("Applying scene_bg %r for scene %r", asset_id, scene_id)

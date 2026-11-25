@@ -17,13 +17,16 @@ from eager.core.events import (
     SceneExitEvent,
     StoryEndEvent,
     StoryEvent,
+    TextInputPromptEvent,
 )
+from eager.core.i18n import TranslationTable, list_available_locales, load_locale_table
 from eager.core.input import InputAction, Keymap
 from eager.core.persistent import PersistentData
 from eager.core.preferences import Preferences
 from eager.core.saves import SaveManager
 from eager.core.state import Checkpoint, CheckpointHistory
 from eager.core.storage import get_default_save_dir
+from eager.core.unlocks import UnlockRegistry
 
 if TYPE_CHECKING:
     from eager.script.graph import SceneGraph
@@ -103,6 +106,7 @@ class GameSession:
         "append",
         "fresh_box",
         "choice_prompt",
+        "text_input_prompt",
         "story_end",
     })
 
@@ -179,6 +183,23 @@ class GameSession:
         self._persistent_dirty: bool = False
         self.preferences = Preferences.load(resolved_save_dir / "preferences.json")
         self.save_manager = SaveManager(resolved_save_dir)
+        self.unlocks = UnlockRegistry(self.persistent)
+        self.locales_dir: Path | None = None
+        if self.asset_dir is not None:
+            cand_loc = self.asset_dir.parent / "locales"
+            if cand_loc.is_dir():
+                self.locales_dir = cand_loc
+            elif (self.asset_dir / "locales").is_dir():
+                self.locales_dir = self.asset_dir / "locales"
+        elif self.script_path is not None and (self.script_path.parent / "locales").is_dir():
+            self.locales_dir = self.script_path.parent / "locales"
+        self.translations: TranslationTable = load_locale_table(
+            self.locales_dir, getattr(self.preferences, "locale", "en")
+        )
+        self.active_text_input: TextInputPromptEvent | None = None
+        self.text_input_buffer: str = ""
+        self._choice_timeout_remaining: float | None = None
+        self._choice_timeout_total: float | None = None
         logger.debug(
             "Initialized GameSession (backend=%r, save_dir=%s, asset_dir=%s)",
             self.backend,
@@ -194,6 +215,7 @@ class GameSession:
                 self.graph,
                 persistent=self.persistent,
             )
+        self.vm.translate_fn = self.translations.translate
         self.dispatcher = EventDispatcher()
         if audio_backend is None and (headless or backend == "null"):
             from eager.core.audio import NullAudioBackend
@@ -213,6 +235,10 @@ class GameSession:
             )
         self.director: StageDirector | Any = self.stage
         self.compositor: StageCompositor | Any = getattr(self.stage, "compositor", None)
+        if hasattr(self.stage, "unlocks"):
+            self.stage.unlocks = self.unlocks
+        if hasattr(self.stage, "video_cb"):
+            self.stage.video_cb = self._on_video_hook
         self.stage.bind(self.dispatcher)
 
         register_scene_backgrounds(self.director, config)
@@ -412,6 +438,8 @@ class GameSession:
             self.mode = "ended"
             return None
 
+        if self.active_text_input is not None:
+            return self.active_text_input
         if self.active_choice_prompt is not None:
             return self.active_choice_prompt
 
@@ -432,6 +460,7 @@ class GameSession:
                 entered_new_scene = True
 
             prev_text = self.director.ui_state.text if event.type == "append" else None
+            event = self._translate_event(event)
 
             self.dispatcher.dispatch(event)
             self._last_event = event
@@ -475,8 +504,15 @@ class GameSession:
 
                 if isinstance(event, ChoicePromptEvent):
                     self.active_choice_prompt = event
+                    self._choice_timeout_remaining = event.timeout
+                    self._choice_timeout_total = event.timeout
                     if hasattr(self.overlay, "set_choice_options"):
                         self.overlay.set_choice_options(event.options)
+                elif isinstance(event, TextInputPromptEvent):
+                    self.active_text_input = event
+                    self.text_input_buffer = event.default
+                    self.text_reveal = None
+                    self.director.ui_state.visible_chars = None
                 elif isinstance(event, StoryEndEvent):
                     self.is_finished = True
                     self.mode = "ended"
@@ -521,6 +557,71 @@ class GameSession:
 
         self.vm.choose(choice)
         self.active_choice_prompt = None
+        self._choice_timeout_remaining = None
+        self._choice_timeout_total = None
+        return self.advance()
+
+    def submit_text_input(self, value: str | None = None) -> StoryEvent | None:
+        """Submit player text for the active @input prompt and advance."""
+        if self.active_text_input is None:
+            return None
+        val = self.text_input_buffer if value is None else value
+        self.vm.submit_text_input(val)
+        self.active_text_input = None
+        self.text_input_buffer = ""
+        return self.advance()
+
+    def available_locales(self) -> list[str]:
+        """Return sorted locale codes available for this project."""
+        return list_available_locales(self.locales_dir)
+
+    def set_locale(self, locale: str) -> None:
+        """Switch active localization table and persist preference."""
+        self.preferences.locale = locale
+        self.save_preferences()
+        self.translations = load_locale_table(self.locales_dir, locale)
+        self.vm.translate_fn = self.translations.translate
+
+    def _translate_event(self, event: StoryEvent) -> StoryEvent:
+        """Apply active TranslationTable to user-facing narrative event text."""
+        if len(self.translations) == 0:
+            return event
+        from dataclasses import replace as dc_replace
+
+        if isinstance(event, (DialogueEvent, AppendEvent, FreshBoxEvent, NarrationEvent)):
+            translated = self.translations.translate(event.text)
+            if translated != event.text:
+                return dc_replace(event, text=translated)
+        elif isinstance(event, ChoicePromptEvent):
+            new_opts = tuple(
+                dc_replace(opt, text=self.translations.translate(opt.text))
+                for opt in event.options
+            )
+            return dc_replace(event, options=new_opts)
+        elif isinstance(event, TextInputPromptEvent):
+            translated_prompt = self.translations.translate(event.prompt)
+            if translated_prompt != event.prompt:
+                return dc_replace(event, prompt=translated_prompt)
+        return event
+
+    def _on_video_hook(self, asset_id: str, skippable: bool) -> None:
+        renderer = self.renderer or getattr(self, "_last_renderer", None)
+        if renderer is not None and hasattr(renderer, "play_video"):
+            renderer.play_video(asset_id, skippable=skippable)
+
+    def replay_scene(self, scene_id: str) -> StoryEvent | None:
+        """Jump directly to an unlocked scene for Scene Replay."""
+        if self.screens is not None:
+            self.screens.hide_all(self)
+        self.mode = "game"
+        self.is_finished = False
+        self.active_choice_prompt = None
+        self.active_text_input = None
+        self._choice_timeout_remaining = None
+        self._choice_timeout_total = None
+        if hasattr(self.stage, "clear_stage"):
+            self.stage.clear_stage()
+        self.vm.jump(scene_id)
         return self.advance()
 
     def save_game(self, slot_name: str) -> Any:
@@ -610,10 +711,31 @@ class GameSession:
         if bool(getattr(self.screens, "is_active", False)) or self.mode == "title":
             return
 
+        renderer = self.renderer or getattr(self, "_last_renderer", None)
+        if renderer is not None and hasattr(renderer, "is_video_playing") and renderer.is_video_playing() is True:
+            return
+
         if safe_dt > 0.0:
             self._playtime += safe_dt
 
         self.director.step(safe_dt)
+
+        if self.active_choice_prompt is not None and self._choice_timeout_remaining is not None:
+            self._choice_timeout_remaining -= safe_dt
+            if self._choice_timeout_remaining <= 0.0:
+                opts = self.active_choice_prompt.options
+                def_idx = self.active_choice_prompt.default_index
+                chosen = None
+                if 0 <= def_idx < len(opts) and opts[def_idx].enabled:
+                    chosen = def_idx
+                else:
+                    for i, opt in enumerate(opts):
+                        if opt.enabled:
+                            chosen = i
+                            break
+                if chosen is not None:
+                    self.choose(chosen)
+                return
 
         if self.text_reveal is not None and not self.text_reveal.is_complete:
             self.text_reveal.update(safe_dt)
@@ -642,6 +764,7 @@ class GameSession:
                     self.skip_mode
                     and not self.is_finished
                     and self.active_choice_prompt is None
+                    and self.active_text_input is None
                     and self._skip_timer >= step_interval
                     and advances < max_skip_per_frame
                 ):
@@ -661,6 +784,7 @@ class GameSession:
             self.auto_mode
             and not self.is_finished
             and self.active_choice_prompt is None
+            and self.active_text_input is None
         ):
             reveal_done = self.text_reveal is None or self.text_reveal.is_complete
             voice_playing = self.audio.is_playing("voice")
@@ -704,6 +828,13 @@ class GameSession:
         if not self.ui_hidden:
             is_read = self.is_current_beat_read()
             self.overlay.set_viewport(width, height)
+            timeout_ratio: float | None = None
+            if (
+                self.active_choice_prompt is not None
+                and self._choice_timeout_remaining is not None
+                and self._choice_timeout_total
+            ):
+                timeout_ratio = max(0.0, self._choice_timeout_remaining / self._choice_timeout_total)
             self.overlay.draw(
                 ui_backend,
                 self.director.ui_state,
@@ -712,6 +843,9 @@ class GameSession:
                 show_quick_menu=True,
                 status_badge=status_badge,
                 is_read=is_read,
+                choice_timeout_ratio=timeout_ratio,
+                text_input_prompt=self.active_text_input.prompt if self.active_text_input else None,
+                text_input_value=self.text_input_buffer,
             )
 
         if include_screens and self.screens.active_screen:

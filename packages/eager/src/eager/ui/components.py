@@ -823,6 +823,9 @@ class UIOverlay:
         show_quick_menu: bool = False,
         status_badge: str | None = None,
         is_read: bool = False,
+        choice_timeout_ratio: float | None = None,
+        text_input_prompt: str | None = None,
+        text_input_value: str = "",
     ) -> None:
         """Draw the dialogue box, choice menu, quick menu, status badge, and end notice."""
         self.sync(
@@ -840,6 +843,60 @@ class UIOverlay:
 
         if self.choice_menu.options:
             self.choice_menu.draw(backend)
+            if choice_timeout_ratio is not None:
+                bar_w = min(float(self.width) * 0.45, 520.0)
+                bar_h = 8.0
+                bx = (float(self.width) - bar_w) / 2.0
+                by = float(self.height) * 0.22
+                ratio = max(0.0, min(1.0, choice_timeout_ratio))
+                backend.draw_rect(bx, by, bar_w, bar_h, Color(20, 24, 34, 210))
+                backend.draw_rect(bx, by, bar_w * ratio, bar_h, Color(235, 175, 70, 240))
+
+        if text_input_prompt is not None:
+            box_w = min(float(self.width) * 0.6, 560.0)
+            box_h = 150.0
+            bx = (float(self.width) - box_w) / 2.0
+            by = (float(self.height) - box_h) / 2.0
+            backend.draw_rect(
+                bx,
+                by,
+                box_w,
+                box_h,
+                Color(20, 24, 34, 242),
+                border_color=Color(110, 168, 255, 255),
+                border_width=2.0,
+            )
+            backend.draw_text(
+                bx + box_w / 2.0,
+                by + 24.0,
+                text_input_prompt,
+                font_size=scale_font_size(18, self.height),
+                color=Color(235, 240, 248, 255),
+                anchor_x=TextAnchor.CENTER,
+                anchor_y=TextAnchor.TOP,
+            )
+            field_w = box_w - 48.0
+            field_h = 40.0
+            fx = bx + 24.0
+            fy = by + 76.0
+            backend.draw_rect(
+                fx,
+                fy,
+                field_w,
+                field_h,
+                Color(12, 15, 22, 255),
+                border_color=Color(80, 120, 190, 255),
+                border_width=1.5,
+            )
+            backend.draw_text(
+                fx + 12.0,
+                fy + field_h / 2.0,
+                f"{text_input_value}_",
+                font_size=scale_font_size(18, self.height),
+                color=Color(255, 255, 255, 255),
+                anchor_x=TextAnchor.LEFT,
+                anchor_y=TextAnchor.MIDDLE,
+            )
 
         if status_badge and not finished:
             badge_w, badge_h = 84.0, 26.0

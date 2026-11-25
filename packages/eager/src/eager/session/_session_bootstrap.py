@@ -57,6 +57,8 @@ def create_default_screens(
 ) -> ScreenManager:
     """Create the default ScreenManager with built-in modal screens registered."""
     from eager.ui.screens import (
+        ConfirmModalScreen,
+        ExtrasScreen,
         GameMenuScreen,
         HistoryScreen,
         PreferencesScreen,
@@ -81,6 +83,8 @@ def create_default_screens(
     mgr.register(SaveLoadScreen("load", viewport_width=w, viewport_height=h))
     mgr.register(PreferencesScreen(viewport_width=w, viewport_height=h))
     mgr.register(HistoryScreen(viewport_width=w, viewport_height=h))
+    mgr.register(ExtrasScreen(viewport_width=w, viewport_height=h))
+    mgr.register(ConfirmModalScreen(viewport_width=w, viewport_height=h))
     return mgr
 
 

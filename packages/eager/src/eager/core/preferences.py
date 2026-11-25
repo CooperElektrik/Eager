@@ -28,6 +28,7 @@ class Preferences:
     skip_unseen: bool = False
     autosave_enabled: bool = True
     fullscreen: bool = False
+    locale: str = "en"
 
     @classmethod
     def load(cls, file_path: Path) -> Preferences:
@@ -45,6 +46,9 @@ class Preferences:
             if isinstance(default_val, bool):
                 if isinstance(val, bool):
                     kwargs[f.name] = val
+            elif isinstance(default_val, str):
+                if isinstance(val, str) and val.strip():
+                    kwargs[f.name] = val.strip()
             elif (
                 isinstance(default_val, float)
                 and isinstance(val, (int, float))

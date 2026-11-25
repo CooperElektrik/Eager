@@ -1,6 +1,8 @@
 """Screens package exports."""
 
 from eager.ui.screens.builtin import (
+    ConfirmModalScreen,
+    ExtrasScreen,
     GameMenuScreen,
     HistoryScreen,
     PreferencesScreen,
@@ -12,6 +14,8 @@ from eager.ui.screens.widgets import Button, Grid, Label, SaveSlotButton, Slider
 
 __all__ = [
     "Button",
+    "ConfirmModalScreen",
+    "ExtrasScreen",
     "GameMenuScreen",
     "Grid",
     "HistoryScreen",

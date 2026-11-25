@@ -17,6 +17,8 @@ from eager.ui.components import (
 from eager.ui.player import BasePlayer
 from eager.ui.screens import (
     Button,
+    ConfirmModalScreen,
+    ExtrasScreen,
     GameMenuScreen,
     Grid,
     HistoryScreen,
@@ -35,9 +37,11 @@ __all__ = [
     "Button",
     "ChoiceMenu",
     "ChoiceMenuStyle",
+    "ConfirmModalScreen",
     "DialogueBox",
     "DialogueBoxLayout",
     "EndNotice",
+    "ExtrasScreen",
     "GameMenuScreen",
     "Grid",
     "HistoryScreen",

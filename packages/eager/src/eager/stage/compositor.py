@@ -49,10 +49,56 @@ class StageCompositor:
         self._shake_elapsed: float = 0.0
         self._shake_offset: Vec2 = Vec2(0.0, 0.0)
 
+        # 2D Camera rig state (pan, zoom, parallax)
+        self.camera_x: float = 0.0
+        self.camera_y: float = 0.0
+        self.camera_zoom: float = 1.0
+        self.layer_parallax: dict[str, float] = {
+            "background": 0.5,
+            "characters": 1.0,
+            "foreground": 1.2,
+        }
+
     @property
     def shake_offset(self) -> Vec2:
         """Current camera shake offset applied to non-exempt layers."""
         return self._shake_offset
+
+    def set_camera(
+        self,
+        *,
+        x: float | None = None,
+        y: float | None = None,
+        zoom: float | None = None,
+        duration: float = 0.5,
+        easing: str = "ease_in_out_quad",
+    ) -> None:
+        """Pan and/or zoom the 2D stage camera."""
+        target_x = self.camera_x if x is None else float(x)
+        target_y = self.camera_y if y is None else float(y)
+        target_zoom = self.camera_zoom if zoom is None else max(0.1, float(zoom))
+        if duration <= 0.0:
+            if x is not None:
+                self.timeline.cancel_tweens_for(self, "camera_x")
+                self.camera_x = target_x
+            if y is not None:
+                self.timeline.cancel_tweens_for(self, "camera_y")
+                self.camera_y = target_y
+            if zoom is not None:
+                self.timeline.cancel_tweens_for(self, "camera_zoom")
+                self.camera_zoom = target_zoom
+            return
+        ease_fn = get_easing(easing)
+        if x is not None:
+            self.timeline.add_tween(self, "camera_x", target_x, duration=duration, easing=ease_fn)
+        if y is not None:
+            self.timeline.add_tween(self, "camera_y", target_y, duration=duration, easing=ease_fn)
+        if zoom is not None:
+            self.timeline.add_tween(self, "camera_zoom", target_zoom, duration=duration, easing=ease_fn)
+
+    def reset_camera(self, *, duration: float = 0.5, easing: str = "ease_in_out_quad") -> None:
+        """Reset camera pan and zoom back to neutral (0, 0, zoom=1.0)."""
+        self.set_camera(x=0.0, y=0.0, zoom=1.0, duration=duration, easing=easing)
 
     # =========================================================================
     # Background Operations
@@ -121,7 +167,12 @@ class StageCompositor:
             TransitionKind.SLIDE_DOWN,
         )
 
+        is_wipe = trans_kind in (TransitionKind.WIPE_LEFT, TransitionKind.WIPE_RIGHT)
+        is_iris = trans_kind == TransitionKind.IRIS
+
         incoming_pos = bg_pos
+        incoming_scale = Vec2(1.0, 1.0)
+        incoming_anchor = bg_anchor
         match trans_kind:
             case TransitionKind.SLIDE_LEFT:
                 incoming_pos = bg_pos + Vec2(float(self.virtual_width), 0.0)
@@ -131,6 +182,16 @@ class StageCompositor:
                 incoming_pos = bg_pos + Vec2(0.0, float(self.virtual_height))
             case TransitionKind.SLIDE_DOWN:
                 incoming_pos = bg_pos - Vec2(0.0, float(self.virtual_height))
+            case TransitionKind.WIPE_LEFT:
+                incoming_pos = Vec2(float(self.virtual_width), 0.0)
+                incoming_scale = Vec2(0.0, 1.0)
+            case TransitionKind.WIPE_RIGHT:
+                incoming_pos = Vec2(0.0, 0.0)
+                incoming_scale = Vec2(0.0, 1.0)
+            case TransitionKind.IRIS:
+                incoming_pos = Vec2(self.virtual_width * 0.5, self.virtual_height * 0.5)
+                incoming_anchor = Anchor.CENTER
+                incoming_scale = Vec2(0.05, 0.05)
             case _:
                 pass
 
@@ -139,8 +200,9 @@ class StageCompositor:
             state=ElementState(
                 asset_id=asset_id,
                 position=incoming_pos,
-                anchor=bg_anchor,
-                opacity=1.0 if is_slide else 0.0,
+                anchor=incoming_anchor,
+                scale=incoming_scale,
+                opacity=1.0 if (is_slide or is_wipe) else 0.0,
                 z_index=10,
             ),
         )
@@ -154,9 +216,46 @@ class StageCompositor:
             new_elem.element_id = "bg_main"
             new_elem.state.z_index = 0
             new_elem.state.position = bg_pos
+            new_elem.state.anchor = bg_anchor
+            new_elem.state.scale = Vec2(1.0, 1.0)
             bg_layer.add_element(new_elem)
 
-        if is_slide:
+        if is_wipe:
+            ease = get_easing("ease_in_out_quad")
+            self.timeline.add_tween(
+                target=new_elem.state,
+                property_name="scale",
+                end_value=Vec2(1.0, 1.0),
+                duration=duration,
+                easing=ease,
+                on_complete=_cleanup_old_bg,
+            )
+            if trans_kind == TransitionKind.WIPE_LEFT:
+                self.timeline.add_tween(
+                    target=new_elem.state,
+                    property_name="position",
+                    end_value=bg_pos,
+                    duration=duration,
+                    easing=ease,
+                )
+        elif is_iris:
+            ease = get_easing("ease_out_quad")
+            self.timeline.add_tween(
+                target=new_elem.state,
+                property_name="scale",
+                end_value=Vec2(1.0, 1.0),
+                duration=duration,
+                easing=ease,
+                on_complete=_cleanup_old_bg,
+            )
+            self.timeline.add_tween(
+                target=new_elem.state,
+                property_name="opacity",
+                end_value=1.0,
+                duration=duration,
+                easing=ease,
+            )
+        elif is_slide:
             # Slide: tween position, keep opacity at 1.0
             self.timeline.add_tween(
                 target=new_elem.state,
@@ -735,17 +834,29 @@ class StageCompositor:
             if not layer.visible or layer.opacity <= 0.0:
                 continue
 
-            apply_shake = layer.name not in self.shake_exempt_layers
-            shake_ox = self._shake_offset.x if apply_shake else 0.0
-            shake_oy = self._shake_offset.y if apply_shake else 0.0
+            apply_cam = layer.name not in self.shake_exempt_layers
+            shake_ox = self._shake_offset.x if apply_cam else 0.0
+            shake_oy = self._shake_offset.y if apply_cam else 0.0
+            parallax = self.layer_parallax.get(layer.name, 1.0) if apply_cam else 0.0
+            zoom = self.camera_zoom if apply_cam else 1.0
+            cx = self.virtual_width * 0.5
+            cy = self.virtual_height * 0.5
 
             for elem in layer.get_sorted_elements():
                 if not elem.visible or elem.opacity <= 0.0:
                     continue
 
                 effective_opacity = max(0.0, min(1.0, elem.opacity * layer.opacity))
-                pos_x = elem.position.x + shake_ox
-                pos_y = elem.position.y + shake_oy
+                if apply_cam and (zoom != 1.0 or self.camera_x != 0.0 or self.camera_y != 0.0):
+                    pos_x = cx + (elem.position.x - cx) * zoom - self.camera_x * parallax + shake_ox
+                    pos_y = cy + (elem.position.y - cy) * zoom - self.camera_y * parallax + shake_oy
+                    scale_x = elem.state.scale.x * zoom
+                    scale_y = elem.state.scale.y * zoom
+                else:
+                    pos_x = elem.position.x + shake_ox
+                    pos_y = elem.position.y + shake_oy
+                    scale_x = elem.state.scale.x
+                    scale_y = elem.state.scale.y
 
                 global_z = layer.z_order * 1000 + elem.state.z_index
 
@@ -754,8 +865,8 @@ class StageCompositor:
                     x=pos_x,
                     y=pos_y,
                     opacity=effective_opacity,
-                    scale_x=elem.state.scale.x,
-                    scale_y=elem.state.scale.y,
+                    scale_x=scale_x,
+                    scale_y=scale_y,
                     rotation=elem.state.rotation,
                     anchor=elem.state.anchor,
                     tint=elem.state.tint,
@@ -784,11 +895,13 @@ class StageCompositor:
         mid-transition states, while live animations continue undisturbed.
         """
         stage_dict = self.stage.to_dict()
+        cam_state = {"x": self.camera_x, "y": self.camera_y, "zoom": self.camera_zoom}
         if not self.timeline.has_tweens():
             return {
                 "stage": stage_dict,
                 "virtual_width": self.virtual_width,
                 "virtual_height": self.virtual_height,
+                "camera": cam_state,
             }
 
         # Build mapping from ElementState id to (layer_name, element_id)
@@ -801,6 +914,14 @@ class StageCompositor:
         elements_to_remove: set[tuple[str, str]] = set()
 
         for t in self.timeline._tweens:
+            if t.target is self:
+                if t.property_name == "camera_x":
+                    cam_state["x"] = float(t.end_value)
+                elif t.property_name == "camera_y":
+                    cam_state["y"] = float(t.end_value)
+                elif t.property_name == "camera_zoom":
+                    cam_state["zoom"] = float(t.end_value)
+                continue
             target_key = state_map.get(id(t.target))
             if target_key is None:
                 continue
@@ -850,6 +971,7 @@ class StageCompositor:
             "stage": stage_dict,
             "virtual_width": self.virtual_width,
             "virtual_height": self.virtual_height,
+            "camera": cam_state,
         }
 
     def load_state(self, state: dict[str, Any]) -> None:
@@ -858,6 +980,16 @@ class StageCompositor:
         self._shake_offset = Vec2(0.0, 0.0)
         self._shake_elapsed = 0.0
         self._shake_duration = 0.0
+
+        cam = state.get("camera")
+        if isinstance(cam, dict):
+            self.camera_x = float(cam.get("x", 0.0))
+            self.camera_y = float(cam.get("y", 0.0))
+            self.camera_zoom = float(cam.get("zoom", 1.0))
+        else:
+            self.camera_x = 0.0
+            self.camera_y = 0.0
+            self.camera_zoom = 1.0
 
         if "stage" in state:
             self.stage = Stage.from_dict(state["stage"])
@@ -872,3 +1004,6 @@ class StageCompositor:
         """Clear all animations and reset all stage layers."""
         self.timeline.clear()
         self.stage.clear()
+        self.camera_x = 0.0
+        self.camera_y = 0.0
+        self.camera_zoom = 1.0

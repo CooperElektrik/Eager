@@ -25,6 +25,7 @@ from eager.script.ast import (
     ParsedHook,
     ParsedIf,
     ParsedInclude,
+    ParsedInput,
     ParsedItem,
     ParsedJump,
     ParsedLabel,
@@ -54,6 +55,8 @@ SPEAKER_PATTERN = re.compile(
 
 SET_PATTERN = re.compile(r"^\$\s*([A-Za-z_][A-Za-z0-9_\.]*)\s*(\+=|-=|\*=|/=|%=|=)\s*(.+)$")
 DEFAULT_PATTERN = re.compile(r"^@default\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$")
+INPUT_PATTERN = re.compile(r'^@input\s+([A-Za-z_][A-Za-z0-9_]*)\s+"([^"]*)"(.*)$')
+_CHOICE_META_RE = re.compile(r"\s+\[([^\]]+)\]\s*$")
 CHARACTER_PATTERN = re.compile(
     r"^@character\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+(?:\"([^\"]*)\"|'([^']*)')?(.*))?$"
 )
@@ -198,20 +201,50 @@ def _split_inline_choice(line: str) -> tuple[str, str | None, int, int, int, int
     return (full.group(1), None, full.start(1), full.end(1), 0, 0)
 
 
+def _parse_choice_meta(line: str, line_number: int, start_col: int, end_col: int) -> tuple[str, float | None, int]:
+    """Strip optional trailing ``[timeout=... default=...]`` metadata from a choice line."""
+    meta_match = _CHOICE_META_RE.search(line)
+    if not meta_match:
+        return line, None, 0
+    core_line = line[: meta_match.start()]
+    timeout: float | None = None
+    default_index = 0
+    for token in meta_match.group(1).split():
+        if "=" not in token:
+            continue
+        k, _, v = token.partition("=")
+        key = k.strip().lower()
+        val = v.strip()
+        if key == "timeout":
+            try:
+                t = float(val)
+                if t > 0.0:
+                    timeout = t
+            except ValueError as exc:
+                raise ParseError(f"Invalid choice timeout '{val}'", line_number, start_col, end_col) from exc
+        elif key == "default":
+            try:
+                default_index = max(0, int(val))
+            except ValueError as exc:
+                raise ParseError(f"Invalid choice default index '{val}'", line_number, start_col, end_col) from exc
+    return core_line, timeout, default_index
+
+
 def _parse_choice(line: str, line_number: int, start_col: int = 0, end_col: int = 0) -> ParsedChoiceOption:
     """Parse a single choice line.
 
     Supports a named option (``? Text (target_label)`` / ``? Text (target_label) if cond``)
     as well as an anonymous inline option (``? Text`` / ``? Text if cond``) whose block is
-    supplied by the indented lines immediately beneath it.
+    supplied by the indented lines immediately beneath it, plus optional ``[timeout=N default=I]``.
     """
-    match = CHOICE_PATTERN.match(line)
+    core_line, timeout, default_index = _parse_choice_meta(line, line_number, start_col, end_col)
+    match = CHOICE_PATTERN.match(core_line)
     if match:
         text = _unescape(match.group(1).strip())
         raw_target: str | None = match.group(2).strip()
         condition = match.group(3).strip() if match.group(3) else None
     else:
-        inline_parts = _split_inline_choice(line)
+        inline_parts = _split_inline_choice(core_line)
         if inline_parts is None:
             raise ParseError(
                 "Invalid choice syntax. Expected '? Text (target_label)' or '? Text' with an indented block",
@@ -236,6 +269,8 @@ def _parse_choice(line: str, line_number: int, start_col: int = 0, end_col: int 
         target=sys.intern(target) if target else None,
         line_number=line_number,
         condition=condition,
+        timeout=timeout,
+        default_index=default_index,
         start_col=start_col,
         end_col=end_col,
     )
@@ -337,10 +372,18 @@ class ScreenplayParser:
             finally:
                 self._choice_buffer.clear()
                 self._choice_bodies.clear()
+            timeout: float | None = None
+            default_index = 0
+            for opt in options:
+                if opt.timeout is not None and timeout is None:
+                    timeout = opt.timeout
+                    default_index = opt.default_index
             return [
                 ParsedChoiceSet(
                     options=tuple(options),
                     line_number=first_line,
+                    timeout=timeout,
+                    default_index=default_index,
                     start_col=first_start,
                     end_col=last_end,
                 )
@@ -798,6 +841,59 @@ class ScreenplayParser:
                     id=char_id_clean,
                     name=display_name,
                     attrs=tuple(attrs),
+                    line_number=idx,
+                    start_col=start_col,
+                    end_col=end_col,
+                )
+            elif directive == "@input":
+                match = INPUT_PATTERN.match(line)
+                if not match:
+                    raise ParseError(
+                        "Invalid @input syntax. Expected '@input var_name \"Prompt\" [default=\"...\"] [max_length=32]'",
+                        idx,
+                        start_col,
+                        end_col,
+                    )
+                var_name, prompt_text, rest = match.groups()
+                default_val = ""
+                max_len = 32
+                if rest and rest.strip():
+                    try:
+                        tokens = shlex.split(rest)
+                    except ValueError:
+                        tokens = rest.split()
+                    for tok in tokens:
+                        if "=" in tok:
+                            k, _, v = tok.partition("=")
+                            key = k.strip().lower()
+                            val = v.strip().strip("\"'")
+                            if key == "default":
+                                default_val = val
+                            elif key == "max_length":
+                                try:
+                                    max_len = max(1, int(val))
+                                except ValueError:
+                                    pass
+                if collect:
+                    self.tokens.append(
+                        TokenSpan("directive", line_0, start_col, line_0, start_col + 6, "@input")
+                    )
+                    self.tokens.append(
+                        TokenSpan(
+                            "variable",
+                            line_0,
+                            start_col + match.start(1),
+                            line_0,
+                            start_col + match.end(1),
+                            var_name.strip(),
+                            {"role": "def", "default_value": repr(default_val)},
+                        )
+                    )
+                return ParsedInput(
+                    var_name=var_name.strip(),
+                    prompt=prompt_text,
+                    default=default_val,
+                    max_length=max_len,
                     line_number=idx,
                     start_col=start_col,
                     end_col=end_col,

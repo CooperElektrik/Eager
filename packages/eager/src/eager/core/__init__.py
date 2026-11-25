@@ -48,12 +48,18 @@ from eager.core.events import (
     SceneExitEvent,
     StoryEndEvent,
     StoryEvent,
+    TextInputPromptEvent,
 )
 from eager.core.exceptions import (
     AudioError,
     ColorParseError,
     EagerCoreError,
     StorageError,
+)
+from eager.core.i18n import (
+    TranslationTable,
+    list_available_locales,
+    load_locale_table,
 )
 from eager.core.input import (
     InputAction,
@@ -90,6 +96,7 @@ from eager.core.storage import (
 from eager.core.text import (
     FormattedText,
     PausePoint,
+    SpeedPoint,
     TextAnchor,
     TextReveal,
     TextSegment,
@@ -118,6 +125,9 @@ from eager.core.types import (
 )
 from eager.core.ui_state import (
     UIState,
+)
+from eager.core.unlocks import (
+    UnlockRegistry,
 )
 
 __version__ = "0.9.0"
@@ -176,17 +186,21 @@ __all__ = [
     "ScaleMode",
     "SceneEnterEvent",
     "SceneExitEvent",
+    "SpeedPoint",
     "StorageError",
     "StoryEndEvent",
     "StoryEvent",
     "StorySnapshot",
     "TextAnchor",
+    "TextInputPromptEvent",
     "TextReveal",
     "TextSegment",
     "Timeline",
     "TransitionKind",
+    "TranslationTable",
     "Tween",
     "UIState",
+    "UnlockRegistry",
     "Vec2",
     "ViewportTransform",
     "atomic_write_json",
@@ -197,6 +211,8 @@ __all__ = [
     "get_easing",
     "get_wrapped_lines",
     "linear",
+    "list_available_locales",
+    "load_locale_table",
     "normalize_keysym",
     "parse_text_tags",
     "resolve_candidate_paths",

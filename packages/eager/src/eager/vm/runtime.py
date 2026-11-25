@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import logging
 import re
-from collections.abc import MutableMapping
+from collections.abc import Callable, MutableMapping
 from typing import TYPE_CHECKING, Any
 
 logger = logging.getLogger(__name__)
@@ -22,6 +22,7 @@ from eager.core.events import (
     SceneExitEvent,
     StoryEndEvent,
     StoryEvent,
+    TextInputPromptEvent,
 )
 from eager.core.state import CallFrame, StorySnapshot
 from eager.script import (
@@ -33,6 +34,7 @@ from eager.script import (
     ParsedDialogue,
     ParsedFreshBox,
     ParsedHook,
+    ParsedInput,
     ParsedJump,
     ParsedLocalJump,
     ParsedNarration,
@@ -95,6 +97,8 @@ class StoryVM:
 
         self._persistent_dirty: bool = False
         self._pending_choice: ChoicePromptEvent | None = None
+        self._pending_text_input: TextInputPromptEvent | None = None
+        self.translate_fn: Callable[[str], str] | None = None
         self._is_ended: bool = False
         self._just_entered_scene: bool = False
         self._next_transition_target: str | None = None
@@ -158,7 +162,9 @@ class StoryVM:
         return compiled.evaluate(self._get_eval_env())
 
     def _interpolate(self, text: str) -> str:
-        """Perform [var_name] text interpolation with [[ literal escape."""
+        """Translate (if configured) and perform [var_name] text interpolation."""
+        if self.translate_fn is not None and text:
+            text = self.translate_fn(text)
         if not text or "[" not in text:
             return text
 
@@ -251,6 +257,11 @@ class StoryVM:
     def pending_choice(self) -> ChoicePromptEvent | None:
         """Active choice prompt waiting for player selection, if any."""
         return self._pending_choice
+
+    @property
+    def pending_text_input(self) -> TextInputPromptEvent | None:
+        """Active text input prompt waiting for player submission, if any."""
+        return self._pending_text_input
 
     @property
     def variables(self) -> dict[str, Any]:
@@ -349,12 +360,14 @@ class StoryVM:
         return ChoicePromptEvent(
             options=tuple(options),
             line_number=item.line_number,
+            timeout=item.timeout,
+            default_index=item.default_index,
         )
 
     def save(self) -> StorySnapshot:
         """Create an immutable, serializable snapshot of the current VM state."""
         pending_beat: int | None = None
-        if self._pending_choice is not None and self._beat_index > 0:
+        if (self._pending_choice is not None or self._pending_text_input is not None) and self._beat_index > 0:
             pending_beat = self._beat_index - 1
 
         # Filter out persistent object from per-save variables (persistent state is saved independently)
@@ -403,19 +416,28 @@ class StoryVM:
                 logger.warning("Failed to restore PRNG state: %s", exc)
 
         self._pending_choice = None
+        self._pending_text_input = None
         self._next_transition_target = snapshot.next_transition_target
         self._just_entered_scene = snapshot.just_entered_scene
         self._preamble_index = snapshot.preamble_index
         self._preamble_done = snapshot.preamble_done
         self._is_ended = snapshot.is_ended
 
-        # If saved while waiting on a choice prompt, re-materialize the ChoicePromptEvent
+        # If saved while waiting on a choice or text input prompt, re-materialize it
         if snapshot.pending_choice_beat is not None and self._current_scene_id is not None:
             scene = self._graph.nodes.get(self._current_scene_id)
             if scene and 0 <= snapshot.pending_choice_beat < len(scene.body):
                 item = scene.body[snapshot.pending_choice_beat]
                 if isinstance(item, ParsedChoiceSet):
                     self._pending_choice = self._build_choice_prompt(item)
+                elif isinstance(item, ParsedInput):
+                    self._pending_text_input = TextInputPromptEvent(
+                        var_name=item.var_name,
+                        prompt=self._interpolate(item.prompt),
+                        default=self._interpolate(item.default),
+                        max_length=item.max_length,
+                        line_number=item.line_number,
+                    )
 
     def jump(self, scene_id: str) -> None:
         """Jump execution immediately to a target scene."""
@@ -429,6 +451,7 @@ class StoryVM:
                 self._call_stack.pop()
 
         self._pending_choice = None
+        self._pending_text_input = None
         self._enter_scene(scene_id)
 
     def call(self, scene_id: str) -> None:
@@ -441,7 +464,19 @@ class StoryVM:
             self._call_stack.append(CallFrame(self._current_scene_id, self._beat_index))
 
         self._pending_choice = None
+        self._pending_text_input = None
         self._enter_scene(scene_id)
+
+    def submit_text_input(self, value: str) -> None:
+        """Submit player text for the active @input prompt and store it in variables."""
+        if self._pending_text_input is None:
+            msg = "No text input prompt currently active."
+            raise StoryRuntimeError(msg)
+        cleaned = value[: self._pending_text_input.max_length]
+        if not cleaned and self._pending_text_input.default:
+            cleaned = self._pending_text_input.default
+        self.set_variable(self._pending_text_input.var_name, cleaned)
+        self._pending_text_input = None
 
     def choose(self, choice: int | str) -> None:
         """Select an option from the active choice prompt and branch to target scene."""
@@ -522,9 +557,11 @@ class StoryVM:
         if self._is_ended:
             return None
 
-        # 1. Handle pending choice pause
+        # 1. Handle pending choice / text input pause
         if self._pending_choice is not None:
             return self._pending_choice
+        if self._pending_text_input is not None:
+            return self._pending_text_input
 
         # 2. Handle delayed scene transition from previous exit beat
         if self._next_transition_target is not None:
@@ -700,6 +737,17 @@ class StoryVM:
                 prompt = self._build_choice_prompt(item)
                 self._pending_choice = prompt
                 return prompt
+
+            if isinstance(item, ParsedInput):
+                prompt_ev = TextInputPromptEvent(
+                    var_name=item.var_name,
+                    prompt=self._interpolate(item.prompt),
+                    default=self._interpolate(item.default),
+                    max_length=item.max_length,
+                    line_number=item.line_number,
+                )
+                self._pending_text_input = prompt_ev
+                return prompt_ev
 
             if isinstance(item, ParsedJump):
                 # An unconditional jump out of an anonymous inline block abandons the

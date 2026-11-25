@@ -541,6 +541,9 @@ class TransitionKind(str, Enum):
     SLIDE_RIGHT = "slide_right"
     SLIDE_UP = "slide_up"
     SLIDE_DOWN = "slide_down"
+    WIPE_LEFT = "wipe_left"
+    WIPE_RIGHT = "wipe_right"
+    IRIS = "iris"
 
     @classmethod
     def from_str(cls, val: str) -> TransitionKind:

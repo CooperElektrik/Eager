@@ -237,6 +237,9 @@ class PygletRenderer(RenderBackend):
         self.frame_count: int = 0
         self.last_frame: list[RenderItem] = []
 
+        self._video_player: Any = None
+        self._video_skippable: bool = True
+
         # Initial viewport & letterbox setup
         self._update_viewport_and_letterbox()
 
@@ -582,7 +585,81 @@ class PygletRenderer(RenderBackend):
         for item in items:
             self.draw_item(item)
 
+        self.draw_video()
         self.end_frame()
+
+    def _resolve_video_path(self, asset_id: str) -> Path | None:
+        if self.asset_resolver is None or not hasattr(self.asset_resolver, "asset_dir"):
+            cand = Path(asset_id)
+            return cand if cand.is_file() else None
+        base: Path | None = getattr(self.asset_resolver, "asset_dir", None)
+        if base is None:
+            return None
+        exts = ("", ".mp4", ".webm", ".mkv", ".mov", ".avi")
+        for prefix in ("", "video/", "movies/"):
+            for ext in exts:
+                cand = (base / f"{prefix}{asset_id}{ext}").resolve()
+                if cand.is_relative_to(base.resolve()) and cand.is_file():
+                    return cand
+        return None
+
+    def play_video(self, asset_id: str, *, skippable: bool = True) -> bool:
+        """Start streaming video cutscene playback via Pyglet media."""
+        self.stop_video()
+        path = self._resolve_video_path(asset_id)
+        if path is None:
+            logger.warning("Video asset not found: %r", asset_id)
+            return False
+        try:
+            import pyglet.media
+
+            source = pyglet.media.load(str(path), streaming=True)
+            player = pyglet.media.Player()
+            player.queue(source)
+            player.play()
+            self._video_player = player
+            self._video_skippable = skippable
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to play video %r: %s", asset_id, exc)
+            self._video_player = None
+            return False
+
+    def stop_video(self) -> None:
+        """Stop and release any active video player."""
+        if self._video_player is not None:
+            try:
+                self._video_player.pause()
+                self._video_player.delete()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Ignoring error stopping video player: %s", exc)
+            self._video_player = None
+
+    def is_video_playing(self) -> bool:
+        """Return True while a cutscene video is actively playing."""
+        if self._video_player is None:
+            return False
+        if not getattr(self._video_player, "playing", False) or getattr(self._video_player, "source", None) is None:
+            self.stop_video()
+            return False
+        return True
+
+    @property
+    def is_video_skippable(self) -> bool:
+        """Return whether the current cutscene can be skipped by the player."""
+        return self._video_skippable
+
+    def draw_video(self) -> bool:
+        """Blit the current video frame across the window if playing."""
+        if not self.is_video_playing():
+            return False
+        tex = getattr(self._video_player, "texture", None)
+        if tex is None:
+            return True
+        win_w = float(self.window.width if self.window is not None else self.width)
+        win_h = float(self.window.height if self.window is not None else self.height)
+        tex.blit(0, 0, width=win_w, height=win_h)
+        return True
 
     def __len__(self) -> int:
         """Return the number of draw commands in the last rendered frame."""

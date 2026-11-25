@@ -249,6 +249,9 @@ class AudioMixer:
         self.master_volume: float = 1.0
         self.channel_volumes: dict[str, float] = {name: 1.0 for name in self.STANDARD_CHANNELS}
         self._serial_counter: int = 0
+        self.duck_enabled: bool = True
+        self.duck_multiplier: float = 0.35
+        self._duck_level: float = 1.0
 
     def _resolve_asset(self, asset_path: str, channel: str | None = None) -> Path | str:
         """Resolve audio file relative to asset_dir if configured."""
@@ -281,11 +284,13 @@ class AudioMixer:
         return raw_cand
 
     def _effective_volume(self, channel: str) -> float:
-        """Compute final output volume = master * channel_type * track_vol."""
+        """Compute final output volume = master * channel_type * track_vol (* duck)."""
         chan = self.channels.get(channel)
         chan_vol = chan.volume if chan else 1.0
-        type_vol = self.channel_volumes.get(channel, 1.0)
-        return max(0.0, min(1.0, self.master_volume * type_vol * chan_vol))
+        vol_key = "music" if channel == "music_xfade" else channel
+        type_vol = self.channel_volumes.get(vol_key, 1.0)
+        duck = self._duck_level if vol_key in ("music", "ambient") and self.duck_enabled else 1.0
+        return max(0.0, min(1.0, self.master_volume * type_vol * chan_vol * duck))
 
     def is_playing(self, channel: str) -> bool:
         """Return True if *channel* is audibly active."""
@@ -313,6 +318,11 @@ class AudioMixer:
         if channel not in self.channels:
             self.channels[channel] = ChannelState(name=channel)
             _ = self.channel_volumes.setdefault(channel, 1.0)
+
+        if channel == "music" and "music_xfade" in self.channels:
+            xfade_chan = self.channels["music_xfade"]
+            if not (xfade_chan.stop_on_fade_complete and xfade_chan.fade_duration > 0.0):
+                self.stop("music_xfade")
 
         chan = self.channels[channel]
         is_loop = loop if loop is not None else (channel in ("music", "ambient"))
@@ -355,6 +365,9 @@ class AudioMixer:
     def stop(self, channel: str, *, fade_out: float = 0.0) -> None:
         """Stop playback on a channel."""
         channel = self.normalize_channel(channel)
+        if channel == "music" and "music_xfade" in self.channels:
+            self.stop("music_xfade", fade_out=fade_out)
+
         chan = self.channels.get(channel)
         if chan is None:
             return
@@ -421,6 +434,46 @@ class AudioMixer:
             chan.stop_on_fade_complete = False
             self.backend.set_volume(channel, self._effective_volume(channel))
 
+    def crossfade_bgm(
+        self,
+        asset_path: str,
+        *,
+        duration: float = 1.0,
+        loop: bool = True,
+        volume: float | None = None,
+        loop_start: float | None = None,
+        loop_end: float | None = None,
+    ) -> str:
+        """Crossfade from the active music track to ``asset_path`` over ``duration`` seconds."""
+        dur = max(0.0, duration)
+        music_active = self.is_playing("music")
+        xfade_active = self.is_playing("music_xfade")
+        if dur <= 0.0 or (not music_active and not xfade_active):
+            self.stop("music_xfade")
+            return self.play(
+                "music",
+                asset_path,
+                loop=loop,
+                volume=volume,
+                loop_start=loop_start,
+                loop_end=loop_end,
+            )
+        # Ping-pong between music and music_xfade so consecutive crossfades stay smooth
+        if music_active:
+            out_chan, in_chan = "music", "music_xfade"
+        else:
+            out_chan, in_chan = "music_xfade", "music"
+        self.stop(out_chan, fade_out=dur)
+        return self.play(
+            in_chan,
+            asset_path,
+            loop=loop,
+            fade_in=dur,
+            volume=volume,
+            loop_start=loop_start,
+            loop_end=loop_end,
+        )
+
     def set_master_volume(self, volume: float) -> None:
         """Set master volume scaling all channels."""
         self.master_volume = max(0.0, min(1.0, volume))
@@ -432,9 +485,19 @@ class AudioMixer:
         channel = self.normalize_channel(channel)
         self.channel_volumes[channel] = max(0.0, min(1.0, volume))
         self.backend.set_volume(channel, self._effective_volume(channel))
+        if channel == "music" and "music_xfade" in self.channels:
+            self.backend.set_volume("music_xfade", self._effective_volume("music_xfade"))
 
     def update(self, dt: float) -> None:
-        """Process fade automations and pump audio backend."""
+        """Process fade automations, voice ducking, and pump audio backend."""
+        voice_active = self.is_playing("voice")
+        target_duck = self.duck_multiplier if (self.duck_enabled and voice_active) else 1.0
+        if abs(self._duck_level - target_duck) > 1e-4:
+            step_rate = min(1.0, max(0.0, dt) * 6.0)
+            self._duck_level += (target_duck - self._duck_level) * step_rate
+            for ducked in ("music", "music_xfade", "ambient"):
+                if ducked in self.channels:
+                    self.backend.set_volume(ducked, self._effective_volume(ducked))
         for chan in self.channels.values():
             if chan.fade_duration > 0.0 and not chan.is_paused:
                 chan.fade_timer += dt

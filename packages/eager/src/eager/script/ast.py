@@ -162,6 +162,8 @@ class ParsedChoiceOption(AstNode):
     line_number: int
     condition: str | None = None
     body: tuple[ParsedItem, ...] = ()
+    timeout: float | None = None
+    default_index: int = 0
     start_col: int = 0
     end_col: int = 0
 
@@ -182,6 +184,8 @@ class ParsedChoiceSet(AstNode):
 
     options: tuple[ParsedChoiceOption, ...]
     line_number: int
+    timeout: float | None = None
+    default_index: int = 0
     start_col: int = 0
     end_col: int = 0
 
@@ -281,6 +285,24 @@ class ParsedDefault(AstNode):
     def type(self) -> str:
         """Node type discriminator string ('default')."""
         return "default"
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedInput(AstNode):
+    """Parsed player text input directive ('@input var_name \"Prompt\"')."""
+
+    var_name: str
+    prompt: str
+    default: str = ""
+    max_length: int = 32
+    line_number: int = 0
+    start_col: int = 0
+    end_col: int = 0
+
+    @property
+    def type(self) -> str:
+        """Node type discriminator string ('input')."""
+        return "input"
 
 
 @dataclass(frozen=True, slots=True)
@@ -403,6 +425,7 @@ ParsedItem: TypeAlias = (
     | ParsedHook
     | ParsedSet
     | ParsedDefault
+    | ParsedInput
     | ParsedCharacter
     | ParsedIf
     | ParsedElif
@@ -436,6 +459,7 @@ __all__ = [
     "ParsedHook",
     "ParsedIf",
     "ParsedInclude",
+    "ParsedInput",
     "ParsedItem",
     "ParsedJump",
     "ParsedLabel",

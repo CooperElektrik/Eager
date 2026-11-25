@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 from typing import Any as GameSessionProtocol
 
 from eager.backends.types import UIDrawBackend
@@ -24,6 +25,22 @@ _BUTTON_BORDER = Color(1.0, 1.0, 1.0, 0.14)
 _BUTTON_TEXT = Color(0.94, 0.95, 0.97, 1.0)
 _TITLE_FONT_SIZE = 36
 _FONT_SIZE = 16
+
+
+def _prompt_confirm(
+    session: GameSessionProtocol | None,
+    message: str,
+    on_confirm: Callable[[], None],
+) -> None:
+    """Show ConfirmModalScreen if registered on ``session.screens``, else execute ``on_confirm``."""
+    screens = getattr(session, "screens", None) if session is not None else None
+    registered = getattr(screens, "screens", None) if screens is not None else None
+    confirm_scr = registered.get("confirm") if isinstance(registered, dict) else None
+    if confirm_scr is not None and hasattr(confirm_scr, "configure") and screens is not None:
+        confirm_scr.configure(message, on_confirm)
+        screens.show("confirm", session)
+    else:
+        on_confirm()
 
 
 class TitleScreen(Screen):
@@ -68,13 +85,16 @@ class TitleScreen(Screen):
                     self.session.advance()
 
         def quit_game() -> None:
-            if self.session is not None:
-                if hasattr(self.session, "handle_input"):
-                    from eager.core.input import InputAction
+            def _do_quit() -> None:
+                if self.session is not None:
+                    if hasattr(self.session, "handle_input"):
+                        from eager.core.input import InputAction
 
-                    self.session.handle_input(InputAction.QUIT)
-                elif hasattr(self.session, "request_quit"):
-                    self.session.request_quit()
+                        self.session.handle_input(InputAction.QUIT)
+                    elif hasattr(self.session, "request_quit"):
+                        self.session.request_quit()
+
+            _prompt_confirm(self.session, "Quit the game?", _do_quit)
 
         self.buttons = [
             Button(
@@ -94,6 +114,11 @@ class TitleScreen(Screen):
             ),
             Button(
                 Rect(btn_x, start_y + spacing_y * 3, btn_w, btn_h),
+                "Extras",
+                action=lambda: self.session.screens.show("extras", self.session) if self.session is not None and self.session.screens is not None else None,
+            ),
+            Button(
+                Rect(btn_x, start_y + spacing_y * 4, btn_w, btn_h),
                 "Quit",
                 action=quit_game,
             ),
@@ -186,20 +211,26 @@ class GameMenuScreen(Screen):
             return _show
 
         def return_to_title() -> None:
-            if self.session is not None:
-                if hasattr(self.session, "return_to_title"):
-                    self.session.return_to_title()
-                elif self.session.screens is not None:
-                    self.session.screens.show("title", self.session)
+            def _do_return() -> None:
+                if self.session is not None:
+                    if hasattr(self.session, "return_to_title"):
+                        self.session.return_to_title()
+                    elif self.session.screens is not None:
+                        self.session.screens.show("title", self.session)
+
+            _prompt_confirm(self.session, "Return to Main Menu? Unsaved progress will be lost.", _do_return)
 
         def quit_game() -> None:
-            if self.session is not None:
-                if hasattr(self.session, "handle_input"):
-                    from eager.core.input import InputAction
+            def _do_quit() -> None:
+                if self.session is not None:
+                    if hasattr(self.session, "handle_input"):
+                        from eager.core.input import InputAction
 
-                    self.session.handle_input(InputAction.QUIT)
-                elif hasattr(self.session, "request_quit"):
-                    self.session.request_quit()
+                        self.session.handle_input(InputAction.QUIT)
+                    elif hasattr(self.session, "request_quit"):
+                        self.session.request_quit()
+
+            _prompt_confirm(self.session, "Quit the game?", _do_quit)
 
         self.buttons = [
             Button(Rect(btn_x, start_y + spacing_y * 0, btn_w, btn_h), "Resume", action=resume_game),
@@ -335,19 +366,28 @@ class SaveLoadScreen(Screen):
             else:
                 label = f"{slot_prefix} {slot_num}\n[Empty Slot]"
 
-            def make_action(sname: str):
+            def make_action(sname: str, has_data: bool):
                 def slot_action() -> None:
                     if self.delete_mode:
-                        del_fn = getattr(self.session, "delete_save_slot", None)
-                        if callable(del_fn):
-                            del_fn(sname)
-                        self.delete_mode = False
-                        self.rebuild_layout()
+                        def _do_delete() -> None:
+                            del_fn = getattr(self.session, "delete_save_slot", None)
+                            if callable(del_fn):
+                                del_fn(sname)
+                            self.delete_mode = False
+                            self.rebuild_layout()
+
+                        _prompt_confirm(self.session, f"Delete save '{sname}'?", _do_delete)
                         return
                     if self.mode == "save":
-                        if self.session is not None:
-                            self.session.save_game(sname)
-                        self.rebuild_layout()
+                        def _do_save() -> None:
+                            if self.session is not None:
+                                self.session.save_game(sname)
+                            self.rebuild_layout()
+
+                        if has_data:
+                            _prompt_confirm(self.session, f"Overwrite save '{sname}'?", _do_save)
+                        else:
+                            _do_save()
                     else:
                         if self.session is not None and self.session.load_game(sname):
                             screens = getattr(self.session, "screens", None)
@@ -359,7 +399,7 @@ class SaveLoadScreen(Screen):
                 SaveSlotButton(
                     cell,
                     label,
-                    action=make_action(slot_name),
+                    action=make_action(slot_name, meta is not None),
                 )
             )
 
@@ -691,6 +731,37 @@ class PreferencesScreen(Screen):
                 Rect(opts_x, opts_y + lang_offset_y + 2 * lang_step_y, opt_btn_w, opt_btn_h),
                 autosave_label,
                 action=toggle_autosave_cb,
+            )
+        )
+
+        cur_locale = str(getattr(prefs, "locale", "en")) if prefs else "en"
+        avail_locales: list[str] = ["en"]
+        if self.session is not None and hasattr(self.session, "available_locales"):
+            avail = self.session.available_locales()
+            if avail:
+                avail_locales = list(avail)
+
+        def cycle_locale_cb() -> None:
+            if prefs is None:
+                return
+            try:
+                idx = avail_locales.index(cur_locale)
+                next_loc = avail_locales[(idx + 1) % len(avail_locales)]
+            except ValueError:
+                next_loc = avail_locales[0]
+            if self.session is not None and hasattr(self.session, "set_locale"):
+                self.session.set_locale(next_loc)
+            else:
+                prefs.locale = next_loc
+                if self.session is not None and hasattr(self.session, "save_preferences"):
+                    self.session.save_preferences()
+            self.rebuild_layout()
+
+        self.buttons.append(
+            Button(
+                Rect(opts_x, opts_y + lang_offset_y + 3 * lang_step_y, opt_btn_w, opt_btn_h),
+                f"Language: {cur_locale.upper()}",
+                action=cycle_locale_cb,
             )
         )
         self._restore_focus_highlight()
@@ -1078,4 +1149,339 @@ class HistoryScreen(Screen):
             )
 
 
-__all__ = ["GameMenuScreen", "HistoryScreen", "PreferencesScreen", "SaveLoadScreen", "TitleScreen"]
+class ConfirmModalScreen(Screen):
+    """Reusable confirmation modal for destructive actions (quit, main menu, overwrite, delete)."""
+
+    def __init__(self, viewport_width: int = 1280, viewport_height: int = 720) -> None:
+        super().__init__("confirm", viewport_width=viewport_width, viewport_height=viewport_height)
+        self.message: str = "Are you sure?"
+        self._on_confirm: Callable[[], None] | None = None
+        self.session: GameSessionProtocol | None = None
+        self.rebuild_layout()
+
+    def configure(self, message: str, on_confirm: Callable[[], None]) -> None:
+        """Set modal prompt message and confirmation callback."""
+        self.message = message
+        self._on_confirm = on_confirm
+        self.rebuild_layout()
+
+    def rebuild_layout(self) -> None:
+        vw = float(self.viewport_width)
+        vh = float(self.viewport_height)
+        box_w = vw * (520.0 / 1280.0)
+        box_h = vh * (220.0 / 720.0)
+        box_x = (vw - box_w) / 2.0
+        box_y = (vh - box_h) / 2.0
+        btn_w = vw * (160.0 / 1280.0)
+        btn_h = vh * (44.0 / 720.0)
+        btn_y = box_y + box_h - btn_h - vh * (24.0 / 720.0)
+        gap = vw * (28.0 / 1280.0)
+
+        def _confirm() -> None:
+            cb = self._on_confirm
+            if self.session is not None and self.session.screens is not None:
+                self.session.screens.hide(self.session)
+            if cb is not None:
+                cb()
+
+        def _cancel() -> None:
+            if self.session is not None and self.session.screens is not None:
+                self.session.screens.hide(self.session)
+
+        self.buttons = [
+            Button(Rect(box_x + box_w / 2.0 - btn_w - gap / 2.0, btn_y, btn_w, btn_h), "Confirm", action=_confirm),
+            Button(Rect(box_x + box_w / 2.0 + gap / 2.0, btn_y, btn_w, btn_h), "Cancel", action=_cancel),
+        ]
+
+    def on_enter(self, session: GameSessionProtocol) -> None:
+        super().on_enter(session)
+        self.session = session
+        ov = getattr(session, "overlay", None)
+        if ov is not None and hasattr(ov, "width") and hasattr(ov, "height"):
+            self.viewport_width = ov.width
+            self.viewport_height = ov.height
+        self.rebuild_layout()
+
+    def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
+        super().draw(backend, width, height)
+        vw = float(self.viewport_width)
+        vh = float(self.viewport_height)
+        backend.draw_rect(0, 0, width, height, Color(0, 0, 0, 175))
+        box_w = vw * (520.0 / 1280.0)
+        box_h = vh * (220.0 / 720.0)
+        box_x = (vw - box_w) / 2.0
+        box_y = (vh - box_h) / 2.0
+        backend.draw_rect(
+            box_x,
+            box_y,
+            box_w,
+            box_h,
+            Color(24, 28, 38, 248),
+            border_color=_ACCENT_COLOR,
+            border_width=2.0,
+        )
+        backend.draw_text(
+            vw / 2.0,
+            box_y + vh * (54.0 / 720.0),
+            self.message,
+            color=_TEXT_COLOR,
+            font_size=scale_font_size(_FONT_SIZE, self.viewport_height),
+            anchor_x=TextAnchor.CENTER,
+            anchor_y=TextAnchor.TOP,
+        )
+        btn_font = scale_font_size(_FONT_SIZE, self.viewport_height)
+        for b in self.buttons:
+            b.draw(
+                backend,
+                fill_color=_BUTTON_FILL,
+                hover_color=_BUTTON_HOVER,
+                border_color=_BUTTON_BORDER,
+                text_color=_BUTTON_TEXT,
+                font_size=btn_font,
+            )
+
+
+class ExtrasScreen(Screen):
+    """Extras hub screen: CG Gallery, Music Room, Scene Replay, and Achievements."""
+
+    TABS: tuple[tuple[str, str], ...] = (
+        ("gallery", "CG Gallery"),
+        ("music", "Music Room"),
+        ("scenes", "Scene Replay"),
+        ("achievements", "Achievements"),
+    )
+
+    def __init__(self, viewport_width: int = 1280, viewport_height: int = 720) -> None:
+        super().__init__("extras", viewport_width=viewport_width, viewport_height=viewport_height)
+        self.session: GameSessionProtocol | None = None
+        self.current_tab: str = "gallery"
+        self.preview_cg: str | None = None
+        self.rebuild_layout()
+
+    def _get_unlocks(self) -> Any:
+        if self.session is None:
+            return None
+        return getattr(self.session, "unlocks", None)
+
+    def rebuild_layout(self) -> None:
+        vw = float(self.viewport_width)
+        vh = float(self.viewport_height)
+        self.buttons = []
+        self.sliders = []
+
+        if self.preview_cg is not None:
+            def _close_preview() -> None:
+                self.preview_cg = None
+                self.rebuild_layout()
+
+            self.buttons.append(
+                Button(
+                    Rect(vw - vw * (160.0 / 1280.0), vh - vh * (70.0 / 720.0), vw * (130.0 / 1280.0), vh * (44.0 / 720.0)),
+                    "Close",
+                    action=_close_preview,
+                )
+            )
+            return
+
+        # Tab buttons
+        tab_w = vw * (200.0 / 1280.0)
+        tab_h = vh * (40.0 / 720.0)
+        tab_gap = vw * (16.0 / 1280.0)
+        total_tabs_w = len(self.TABS) * tab_w + (len(self.TABS) - 1) * tab_gap
+        start_x = (vw - total_tabs_w) / 2.0
+        tab_y = vh * (110.0 / 720.0)
+
+        for idx, (t_key, t_label) in enumerate(self.TABS):
+            tx = start_x + idx * (tab_w + tab_gap)
+            lbl = f"[{t_label}]" if self.current_tab == t_key else t_label
+
+            def _make_tab(k: str) -> Callable[[], None]:
+                def _sel() -> None:
+                    self.current_tab = k
+                    self.rebuild_layout()
+                return _sel
+
+            self.buttons.append(Button(Rect(tx, tab_y, tab_w, tab_h), lbl, action=_make_tab(t_key)))
+
+        unlocks = self._get_unlocks()
+        content_x = vw * (120.0 / 1280.0)
+        content_y = vh * (180.0 / 720.0)
+        item_w = vw * (240.0 / 1280.0)
+        item_h = vh * (52.0 / 720.0)
+        col_gap = vw * (24.0 / 1280.0)
+        row_gap = vh * (16.0 / 720.0)
+
+        if self.current_tab == "gallery" and unlocks is not None:
+            for i, cg_id in enumerate(unlocks.unlocked_cgs[:12]):
+                col = i % 4
+                row = i // 4
+                bx = content_x + col * (item_w + col_gap)
+                by = content_y + row * (item_h + row_gap)
+
+                def _make_cg(cid: str) -> Callable[[], None]:
+                    def _view() -> None:
+                        self.preview_cg = cid
+                        self.rebuild_layout()
+                    return _view
+
+                self.buttons.append(Button(Rect(bx, by, item_w, item_h), cg_id, action=_make_cg(cg_id)))
+
+        elif self.current_tab == "music" and unlocks is not None:
+            for i, track_id in enumerate(unlocks.unlocked_tracks[:12]):
+                col = i % 3
+                row = i // 3
+                bx = content_x + col * (item_w + col_gap)
+                by = content_y + row * (item_h + row_gap)
+
+                def _make_track(tid: str) -> Callable[[], None]:
+                    def _play() -> None:
+                        audio = getattr(self.session, "audio", None) if self.session else None
+                        if audio is not None:
+                            audio.play("music", tid, loop=True)
+                    return _play
+
+                self.buttons.append(Button(Rect(bx, by, item_w, item_h), f"Play: {track_id}", action=_make_track(track_id)))
+
+            def _stop_music() -> None:
+                audio = getattr(self.session, "audio", None) if self.session else None
+                if audio is not None:
+                    audio.stop("music")
+
+            self.buttons.append(
+                Button(
+                    Rect(vw * (80.0 / 1280.0) + vw * (160.0 / 1280.0), vh - vh * (76.0 / 720.0), vw * (160.0 / 1280.0), vh * (44.0 / 720.0)),
+                    "Stop Music",
+                    action=_stop_music,
+                )
+            )
+
+        elif self.current_tab == "scenes" and unlocks is not None:
+            for i, scene_id in enumerate(unlocks.unlocked_scenes[:12]):
+                col = i % 3
+                row = i // 3
+                bx = content_x + col * (item_w + col_gap)
+                by = content_y + row * (item_h + row_gap)
+
+                def _make_scene(sid: str) -> Callable[[], None]:
+                    def _replay() -> None:
+                        if self.session is not None and hasattr(self.session, "replay_scene"):
+                            self.session.replay_scene(sid)
+                    return _replay
+
+                self.buttons.append(Button(Rect(bx, by, item_w, item_h), scene_id, action=_make_scene(scene_id)))
+
+        def _back() -> None:
+            if self.session is not None and self.session.screens is not None:
+                self.session.screens.hide(self.session)
+
+        self.buttons.append(
+            Button(
+                Rect(vw * (80.0 / 1280.0), vh - vh * (76.0 / 720.0), vw * (140.0 / 1280.0), vh * (44.0 / 720.0)),
+                "Back",
+                action=_back,
+            )
+        )
+        self._restore_focus_highlight()
+
+    def on_enter(self, session: GameSessionProtocol) -> None:
+        super().on_enter(session)
+        self.session = session
+        self.preview_cg = None
+        ov = getattr(session, "overlay", None)
+        if ov is not None and hasattr(ov, "width") and hasattr(ov, "height"):
+            self.viewport_width = ov.width
+            self.viewport_height = ov.height
+        self.rebuild_layout()
+
+    def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
+        super().draw(backend, width, height)
+        vw = float(self.viewport_width)
+        vh = float(self.viewport_height)
+        backend.draw_rect(0, 0, width, height, _BG_COLOR)
+
+        if self.preview_cg is not None:
+            backend.draw_image(self.preview_cg, 0, 0, width, height)
+            btn_font = scale_font_size(_FONT_SIZE, self.viewport_height)
+            for b in self.buttons:
+                b.draw(
+                    backend,
+                    fill_color=_BUTTON_FILL,
+                    hover_color=_BUTTON_HOVER,
+                    border_color=_BUTTON_BORDER,
+                    text_color=_BUTTON_TEXT,
+                    font_size=btn_font,
+                )
+            return
+
+        backend.draw_text(
+            vw / 2.0,
+            vh * (40.0 / 720.0),
+            "Extras",
+            color=_ACCENT_COLOR,
+            font_size=scale_font_size(_TITLE_FONT_SIZE, self.viewport_height),
+            anchor_x=TextAnchor.CENTER,
+            anchor_y=TextAnchor.TOP,
+        )
+
+        unlocks = self._get_unlocks()
+        if self.current_tab == "achievements":
+            achs = unlocks.achievements if unlocks is not None else ()
+            if not achs:
+                backend.draw_text(
+                    vw / 2.0,
+                    vh * (240.0 / 720.0),
+                    "No achievements unlocked yet.",
+                    color=_MUTED_TEXT_COLOR,
+                    font_size=scale_font_size(_FONT_SIZE, self.viewport_height),
+                    anchor_x=TextAnchor.CENTER,
+                    anchor_y=TextAnchor.TOP,
+                )
+            else:
+                for i, ach_id in enumerate(achs[:12]):
+                    backend.draw_text(
+                        vw * (140.0 / 1280.0),
+                        vh * (190.0 / 720.0) + i * vh * (36.0 / 720.0),
+                        f"[Unlocked] {ach_id}",
+                        color=_TEXT_COLOR,
+                        font_size=scale_font_size(_FONT_SIZE, self.viewport_height),
+                    )
+        elif unlocks is not None:
+            empty_msg = None
+            if self.current_tab == "gallery" and not unlocks.unlocked_cgs:
+                empty_msg = "No CGs unlocked yet."
+            elif self.current_tab == "music" and not unlocks.unlocked_tracks:
+                empty_msg = "No music tracks unlocked yet."
+            elif self.current_tab == "scenes" and not unlocks.unlocked_scenes:
+                empty_msg = "No scenes unlocked yet."
+            if empty_msg is not None:
+                backend.draw_text(
+                    vw / 2.0,
+                    vh * (240.0 / 720.0),
+                    empty_msg,
+                    color=_MUTED_TEXT_COLOR,
+                    font_size=scale_font_size(_FONT_SIZE, self.viewport_height),
+                    anchor_x=TextAnchor.CENTER,
+                    anchor_y=TextAnchor.TOP,
+                )
+
+        btn_font = scale_font_size(_FONT_SIZE, self.viewport_height)
+        for b in self.buttons:
+            b.draw(
+                backend,
+                fill_color=_BUTTON_FILL,
+                hover_color=_BUTTON_HOVER,
+                border_color=_BUTTON_BORDER,
+                text_color=_BUTTON_TEXT,
+                font_size=btn_font,
+            )
+
+
+__all__ = [
+    "ConfirmModalScreen",
+    "ExtrasScreen",
+    "GameMenuScreen",
+    "HistoryScreen",
+    "PreferencesScreen",
+    "SaveLoadScreen",
+    "TitleScreen",
+]

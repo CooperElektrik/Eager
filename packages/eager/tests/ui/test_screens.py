@@ -239,11 +239,12 @@ height = 720
         session.screens.register(pref_screen)
         session.screens.show("preferences", _as_session(session))
 
-        # Button 0 is Back, Buttons 1..3 are Fullscreen, Skip Unseen, Autosave
-        assert len(pref_screen.buttons) == 4
+        # Button 0 is Back, Buttons 1..4 are Fullscreen, Skip Unseen, Autosave, Language
+        assert len(pref_screen.buttons) == 5
         assert "Fullscreen" in pref_screen.buttons[1].text
         assert "Skip Unseen" in pref_screen.buttons[2].text
         assert "Autosave" in pref_screen.buttons[3].text
+        assert "Language:" in pref_screen.buttons[4].text
 
         # Test options buttons (Fullscreen & Skip Unseen toggles)
         fs_btn = pref_screen.buttons[1]

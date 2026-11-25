@@ -14,6 +14,7 @@ from eager.core.types import Color
 __all__ = [
     "FormattedText",
     "PausePoint",
+    "SpeedPoint",
     "TextAnchor",
     "TextReveal",
     "TextSegment",
@@ -59,6 +60,19 @@ class PausePoint:
 
 
 @dataclass(frozen=True, slots=True)
+class SpeedPoint:
+    """Typewriter speed override position in plain text.
+
+    Attributes:
+        char_index: Character index in the plain text where speed changes.
+        cps: Characters-per-second override, or None to restore base speed.
+    """
+
+    char_index: int
+    cps: float | None
+
+
+@dataclass(frozen=True, slots=True)
 class FormattedText:
     """Parsed text containing plain text string, segment styles, and pause points.
 
@@ -67,12 +81,14 @@ class FormattedText:
         segments: Tuple of styled text segments.
         pauses: Tuple of pause points encountered during tag parsing.
         fast_index: Character index after which typewriter effect immediately displays.
+        speed_points: Tuple of typewriter speed override points.
     """
 
     plain_text: str
     segments: tuple[TextSegment, ...]
     pauses: tuple[PausePoint, ...]
     fast_index: int = 0
+    speed_points: tuple[SpeedPoint, ...] = ()
 
 
 _TAG_RE = re.compile(r"\{(/?[a-zA-Z0-9_#:=.]+)\}")
@@ -93,12 +109,14 @@ def parse_text_tags(raw: str) -> FormattedText:
     plain_parts: list[str] = []
     segments: list[TextSegment] = []
     pauses: list[PausePoint] = []
+    speed_points: list[SpeedPoint] = []
     fast_index = 0
 
     bold_depth = 0
     italic_depth = 0
     color_stack: list[Color] = []
     size_stack: list[float] = [1.0]
+    cps_stack: list[float | None] = [None]
 
     last_idx = 0
     current_char_offset = 0
@@ -156,6 +174,20 @@ def parse_text_tags(raw: str) -> FormattedText:
         elif tag_content == "/size":
             if len(size_stack) > 1:
                 _ = size_stack.pop()
+        elif tag_content.startswith("cps="):
+            val = tag_content.split("=", 1)[1]
+            try:
+                cps_val = max(0.0, float(val))
+                cps_stack.append(cps_val)
+                speed_points.append(SpeedPoint(char_index=current_char_offset, cps=cps_val))
+            except ValueError:
+                logger.debug("Invalid cps tag {cps=%s}, ignoring", val)
+        elif tag_content == "/cps":
+            if len(cps_stack) > 1:
+                _ = cps_stack.pop()
+                speed_points.append(
+                    SpeedPoint(char_index=current_char_offset, cps=cps_stack[-1])
+                )
         elif tag_content == "w" or tag_content.startswith("w="):
             # Wait tag: default 0.5s or explicit duration
             dur = 0.5
@@ -212,6 +244,7 @@ def parse_text_tags(raw: str) -> FormattedText:
         segments=tuple(segments),
         pauses=tuple(pauses),
         fast_index=fast_index,
+        speed_points=tuple(speed_points),
     )
 
 
@@ -277,9 +310,24 @@ class TextReveal:
             self.is_complete = True
             return
 
+        effective_cps = self.chars_per_second
+        cur_pos = int(self.visible_chars)
+        for sp in self.formatted.speed_points:
+            if sp.char_index <= cur_pos:
+                effective_cps = self.chars_per_second if sp.cps is None else sp.cps
+            else:
+                break
+
         # Advance chars
-        chars_to_reveal = dt * self.chars_per_second
-        next_visible = min(float(self.total_chars), self.visible_chars + chars_to_reveal)
+        if effective_cps <= 0:
+            next_visible = float(self.total_chars)
+            for sp in self.formatted.speed_points:
+                if sp.char_index > cur_pos:
+                    next_visible = float(sp.char_index)
+                    break
+        else:
+            chars_to_reveal = dt * effective_cps
+            next_visible = min(float(self.total_chars), self.visible_chars + chars_to_reveal)
 
         # Check pause points between int(self.visible_chars) and int(next_visible)
         start_idx = int(self.visible_chars)
