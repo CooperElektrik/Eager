@@ -33,6 +33,7 @@ class Screen:
         self.sliders: list[Slider] = []
         self.labels: list[Label] = []
         self.visible: bool = False
+        self.dismissible: bool = True
         self._focused_button_index: int = -1
         self._focused_slider_index: int = -1
         self._dragging_slider: Slider | None = None
@@ -62,6 +63,13 @@ class Screen:
     def on_exit(self, session: GameSessionProtocol) -> None:
         """Called when screen is hidden."""
         self.visible = False
+
+    def on_cancel(self, session: GameSessionProtocol | None = None) -> bool:
+        """Handle Escape/Cancel input. Return True if consumed to suppress auto-dismiss."""
+        return False
+
+    def update(self, dt: float, session: GameSessionProtocol | None = None) -> None:
+        """Advance per-frame animations or timers while this screen is active."""
 
     def handle_mouse_move(self, x: float, y: float) -> bool:
         """Update hover state on buttons and handle slider dragging."""
@@ -296,12 +304,22 @@ class ScreenManager:
         """Forward key events to active screen or dismiss with escape/cancel."""
         if self.active_screen is not None and self.active_screen.visible:
             if key_name.lower() in ("escape", "cancel"):
-                if self.active_screen.name == "title":
+                on_cancel = getattr(self.active_screen, "on_cancel", None)
+                if callable(on_cancel) and on_cancel(session):
+                    return True
+                if not getattr(self.active_screen, "dismissible", True):
                     return True
                 self.hide(session)
                 return True
             return self.active_screen.handle_key(key_name, session)
         return False
+
+    def update(self, dt: float, session: GameSessionProtocol | Any = None) -> None:
+        """Forward per-frame tick to the active screen if one is visible."""
+        if self.active_screen is not None and self.active_screen.visible:
+            update_fn = getattr(self.active_screen, "update", None)
+            if callable(update_fn):
+                update_fn(dt, session)
 
     def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
         """Render the active screen if one is visible.

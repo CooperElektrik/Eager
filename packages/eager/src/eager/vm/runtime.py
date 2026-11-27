@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import logging
 import re
-from collections.abc import Callable, MutableMapping
+from collections.abc import Callable, Mapping, MutableMapping
 from typing import TYPE_CHECKING, Any
 
 logger = logging.getLogger(__name__)
@@ -63,6 +63,9 @@ class StoryRuntimeError(EagerRuntimeError):
 
 
 _INTERPOLATION_PATTERN = re.compile(r"\[\[|\]\]|\[([a-zA-Z_][a-zA-Z0-9_\.]*)\]")
+_RESERVED_COMPUTED_NAMES: frozenset[str] = frozenset(
+    {"persistent", "visited", "seen", "random", "chance", "min", "max", "abs", "len", "int", "str", "round"}
+)
 
 
 class StoryVM:
@@ -76,6 +79,7 @@ class StoryVM:
         rng_seed: int | None = None,
         persistent: Any | None = None,
         initial_variables: dict[str, Any] | None = None,
+        computed_vars: Mapping[str, Callable[[], Any]] | None = None,
     ) -> None:
         self._graph = graph
 
@@ -83,6 +87,10 @@ class StoryVM:
         self._beat_index: int = 0
         self._call_stack: list[CallFrame] = []
         self._variables: dict[str, Any] = {}
+        self._computed_vars: dict[str, Callable[[], Any]] = {}
+        if computed_vars:
+            for cname, cgetter in computed_vars.items():
+                self.bind_computed(cname, cgetter)
         if persistent is not None:
             self._persistent: Any = persistent
         else:
@@ -142,6 +150,8 @@ class StoryVM:
     def _get_eval_env(self) -> dict[str, Any]:
         """Build evaluation environment for expression evaluation."""
         env = dict(self._variables)
+        for cname, cgetter in self._computed_vars.items():
+            env[cname] = cgetter()
         env["persistent"] = self._persistent
         env.setdefault("visited", lambda scene_id: scene_id in self._visited_scenes)
         env.setdefault("seen", self._is_seen)
@@ -184,6 +194,8 @@ class StoryVM:
                     return f"[{var_name}]"
                 if parts[0] == "persistent":
                     curr: Any = self._persistent
+                elif parts[0] in self._computed_vars:
+                    curr = self._computed_vars[parts[0]]()
                 elif parts[0] in self._variables:
                     curr = self._variables.get(parts[0])
                 else:
@@ -196,6 +208,9 @@ class StoryVM:
                     else:
                         return f"[{var_name}]"
                 return str(curr) if curr is not None else ""
+            if var_name in self._computed_vars:
+                val = self._computed_vars[var_name]()
+                return str(val) if val is not None else ""
             if var_name in self._variables:
                 return str(self._variables[var_name])
             return f"[{var_name}]"
@@ -298,8 +313,29 @@ class StoryVM:
             return p.get(key, default)
         return getattr(p, key, default)
 
+    def bind_computed(self, name: str, getter: Callable[[], Any]) -> None:
+        """Register a read-only computed variable getter exposed to .es expressions and interpolation."""
+        if not isinstance(name, str) or not name.isidentifier() or name.startswith("_"):
+            raise ValueError(f"Invalid computed variable name {name!r}")
+        if name in _RESERVED_COMPUTED_NAMES:
+            raise ValueError(f"Cannot bind reserved name {name!r} as a computed variable")
+        if not callable(getter):
+            raise TypeError(f"Computed variable getter for {name!r} must be callable")
+        self._computed_vars[name] = getter
+
+    def unbind_computed(self, name: str) -> None:
+        """Remove a previously registered computed variable getter."""
+        self._computed_vars.pop(name, None)
+
+    @property
+    def computed_variables(self) -> tuple[str, ...]:
+        """Names of all currently bound computed variables."""
+        return tuple(self._computed_vars)
+
     def set_variable(self, name: str, value: Any) -> None:
         """Set a story variable value."""
+        if name in self._computed_vars:
+            raise StoryRuntimeError(f"Cannot assign to read-only computed variable '{name}'")
         if name == "persistent":
             self._persistent = value
             return
@@ -312,6 +348,8 @@ class StoryVM:
 
     def get_variable(self, name: str, default: Any = None) -> Any:
         """Retrieve a story variable value."""
+        if name in self._computed_vars:
+            return self._computed_vars[name]()
         if name == "persistent":
             return self._persistent
         if name.startswith("persistent."):

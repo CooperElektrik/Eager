@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -74,7 +74,12 @@ def _iter_choice_bodies(items: Sequence[Any]) -> Iterator[Any]:
                 yield from _iter_choice_bodies(opt.body)
 
 
-def validate(items: Sequence[ParsedItem]) -> ValidationResult:
+def validate(
+    items: Sequence[ParsedItem],
+    *,
+    known_hooks: Collection[str] | None = None,
+    warn_unknown_hooks: bool = False,
+) -> ValidationResult:
     """Validate a parsed screenplay AST for broken links, duplicate labels, and issues."""
     from eager.script.ast import (
         ParsedCall,
@@ -84,6 +89,7 @@ def validate(items: Sequence[ParsedItem]) -> ValidationResult:
         ParsedElif,
         ParsedElse,
         ParsedEnd,
+        ParsedHook,
         ParsedIf,
         ParsedJump,
         ParsedLabel,
@@ -92,9 +98,27 @@ def validate(items: Sequence[ParsedItem]) -> ValidationResult:
         ParsedSet,
     )
     from eager.script.expr import ExprError, compile_expr
+    from eager.script.hooks import BUILTIN_HOOK_NAMES
 
     errors: list[ValidationError] = []
     warnings: list[ValidationError] = []
+    allowed_hooks: frozenset[str] = BUILTIN_HOOK_NAMES | frozenset(known_hooks or ())
+
+    def _check_hook(hook: ParsedHook) -> None:
+        if not warn_unknown_hooks:
+            return
+        stripped = hook.hook_name.strip()
+        cmd = stripped.split(None, 1)[0] if stripped else ""
+        if not cmd or "[" in cmd:
+            return
+        if cmd not in allowed_hooks:
+            warnings.append(
+                ValidationError(
+                    message=f"Unknown hook '{cmd}' (declare custom hooks under [extensions] in game.toml)",
+                    line_number=hook.line_number,
+                    level="warning",
+                )
+            )
 
     labels: dict[str, int] = {}
     references: list[tuple[str, int, str]] = []  # (target, line_number, reference_type)
@@ -137,6 +161,8 @@ def validate(items: Sequence[ParsedItem]) -> ValidationResult:
             elif isinstance(sub, ParsedReturn):
                 has_return = True
                 terminator = ("return ('<<')", sub.line_number)
+            elif isinstance(sub, ParsedHook):
+                _check_hook(sub)
             elif isinstance(sub, ParsedChoiceSet):
                 for opt in sub.options:
                     if opt.target is not None:
@@ -309,6 +335,8 @@ def validate(items: Sequence[ParsedItem]) -> ValidationResult:
                     )
                 )
             has_return = True
+        elif isinstance(item, ParsedHook):
+            _check_hook(item)
         elif isinstance(item, (ParsedDialogue, ParsedNarration)):
             if not current_label_seen:
                 errors.append(

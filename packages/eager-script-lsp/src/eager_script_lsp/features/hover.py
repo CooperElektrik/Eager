@@ -174,6 +174,15 @@ def compute_hover(
                 contents=MarkupContent(kind=MarkupKind.Markdown, value="\n".join(md_lines)),
                 range=token.range,
             )
+        if var_name in workspace.config.computed_vars:
+            doc_str = workspace.config.computed_vars[var_name] or "Read-only Python-backed computed variable."
+            return Hover(
+                contents=MarkupContent(
+                    kind=MarkupKind.Markdown,
+                    value=f"### Computed Variable: `${var_name}`\n\n{doc_str}",
+                ),
+                range=token.range,
+            )
 
     # 4. Engine hook documentation
     if token.kind == "hook_name":
@@ -181,6 +190,15 @@ def compute_hover(
         if doc_text:
             return Hover(
                 contents=MarkupContent(kind=MarkupKind.Markdown, value=doc_text),
+                range=token.range,
+            )
+        if token.value in workspace.config.custom_hooks:
+            custom_doc = workspace.config.custom_hooks[token.value] or "Custom hook declared in `game.toml`."
+            return Hover(
+                contents=MarkupContent(
+                    kind=MarkupKind.Markdown,
+                    value=f"**Custom Hook: `~ {token.value}`**\n\n{custom_doc}",
+                ),
                 range=token.range,
             )
 

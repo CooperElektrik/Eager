@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import re
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from eager.core.dispatcher import EventDispatcher
 from eager.core.events import (
@@ -76,6 +78,10 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "GameSession",
 ]
+
+_UNSET: Final[object] = object()
+_HOOK_RESULT_IDENT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+_HOOK_RESULT_PERSISTENT_RE = re.compile(r"^persistent\.[A-Za-z][A-Za-z0-9_]*$")
 
 
 def _resolve_save_game_id(config: Any, script_path: Path | None) -> str:
@@ -200,6 +206,10 @@ class GameSession:
         self.text_input_buffer: str = ""
         self._choice_timeout_remaining: float | None = None
         self._choice_timeout_total: float | None = None
+        self._suspended: bool = False
+        self._suspend_reason: str | None = None
+        self._pending_hook_result_var: str | None = None
+        self._computed_vars: dict[str, Callable[[], Any]] = {}
         logger.debug(
             "Initialized GameSession (backend=%r, save_dir=%s, asset_dir=%s)",
             self.backend,
@@ -429,10 +439,86 @@ class GameSession:
         elif isinstance(event, AppendEvent):
             self.backlog.append_to_last(event.text)
 
+    @property
+    def is_suspended(self) -> bool:
+        """True if narrative stepping is cooperatively suspended by a Python hook."""
+        return self._suspended
+
+    @property
+    def suspend_reason(self) -> str | None:
+        """Optional reason string passed to :meth:`suspend`."""
+        return self._suspend_reason
+
+    def suspend(self, reason: str | None = None) -> None:
+        """Cooperatively pause VM stepping at the current hook until :meth:`resume` is called."""
+        self._suspended = True
+        self._suspend_reason = reason
+        self.skip_mode = False
+        self.auto_mode = False
+
+    def _assign_hook_result(self, var_name: str, value: Any) -> None:
+        if not (_HOOK_RESULT_IDENT_RE.match(var_name) or _HOOK_RESULT_PERSISTENT_RE.match(var_name)):
+            raise ValueError(f"Invalid hook result target variable {var_name!r}")
+        self.vm.set_variable(var_name, value)
+
+    def resume(self, *, result: Any = _UNSET, advance: bool = True) -> StoryEvent | None:
+        """Resume narrative stepping after :meth:`suspend`, optionally writing a hook result."""
+        target_var = self._pending_hook_result_var
+        self._suspended = False
+        self._suspend_reason = None
+        self._pending_hook_result_var = None
+        if result is not _UNSET and target_var is not None:
+            self._assign_hook_result(target_var, result)
+        if advance:
+            return self.advance()
+        return None
+
+    def bind_computed(self, name: str, getter: Callable[[], Any]) -> None:
+        """Register a read-only computed variable getter on the VM (persists across restarts)."""
+        self.vm.bind_computed(name, getter)
+        self._computed_vars[name] = getter
+
+    def unbind_computed(self, name: str) -> None:
+        """Unregister a previously bound computed variable getter."""
+        self.vm.unbind_computed(name)
+        self._computed_vars.pop(name, None)
+
+    def register_hook(
+        self,
+        hook_name: str,
+        handler: Callable[..., Any],
+        *,
+        parse_args: bool = False,
+        parse_contextual: bool = False,
+        result_var: str | None = None,
+    ) -> Callable[[str], None]:
+        """Register a Python hook handler with optional HookArgs parsing and ``into=<var>`` binding."""
+        from eager.script.hooks import parse_hook_args
+
+        def _wrapped(raw_args: str) -> None:
+            parsed = (
+                parse_hook_args(raw_args, parse_contextual=parse_contextual)
+                if (parse_args or "into=" in raw_args)
+                else None
+            )
+            into_var = parsed.get_str("into") if parsed is not None else None
+            target_var = into_var or result_var
+            ret = handler(parsed) if parse_args else handler(raw_args)
+            if self._suspended:
+                if target_var:
+                    self._pending_hook_result_var = target_var
+            elif ret is not None and target_var:
+                self._assign_hook_result(target_var, ret)
+
+        self.dispatcher.on_hook(hook_name)(_wrapped)
+        return _wrapped
+
     def advance(self) -> StoryEvent | None:
         """Step the VM forward until the next interactive event, dispatching all
         intermediate events, and record a checkpoint at the new interaction point.
         """
+        if self._suspended:
+            return None
         if self.is_finished or self.vm.is_ended:
             self.is_finished = True
             self.mode = "ended"
@@ -464,6 +550,8 @@ class GameSession:
 
             self.dispatcher.dispatch(event)
             self._last_event = event
+            if self._suspended:
+                return event
 
             self._record_backlog_event(event)
 
@@ -559,6 +647,9 @@ class GameSession:
         self.active_choice_prompt = None
         self._choice_timeout_remaining = None
         self._choice_timeout_total = None
+        self._suspended = False
+        self._suspend_reason = None
+        self._pending_hook_result_var = None
         return self.advance()
 
     def submit_text_input(self, value: str | None = None) -> StoryEvent | None:
@@ -619,6 +710,9 @@ class GameSession:
         self.active_text_input = None
         self._choice_timeout_remaining = None
         self._choice_timeout_total = None
+        self._suspended = False
+        self._suspend_reason = None
+        self._pending_hook_result_var = None
         if hasattr(self.stage, "clear_stage"):
             self.stage.clear_stage()
         self.vm.jump(scene_id)
@@ -659,7 +753,9 @@ class GameSession:
         self.vm = StoryVM(
             self.graph,
             persistent=self.persistent,
+            computed_vars=self._computed_vars,
         )
+        self.vm.translate_fn = self.translations.translate
         if hasattr(self.stage, "clear_stage"):
             self.stage.clear_stage()
         self.audio.stop_all()
@@ -678,6 +774,9 @@ class GameSession:
         self._last_event = None
         self._last_beat_key = None
         self._current_beat_previously_seen = False
+        self._suspended = False
+        self._suspend_reason = None
+        self._pending_hook_result_var = None
 
         if hasattr(self.screens, "hide"):
             self.screens.hide(self)
@@ -693,6 +792,9 @@ class GameSession:
         self._skip_timer = 0.0
         self.auto_mode = False
         self.mode = "title"
+        self._suspended = False
+        self._suspend_reason = None
+        self._pending_hook_result_var = None
         if hasattr(self.screens, "hide_all"):
             self.screens.hide_all(self)
         if hasattr(self.screens, "show"):
@@ -709,6 +811,10 @@ class GameSession:
         self.audio.update(safe_dt)
 
         if bool(getattr(self.screens, "is_active", False)) or self.mode == "title":
+            if bool(getattr(self.screens, "is_active", False)):
+                update_screens = getattr(self.screens, "update", None)
+                if callable(update_screens):
+                    update_screens(safe_dt, self)
             return
 
         renderer = self.renderer or getattr(self, "_last_renderer", None)
@@ -762,6 +868,7 @@ class GameSession:
                 advances = 0
                 while (
                     self.skip_mode
+                    and not self._suspended
                     and not self.is_finished
                     and self.active_choice_prompt is None
                     and self.active_text_input is None
@@ -782,6 +889,7 @@ class GameSession:
                     self._skip_timer = step_interval * 0.5
         elif (
             self.auto_mode
+            and not self._suspended
             and not self.is_finished
             and self.active_choice_prompt is None
             and self.active_text_input is None

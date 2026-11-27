@@ -61,6 +61,9 @@ def restore_checkpoint(session: GameSession, checkpoint: Checkpoint) -> None:
     session.text_input_buffer = session.active_text_input.default if session.active_text_input is not None else ""
     session.is_finished = session.vm.is_ended
     session.mode = "ended" if session.is_finished else "game"
+    session._suspended = False
+    session._suspend_reason = None
+    session._pending_hook_result_var = None
 
     scene_id = session.vm.current_scene_id
     if scene_id is not None:

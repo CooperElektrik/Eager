@@ -6,12 +6,22 @@ import logging
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
     "ProjectConfig",
 ]
+
+
+def _parse_extension_map(raw: Any) -> dict[str, str]:
+    """Normalize a list or mapping of extension symbols from game.toml into {name: doc}."""
+    if isinstance(raw, list):
+        return {str(item).strip(): "" for item in raw if isinstance(item, str) and item.strip()}
+    if isinstance(raw, dict):
+        return {str(k).strip(): str(v) for k, v in raw.items() if str(k).strip()}
+    return {}
 
 
 @dataclass
@@ -26,6 +36,8 @@ class ProjectConfig:
     virtual_height: int = 1080
     scene_backgrounds: dict[str, tuple[str, str, float]] = field(default_factory=dict)
     scale_mode: str = "letterbox"
+    custom_hooks: dict[str, str] = field(default_factory=dict)
+    computed_vars: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def load(cls, toml_path: Path) -> ProjectConfig:
@@ -53,6 +65,10 @@ class ProjectConfig:
                 elif isinstance(s_data, str):
                     scene_bgs[str(sc_id)] = (s_data, "crossfade", 0.5)
 
+        ext_data = data.get("extensions", {})
+        if not isinstance(ext_data, dict):
+            ext_data = {}
+
         return cls(
             title=game_data.get("title", "Untitled Project"),
             version=game_data.get("version", "0.1.0"),
@@ -62,4 +78,6 @@ class ProjectConfig:
             virtual_height=int(window_data.get("height", 1080)),
             scene_backgrounds=scene_bgs,
             scale_mode=str(window_data.get("scale_mode") or pres_section.get("scale_mode", "letterbox")),
+            custom_hooks=_parse_extension_map(ext_data.get("custom_hooks")),
+            computed_vars=_parse_extension_map(ext_data.get("computed_vars")),
         )

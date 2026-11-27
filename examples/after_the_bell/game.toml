@@ -1,0 +1,14 @@
+[game]
+title = "After the Bell"
+version = "0.1.0"
+author = "Eager Examples"
+entry_script = "main.es"
+
+[window]
+width = 1920
+height = 1080
+scale_mode = "letterbox"
+
+[extensions]
+custom_hooks = { roll_check = "Roll a luck/skill check into a variable", arcade_challenge = "Launch the arcade mini-game screen" }
+computed_vars = ["club_points", "inventory"]

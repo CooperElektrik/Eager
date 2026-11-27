@@ -53,6 +53,7 @@ class TitleScreen(Screen):
         viewport_height: int = 720,
     ) -> None:
         super().__init__("title", viewport_width=viewport_width, viewport_height=viewport_height)
+        self.dismissible = False
         self.title: str = title
         self.session: GameSessionProtocol | None = None
         self.rebuild_layout()

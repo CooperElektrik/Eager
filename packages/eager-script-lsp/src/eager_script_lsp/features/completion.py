@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from eager.script.hooks import BUILTIN_HOOK_NAMES, BUILTIN_HOOKS
 from lsprotocol.types import (
     CompletionItem,
     CompletionItemKind,
@@ -28,67 +29,6 @@ __all__ = [
     "HOOK_TRANSITIONS",
     "INLINE_TAGS",
     "compute_completions",
-]
-
-BUILTIN_HOOKS = [
-    ("bg", "Change background image with optional transition"),
-    ("bg_clear", "Clear background image"),
-    ("scene", "Clear stage and display new background"),
-    ("show", "Show character sprite with emotion, position, and transition"),
-    ("hide", "Hide character sprite with transition"),
-    ("move", "Move character sprite to new position"),
-    ("expr", "Change character emotion sprite"),
-    ("image", "Display overlay image"),
-    ("hide_image", "Hide overlay image"),
-    ("hide_element", "Hide element on layer"),
-    ("scene_bg", "Map scene ID to automatic background change"),
-    ("fade_in", "Fade in stage from color"),
-    ("fade_out", "Fade out stage to color"),
-    ("flash", "Screen flash effect"),
-    ("shake", "Screen shake effect"),
-    ("camera", "Pan or zoom 2D stage camera"),
-    ("video", "Play cutscene video"),
-    ("unlock", "Unlock CG, track, scene, or achievement"),
-    ("achievement", "Unlock an achievement by ID"),
-    ("crossfade_bgm", "Crossfade background music to a new track"),
-    ("play", "Play audio track on specified channel"),
-    ("play_bgm", "Play background music track on music channel"),
-    ("play_music", "Play music track on music channel"),
-    ("play_sound", "Play sound effect track on sound channel"),
-    ("play_sfx", "Play sound effect track on sound channel"),
-    ("play_voice", "Play voice clip on voice channel"),
-    ("play_ambient", "Play ambient audio loop on ambient channel"),
-    ("pause", "Pause audio playback on specified channel or all channels"),
-    ("pause_bgm", "Pause background music"),
-    ("pause_music", "Pause music playback"),
-    ("pause_sound", "Pause sound effects"),
-    ("pause_sfx", "Pause sound effects"),
-    ("pause_voice", "Pause voice playback"),
-    ("pause_ambient", "Pause ambient audio playback"),
-    ("resume", "Resume audio playback on specified channel or all channels"),
-    ("resume_bgm", "Resume background music"),
-    ("resume_music", "Resume music playback"),
-    ("resume_sound", "Resume sound effects"),
-    ("resume_sfx", "Resume sound effects"),
-    ("resume_voice", "Resume voice playback"),
-    ("resume_ambient", "Resume ambient audio playback"),
-    ("stop", "Stop audio playback on channel"),
-    ("stop_bgm", "Stop music playback"),
-    ("stop_music", "Stop music playback"),
-    ("stop_sound", "Stop sound effects"),
-    ("stop_sfx", "Stop sound effects"),
-    ("stop_voice", "Stop voice playback"),
-    ("stop_ambient", "Stop ambient audio playback"),
-    ("volume", "Adjust channel volume"),
-    ("volume_bgm", "Set music channel volume"),
-    ("volume_music", "Set music channel volume"),
-    ("volume_sound", "Set sound channel volume"),
-    ("volume_sfx", "Set sound channel volume"),
-    ("volume_voice", "Set voice channel volume"),
-    ("volume_ambient", "Set ambient channel volume"),
-    ("nvl", "Switch to NVL full-screen text mode"),
-    ("nvl_clear", "Clear NVL text overlay"),
-    ("input", "Prompt user for text input into variable"),
 ]
 
 HOOK_POSITIONS = [
@@ -275,10 +215,15 @@ def compute_completions(
 
         # Command position: '~ <cursor>'
         if len(tokens) == 0 or (len(tokens) == 1 and not line_prefix.endswith(" ")):
+            all_hooks = list(BUILTIN_HOOKS) + [
+                (name, doc or "Custom hook (game.toml)")
+                for name, doc in workspace.config.custom_hooks.items()
+                if name not in BUILTIN_HOOK_NAMES
+            ]
             has_space_after_tilde = " " in line_prefix[tilde_col:]
             if has_space_after_tilde:
                 word_start = char_0 - len(tokens[0]) if tokens else char_0
-                for name, doc_str in BUILTIN_HOOKS:
+                for name, doc_str in all_hooks:
                     items.append(
                         CompletionItem(
                             label=name,
@@ -294,7 +239,7 @@ def compute_completions(
                         )
                     )
             else:
-                for name, doc_str in BUILTIN_HOOKS:
+                for name, doc_str in all_hooks:
                     items.append(
                         CompletionItem(
                             label=name,
@@ -455,6 +400,17 @@ def compute_completions(
                     filter_text=f"[{var_name}",
                 )
             )
+        for var_name, doc_str in workspace.config.computed_vars.items():
+            if var_name not in workspace.variables:
+                items.append(
+                    CompletionItem(
+                        label=var_name,
+                        kind=CompletionItemKind.Variable,
+                        detail=doc_str or "Computed variable (game.toml)",
+                        text_edit=TextEdit(range=edit_range, new_text=f"[{var_name}]"),
+                        filter_text=f"[{var_name}",
+                    )
+                )
         return CompletionList(is_incomplete=False, items=items)
 
     # 7. Expressions in '$ ...', '@if ...', '@elif ...', or '? ... if ...'
@@ -471,6 +427,15 @@ def compute_completions(
                     detail=f"Variable (default={sym.default_val})",
                 )
             )
+        for var_name, doc_str in workspace.config.computed_vars.items():
+            if var_name not in workspace.variables:
+                items.append(
+                    CompletionItem(
+                        label=var_name,
+                        kind=CompletionItemKind.Variable,
+                        detail=doc_str or "Computed variable (game.toml)",
+                    )
+                )
         for label, snippet, doc_str in BUILTIN_EXPR_FUNCS:
             items.append(
                 CompletionItem(

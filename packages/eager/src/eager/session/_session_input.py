@@ -59,7 +59,11 @@ def _handle_screen_input(session: GameSession, action: InputAction, payload: dic
         session.skip_mode = False
         return True
     if action in (InputAction.GAME_MENU, InputAction.CANCEL):
-        if getattr(session.screens.active_screen, "name", "") == "title":
+        active = session.screens.active_screen
+        on_cancel = getattr(active, "on_cancel", None)
+        if callable(on_cancel) and on_cancel(session):
+            return True
+        if not getattr(active, "dismissible", True):
             return True
         session.screens.hide(session)
         return True
@@ -160,6 +164,8 @@ def _handle_pointer_click(session: GameSession, x: float, y: float) -> Any:
         return True
     if session.is_finished:
         return session.return_to_title()
+    if getattr(session, "is_suspended", False):
+        return None
     if session.active_choice_prompt is None:
         return session.advance()
     return None
@@ -235,6 +241,8 @@ def handle_input(session: GameSession, action: InputAction, **payload: Any) -> A
             return True
         if session.is_finished:
             return session.return_to_title()
+        if getattr(session, "is_suspended", False):
+            return None
         if session.active_choice_prompt is None:
             return session.advance()
         return None

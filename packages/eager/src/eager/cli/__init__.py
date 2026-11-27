@@ -147,6 +147,11 @@ def build_parser() -> argparse.ArgumentParser:
     check_p.add_argument("script", help="Path to the .es screenplay file or project directory.")
     check_p.add_argument("--assets", action="store_true", help="Verify referenced asset files.")
     check_p.add_argument("--asset-dir", help="Asset directory path for --assets check.")
+    check_p.add_argument(
+        "--strict-hooks",
+        action="store_true",
+        help="Warn on hooks not in built-in hooks or game.toml [extensions].custom_hooks.",
+    )
     check_p.set_defaults(func=_cmd_check)
 
     # ── test-run ──────────────────────────────────────────────────────
@@ -292,9 +297,17 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
     try:
         script_file, _ = _resolve_entry_script(target_path)
+        toml_path = (target_path if target_path.is_dir() else script_file.parent) / "game.toml"
+        project_cfg = eager.script.ProjectConfig.load(toml_path) if toml_path.is_file() else None
+        known_hooks = list(project_cfg.custom_hooks.keys()) if project_cfg is not None else []
+        warn_unknown = bool(getattr(args, "strict_hooks", False) or known_hooks)
         raw_items = eager.script.parse(script_file.read_text(encoding="utf-8"))
         items = resolve_includes(raw_items, base_dir=script_file.parent, visited={script_file.resolve()})
-        result = eager.script.validate(items)
+        result = eager.script.validate(
+            items,
+            known_hooks=known_hooks,
+            warn_unknown_hooks=warn_unknown,
+        )
     except (eager.script.EagerScriptError, FileNotFoundError, OSError, ValueError, TypeError) as err:
         sys.stderr.write(f"Check failed with error: {err}\n")
         return 1

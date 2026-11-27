@@ -40,6 +40,8 @@ from eager.script.graph import (
     to_graph,
 )
 from eager.script.hooks import (
+    BUILTIN_HOOK_NAMES,
+    BUILTIN_HOOKS,
     HookArgs,
     parse_hook_args,
 )
@@ -80,6 +82,8 @@ from eager.script.validator import (
 __version__ = "0.9.0"
 
 __all__ = [
+    "BUILTIN_HOOKS",
+    "BUILTIN_HOOK_NAMES",
     "CHARACTER_PATTERN",
     "CHOICE_INLINE_PATTERN",
     "CHOICE_PATTERN",

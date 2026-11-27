@@ -54,7 +54,11 @@ def compute_diagnostics(
 
     # 2. Structural & AST validation
     if doc.ast_items:
-        val_result = eager.script.validate(doc.ast_items)
+        val_result = eager.script.validate(
+            doc.ast_items,
+            known_hooks=workspace.config.custom_hooks.keys(),
+            warn_unknown_hooks=True,
+        )
 
         for err in val_result.errors:
             # Check if this error is an undefined target that actually exists in another workspace file
