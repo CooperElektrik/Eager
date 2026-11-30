@@ -15,29 +15,20 @@ except ImportError as err:
     raise ImportError(msg) from err
 
 from eager.backends.renderers.pyglet import PygletRenderer
-from eager.core.input import InputAction
+from eager.core.events import InputAction, normalize_keysym
 from eager.core.types import ScaleMode
-from eager.ui.player import BasePlayer
-
-GameSessionProtocol = Any
 
 logger = logging.getLogger(__name__)
-
 __all__ = ["PygletPlayer"]
 
 
-class PygletPlayer(BasePlayer, pyglet.window.Window):  # pyright: ignore[reportUnsafeMultipleInheritance]
+class PygletPlayer(pyglet.window.Window):
     """Thin Pyglet window shell driving a :class:`GameSession`."""
-
-    width: Any
-    height: Any
-    visible: Any
-    vsync: Any
 
     def __init__(
         self,
         *,
-        session: GameSessionProtocol,
+        session: Any,
         width: int = 1280,
         height: int = 720,
         title: str = "Eager-Graphics Visual Novel (Pyglet)",
@@ -49,51 +40,43 @@ class PygletPlayer(BasePlayer, pyglet.window.Window):  # pyright: ignore[reportU
     ) -> None:
         if uncapped:
             vsync = False
-        pyglet.window.Window.__init__(
-            self,
-            width=width,
-            height=height,
-            caption=title,
-            resizable=True,
-            vsync=vsync,
-            visible=False,
-        )
-        BasePlayer.__init__(
-            self,
-            session=session,
-            width=width,
-            height=height,
-            title=title,
-            asset_dir=asset_dir,
-            scale_mode=scale_mode,
-            vsync=vsync,
-            visible=visible,
-            uncapped=uncapped,
-        )
-
-        self._closing: bool = False
-        self._quit_dispatched: bool = False
+        super().__init__(width=width, height=height, caption=title, resizable=True, vsync=vsync, visible=False)
+        self.session: Any = session
+        self.uncapped: bool = uncapped
+        self._closing = self._quit_dispatched = False
         self._ui_batch = Batch()
-
-        self.renderer = PygletRenderer(
-            width=width,
-            height=height,
-            asset_dir=asset_dir,
-            scale_mode=scale_mode,
-            window=self,
-            ui_batch=self._ui_batch,
-        )
-
+        self.renderer = PygletRenderer(width=width, height=height, asset_dir=asset_dir, scale_mode=scale_mode, window=self, ui_batch=self._ui_batch)
+        if getattr(session, "overlay", None) is not None:
+            session.overlay.set_viewport(width, height)
+        if hasattr(session, "set_window_hooks"):
+            session.set_window_hooks(on_quit=self._on_session_quit, on_fullscreen=self.toggle_fullscreen)
         if visible:
             self.set_visible(True)
-
-        self.step_initial_beat()
-
-        if self.uncapped:
+        screens = getattr(session, "screens", None)
+        if not (screens.is_active if screens is not None else False):
+            session.advance()
+        if uncapped:
             pyglet.clock.schedule(self.tick)
         else:
             pyglet.clock.schedule_interval(self.tick, 1.0 / 60.0)
         logger.debug("PygletPlayer initialized (%dx%d, uncapped=%s)", width, height, uncapped)
+
+    def _ui_coords(self, x: int, y: int) -> tuple[float, float]: return (float(x), float(self.height - y))
+    @property
+    def current_speaker(self) -> str | None: return self.session.director.ui_state.speaker
+    @property
+    def current_text(self) -> str: return self.session.director.ui_state.text
+    @property
+    def active_choice_prompt(self) -> Any: return self.session.active_choice_prompt
+    @property
+    def is_finished(self) -> bool: return self.session.is_finished
+    def make_choice(self, choice_index: int) -> None: self.session.choose(choice_index)
+    def rollback(self) -> bool: return bool(self.session.rollback())
+    def tick(self, dt: float) -> None: self.session.update(dt)
+
+    def advance_story(self) -> None:
+        self.session.advance()
+        self.session.overlay.sync(self.session.director.ui_state, self.session.active_choice_prompt)
 
     def toggle_fullscreen(self) -> None:
         """Toggle fullscreen mode."""
@@ -108,98 +91,73 @@ class PygletPlayer(BasePlayer, pyglet.window.Window):  # pyright: ignore[reportU
             self._fullscreen_toggle_failed = True
 
     def on_resize(self, width: int, height: int) -> None:
-        """Keep the UI components laid out against the new window size."""
-        pyglet.window.Window.on_resize(self, width, height)
-        BasePlayer.on_resize(self, width, height)
-        renderer = getattr(self, "renderer", None)
-        if renderer is not None:
-            renderer.on_resize(width, height)
+        super().on_resize(width, height)
+        if getattr(self.session, "overlay", None) is not None:
+            self.session.overlay.set_viewport(width, height)
+        screens = getattr(self.session, "screens", None)
+        if screens is not None and hasattr(screens, "set_viewport"):
+            screens.set_viewport(width, height)
+        if getattr(self, "renderer", None) is not None:
+            self.renderer.on_resize(width, height)
 
-    def on_request_quit(self) -> None:
-        """Handle quit request from session input without re-entering request_quit."""
+    def _on_session_quit(self) -> None:
         self._quit_dispatched = True
         self.close()
 
     def close(self) -> None:
-        """Close window, flush session quit state, unschedule clock, and release audio."""
         if getattr(self, "_closing", False):
             return
         self._closing = True
         try:
             if not getattr(self, "_quit_dispatched", False):
                 self._quit_dispatched = True
-                session = getattr(self, "session", None)
-                if session is not None and hasattr(session, "request_quit"):
-                    session.request_quit()
+                if self.session is not None and hasattr(self.session, "request_quit"):
+                    self.session.request_quit()
         finally:
             pyglet.clock.unschedule(self.tick)
-            BasePlayer.close(self)
-            pyglet.window.Window.close(self)
+            if self.session is not None and hasattr(self.session, "set_window_hooks"):
+                self.session.set_window_hooks(on_quit=None, on_fullscreen=None)
+            audio = getattr(self.session, "audio", None)
+            if audio is not None:
+                audio.shutdown()
+            super().close()
 
     def run(self) -> None:
-        """Run the interactive visual-novel main loop (blocks until window closes)."""
-        if self.uncapped:
-            pyglet.app.run(interval=0.0)
-        else:
-            pyglet.app.run()
+        pyglet.app.run(interval=0.0) if self.uncapped else pyglet.app.run()
 
     def on_draw(self) -> None:
-        """Render frame: stage graphics followed by UI textbox, choices, and screens."""
         self.session.draw(self.renderer, self.width, self.height)
-        self.renderer.flush_ui()
 
     def on_mouse_motion(self, x: int, y: int, dx: int, dy: int) -> None:
-        """Handle mouse movement for screen and button hover states."""
-        flipped_y = self.height - y
-        self.handle_pointer_move(float(x), float(flipped_y))
+        ux, uy = self._ui_coords(x, y)
+        self.session.handle_input(InputAction.POINTER_MOVE, x=ux, y=uy)
 
-    def on_mouse_drag(
-        self, x: int, y: int, dx: int, dy: int, buttons: int, modifiers: int
-    ) -> None:
-        """Handle mouse drag for sliders and interactive UI elements."""
-        flipped_y = self.height - y
-        self.handle_pointer_move(float(x), float(flipped_y))
+    def on_mouse_drag(self, x: int, y: int, dx: int, dy: int, buttons: int, modifiers: int) -> None:
+        ux, uy = self._ui_coords(x, y)
+        self.session.handle_input(InputAction.POINTER_MOVE, x=ux, y=uy)
 
     def on_mouse_press(self, x: int, y: int, button: int, modifiers: int) -> None:
-        """Handle mouse clicks for advancement, screens, or choice selection."""
         if button == mouse.RIGHT:
             self.session.handle_input(InputAction.GAME_MENU)
-            self.sync_state()
-            return
-
-        if button != mouse.LEFT:
-            return
-
-        flipped_y = self.height - y
-        self.handle_pointer_click(float(x), float(flipped_y))
+        elif button == mouse.LEFT:
+            ux, uy = self._ui_coords(x, y)
+            self.session.handle_input(InputAction.POINTER_CLICK, x=ux, y=uy)
+        self.session.overlay.sync(self.session.director.ui_state, self.session.active_choice_prompt)
 
     def on_mouse_release(self, x: int, y: int, button: int, modifiers: int) -> None:
-        """Handle mouse release to terminate active slider dragging."""
         if button == mouse.LEFT:
-            flipped_y = self.height - y
-            screens = getattr(self.session, "screens", None)
-            release_fn = getattr(screens, "handle_mouse_release", None)
-            if callable(release_fn):
-                release_fn(float(x), float(flipped_y))
+            ux, uy = self._ui_coords(x, y)
+            self.session.handle_input(InputAction.POINTER_RELEASE, x=ux, y=uy)
 
     def on_key_press(self, symbol: int, modifiers: int) -> None:
-        """Handle keyboard input for advancing, choices, rollback, save/load, and menus."""
-        sym_str = key.symbol_string(symbol)
-        is_shift = bool(modifiers & key.MOD_SHIFT)
-        self.handle_key_press(sym_str, is_shift=is_shift)
+        self.session.handle_key_press(key.symbol_string(symbol), is_shift=bool(modifiers & key.MOD_SHIFT))
 
     def on_key_release(self, symbol: int, modifiers: int) -> None:
-        """Handle key releases (e.g. releasing Ctrl stops fast-forward skip)."""
-        sym_str = key.symbol_string(symbol)
-        keymap = getattr(self, "keymap", None)
+        keymap = getattr(self.session, "keymap", None)
         if keymap is not None:
-            action = keymap.map_key(sym_str)
+            action = keymap.map_key(normalize_keysym(key.symbol_string(symbol)))
             if action in (InputAction.SKIP_RELEASE, InputAction.SKIP_HOLD):
-                self.handle_skip_release()
-                return
-        if sym_str.lower() in ("ctrl", "lctrl", "rctrl"):
-            self.handle_skip_release()
+                self.session.handle_input(InputAction.SKIP_RELEASE)
 
     def on_mouse_scroll(self, x: int, y: int, scroll_x: float, scroll_y: float) -> None:
-        """Handle mouse wheel scrolling for rollback or screen scrolling."""
-        self.handle_scroll(scroll_y)
+        self.session.handle_input(InputAction.SCROLL, dy=scroll_y)

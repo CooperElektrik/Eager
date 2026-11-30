@@ -4,322 +4,129 @@ from __future__ import annotations
 
 import datetime
 import logging
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
-from eager.core.exceptions import StorageError
 from eager.core.state import Checkpoint
-from eager.core.storage import atomic_write_json, safe_read_json
+from eager.core.storage import atomic_write_json, backup_corrupt_file, safe_read_json
+from eager.core.types import StorageError
 
-__all__ = [
-    "SaveData",
-    "SaveManager",
-    "SaveMetadata",
-]
-
+__all__ = ["SaveData", "SaveManager", "SaveMetadata"]
 logger = logging.getLogger(__name__)
 
+def _opt_str(val: object) -> str | None: return val if isinstance(val, str) or val is None else str(val)
 
-def _backup_corrupt_slot(path: Path) -> None:
-    """Safely copy a corrupted save file to <path>.corrupt.bak."""
-    try:
-        if path.is_file():
-            bak_path = path.with_name(path.name + ".corrupt.bak")
-            shutil.copy2(path, bak_path)
-    except OSError:
-        pass
-
+def _require_dict(val: object, label: str) -> dict[str, Any]:
+    if not isinstance(val, dict): raise TypeError(f"{label} must be a dict, got {type(val).__name__}")
+    return val
 
 @dataclass(frozen=True, slots=True)
 class SaveMetadata:
     """Metadata displayed on save/load slot buttons and inspect views."""
 
     CURRENT_VERSION: ClassVar[int] = 2
-
-    slot_name: str
-    timestamp: str  # ISO-8601 string
-    scene_id: str | None
-    scene_name: str | None
-    dialogue_snippet: str | None
-    playtime_seconds: float = 0.0
-    version: int = 2
-
+    slot_name: str; timestamp: str; scene_id: str | None; scene_name: str | None; dialogue_snippet: str | None
+    playtime_seconds: float = 0.0; version: int = 2
     def to_dict(self) -> dict[str, Any]:
-        """Serialize save metadata to a dictionary."""
-        return {
-            "version": self.version,
-            "slot_name": self.slot_name,
-            "timestamp": self.timestamp,
-            "scene_id": self.scene_id,
-            "scene_name": self.scene_name,
-            "dialogue_snippet": self.dialogue_snippet,
-            "playtime_seconds": self.playtime_seconds,
-        }
-
+        return {"version": self.version, "slot_name": self.slot_name, "timestamp": self.timestamp, "scene_id": self.scene_id, "scene_name": self.scene_name, "dialogue_snippet": self.dialogue_snippet, "playtime_seconds": self.playtime_seconds}
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SaveMetadata:
-        """Construct SaveMetadata from a serialized dictionary."""
-        if not isinstance(data, dict):
-            raise TypeError(f"SaveMetadata data must be a dict, got {type(data).__name__}")
-
-        playtime_raw = data.get("playtime_seconds", 0.0)
-        playtime_seconds = float(0.0 if playtime_raw is None else playtime_raw)
-
-        version_raw = data.get("version", 2)
-        version = int(2 if version_raw is None else version_raw)
-
-        slot_name = data.get("slot_name", "")
-        if not isinstance(slot_name, str):
-            slot_name = str(slot_name) if slot_name is not None else ""
-
-        timestamp = data.get("timestamp", "")
-        if not isinstance(timestamp, str):
-            timestamp = str(timestamp) if timestamp is not None else ""
-
-        scene_id = data.get("scene_id")
-        scene_name = data.get("scene_name")
-        dialogue_snippet = data.get("dialogue_snippet")
-
+        _require_dict(data, "SaveMetadata data")
+        pt, ver = data.get("playtime_seconds", 0.0), data.get("version", 2)
         return cls(
-            slot_name=slot_name,
-            timestamp=timestamp,
-            scene_id=scene_id if isinstance(scene_id, str) or scene_id is None else str(scene_id),
-            scene_name=scene_name if isinstance(scene_name, str) or scene_name is None else str(scene_name),
-            dialogue_snippet=dialogue_snippet if isinstance(dialogue_snippet, str) or dialogue_snippet is None else str(dialogue_snippet),
-            playtime_seconds=playtime_seconds,
-            version=version,
+            slot_name=_opt_str(data.get("slot_name", "")) or "", timestamp=_opt_str(data.get("timestamp", "")) or "",
+            scene_id=_opt_str(data.get("scene_id")), scene_name=_opt_str(data.get("scene_name")),
+            dialogue_snippet=_opt_str(data.get("dialogue_snippet")),
+            playtime_seconds=float(0.0 if pt is None else pt), version=int(2 if ver is None else ver),
         )
-
     @property
     def playtime_formatted(self) -> str:
         """Format playtime in seconds to HH:MM:SS (or MM:SS if under an hour)."""
-        total = int(self.playtime_seconds)
-        hours = total // 3600
-        mins = (total % 3600) // 60
-        secs = total % 60
-        if hours > 0:
-            return f"{hours:02d}:{mins:02d}:{secs:02d}"
-        return f"{mins:02d}:{secs:02d}"
-
+        hours, rem = divmod(int(self.playtime_seconds), 3600)
+        mins, secs = divmod(rem, 60)
+        return f"{hours:02d}:{mins:02d}:{secs:02d}" if hours > 0 else f"{mins:02d}:{secs:02d}"
 
 @dataclass(frozen=True, slots=True)
 class SaveData:
     """Complete save file container wrapping metadata and checkpoint."""
 
     CURRENT_VERSION: ClassVar[int] = 2
-
-    metadata: SaveMetadata
-    checkpoint: Checkpoint
-    version: int = 2
-
-    def to_dict(self) -> dict[str, Any]:
-        """Serialize complete save container to a dictionary."""
-        return {
-            "version": self.version,
-            "metadata": self.metadata.to_dict(),
-            "checkpoint": self.checkpoint.to_dict(),
-        }
-
+    metadata: SaveMetadata; checkpoint: Checkpoint; version: int = 2
+    def to_dict(self) -> dict[str, Any]: return {"version": self.version, "metadata": self.metadata.to_dict(), "checkpoint": self.checkpoint.to_dict()}
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SaveData:
-        """Construct SaveData container from a serialized dictionary."""
-        if not isinstance(data, dict):
-            raise TypeError(f"SaveData data must be a dict, got {type(data).__name__}")
-
-        version_raw = data.get("version", 1)
-        version = int(1 if version_raw is None else version_raw)
-
-        meta_raw = data.get("metadata", {})
-        if not isinstance(meta_raw, dict):
-            raise TypeError(f"SaveData 'metadata' must be a dict, got {type(meta_raw).__name__}")
-        meta = SaveMetadata.from_dict(meta_raw)
-
-        cp_raw = data.get("checkpoint")
-        if not isinstance(cp_raw, dict):
-            raise TypeError(f"SaveData 'checkpoint' must be a dict, got {type(cp_raw).__name__}")
-
-        cp = Checkpoint.from_dict(cp_raw)
-        return cls(metadata=meta, checkpoint=cp, version=version)
-
+        _require_dict(data, "SaveData data")
+        ver = data.get("version", 1)
+        meta_raw = _require_dict(data.get("metadata", {}), "SaveData 'metadata'")
+        cp_raw = _require_dict(data.get("checkpoint"), "SaveData 'checkpoint'")
+        return cls(metadata=SaveMetadata.from_dict(meta_raw), checkpoint=Checkpoint.from_dict(cp_raw), version=int(1 if ver is None else ver))
 
 class SaveManager:
     """Manages reading, writing, listing, and organizing game save files."""
 
     RESERVED_SLOT_NAMES: frozenset[str] = frozenset({"persistent", "preferences"})
-
-    def __init__(
-        self,
-        save_dir: Path,
-        max_autosaves: int = 5,
-        max_quicksaves: int = 5,
-    ) -> None:
-        self.save_dir = save_dir
+    def __init__(self, save_dir: Path, max_autosaves: int = 5, max_quicksaves: int = 5) -> None:
+        self.save_dir, self.max_autosaves, self.max_quicksaves = save_dir, max_autosaves, max_quicksaves
         self.save_dir.mkdir(parents=True, exist_ok=True)
-        self.max_autosaves = max_autosaves
-        self.max_quicksaves = max_quicksaves
-
     def _slot_path(self, slot_name: str) -> Path:
-        """Get file path for given slot name."""
-        safe_name = "".join(c for c in slot_name if c.isalnum() or c in ("-", "_"))
-        if not safe_name:
-            safe_name = "slot"
-        if safe_name.lower() in self.RESERVED_SLOT_NAMES:
-            raise StorageError(f"Reserved slot name cannot be used: {slot_name!r}")
+        safe_name = "".join(c for c in slot_name if c.isalnum() or c in ("-", "_")) or "slot"
+        if safe_name.lower() in self.RESERVED_SLOT_NAMES: raise StorageError(f"Reserved slot name cannot be used: {slot_name!r}")
         return self.save_dir / f"{safe_name}.json"
-
-    def save_slot(
-        self,
-        slot_name: str,
-        checkpoint: Checkpoint,
-        metadata_extra: dict[str, Any] | None = None,
-    ) -> SaveMetadata:
+    def save_slot(self, slot_name: str, checkpoint: Checkpoint, metadata_extra: dict[str, Any] | None = None) -> SaveMetadata:
         """Save a checkpoint to a named slot."""
-        now = datetime.datetime.now(datetime.UTC).isoformat()
-
-        story_state = checkpoint.story
-        ui_state = checkpoint.ui
-        scene_id = story_state.get("current_scene")
-        dialogue_snippet = ui_state.get("text")
-
-        extra = metadata_extra or {}
+        scene_id, snippet, extra = checkpoint.story.get("current_scene"), checkpoint.ui.get("text"), metadata_extra or {}
         meta = SaveMetadata(
-            slot_name=slot_name,
-            timestamp=now,
-            scene_id=scene_id,
-            scene_name=extra.get("scene_name", scene_id),
-            dialogue_snippet=dialogue_snippet[:100] if dialogue_snippet else None,
-            playtime_seconds=float(extra.get("playtime_seconds", 0.0)),
-            version=SaveData.CURRENT_VERSION,
+            slot_name=slot_name, timestamp=datetime.datetime.now(datetime.UTC).isoformat(),
+            scene_id=scene_id, scene_name=extra.get("scene_name", scene_id),
+            dialogue_snippet=snippet[:100] if snippet else None,
+            playtime_seconds=float(extra.get("playtime_seconds", 0.0)), version=SaveData.CURRENT_VERSION,
         )
-
-        save_obj = SaveData(metadata=meta, checkpoint=checkpoint, version=SaveData.CURRENT_VERSION)
-        path = self._slot_path(slot_name)
-        atomic_write_json(path, save_obj.to_dict())
+        atomic_write_json(self._slot_path(slot_name), SaveData(metadata=meta, checkpoint=checkpoint, version=SaveData.CURRENT_VERSION).to_dict())
         return meta
-
     def load_slot(self, slot_name: str) -> Checkpoint | None:
         """Load checkpoint from a named slot."""
-        path = self._slot_path(slot_name)
-        if not path.is_file():
-            return None
-
+        if not (path := self._slot_path(slot_name)).is_file(): return None
         data = safe_read_json(path, backup_corrupt=True)
-        if not isinstance(data, dict) or "checkpoint" not in data or not isinstance(data["checkpoint"], dict):
-            _backup_corrupt_slot(path)
-            return None
-
-        try:
-            save_obj = SaveData.from_dict(data)
-            return save_obj.checkpoint
+        if not isinstance(data, dict) or not isinstance(data.get("checkpoint"), dict):
+            backup_corrupt_file(path); return None
+        try: return SaveData.from_dict(data).checkpoint
         except (TypeError, ValueError, AttributeError, KeyError) as err:
             logger.warning("Corrupted save slot %s (%s); backing up and returning None", path, err)
-            _backup_corrupt_slot(path)
-            return None
-
+            backup_corrupt_file(path); return None
     def get_slot_metadata(self, slot_name: str) -> SaveMetadata | None:
         """Inspect metadata for a slot without parsing full checkpoint."""
-        path = self._slot_path(slot_name)
-        data = safe_read_json(path)
-        if not isinstance(data, dict) or "metadata" not in data:
-            return None
-        meta_data = data["metadata"]
-        if not isinstance(meta_data, dict):
-            return None
-        try:
-            return SaveMetadata.from_dict(meta_data)
-        except (TypeError, ValueError, AttributeError, KeyError):
-            return None
-
+        data = safe_read_json(self._slot_path(slot_name))
+        if not isinstance(data, dict) or not isinstance(meta_data := data.get("metadata"), dict): return None
+        try: return SaveMetadata.from_dict(meta_data)
+        except (TypeError, ValueError, AttributeError, KeyError): return None
     def delete_slot(self, slot_name: str) -> bool:
-        """Delete save slot file."""
-        path = self._slot_path(slot_name)
-        if path.exists():
-            path.unlink()
-            return True
+        if (path := self._slot_path(slot_name)).exists(): path.unlink(); return True
         return False
-
     def list_slots(self) -> list[SaveMetadata]:
         """List metadata for all existing save files, sorted newest to oldest."""
-        slots: list[SaveMetadata] = []
-        for p in self.save_dir.glob("*.json"):
-            if p.name in ("persistent.json", "preferences.json"):
-                continue
-            meta = self.get_slot_metadata(p.stem)
-            if meta is not None:
-                slots.append(meta)
+        slots = [meta for p in self.save_dir.glob("*.json") if p.name not in ("persistent.json", "preferences.json") and (meta := self.get_slot_metadata(p.stem)) is not None]
         slots.sort(key=lambda s: s.timestamp, reverse=True)
         return slots
-
     def _slot_sort_key(self, slot_name: str) -> tuple[str, int]:
-        """Return (iso_timestamp, mtime_ns) for sorting slots by age."""
-        path = self._slot_path(slot_name)
-        if not path.exists():
-            return ("", 0)
+        if not (path := self._slot_path(slot_name)).exists(): return ("", 0)
         meta = self.get_slot_metadata(slot_name)
-        ts = meta.timestamp if meta and meta.timestamp else ""
-        try:
-            mtime = path.stat().st_mtime_ns
-        except OSError:
-            mtime = 0
-        return (ts, mtime)
-
+        try: mtime = path.stat().st_mtime_ns
+        except OSError: mtime = 0
+        return (meta.timestamp if meta and meta.timestamp else "", mtime)
     def _next_rotated_slot(self, prefix: str, max_count: int) -> str:
-        """Find next available slot in circular buffer or the oldest to overwrite."""
-        count = max(1, max_count)
-        slots = [f"{prefix}_{i}" for i in range(1, count + 1)]
-
-        for slot in slots:
-            if not self._slot_path(slot).exists():
-                return slot
-
-        return min(slots, key=self._slot_sort_key)
-
+        slots = [f"{prefix}_{i}" for i in range(1, max(1, max_count) + 1)]
+        return next((s for s in slots if not self._slot_path(s).exists()), min(slots, key=self._slot_sort_key))
     def _latest_rotated_slot(self, prefix: str, max_count: int) -> str | None:
-        """Find the most recent slot in circular buffer, or legacy unindexed slot."""
-        count = max(1, max_count)
-        slots = [f"{prefix}_{i}" for i in range(1, count + 1)]
-        existing = [s for s in slots if self._slot_path(s).exists()]
-        if self._slot_path(prefix).exists():
-            existing.append(prefix)
-        if existing:
-            return max(existing, key=self._slot_sort_key)
-        return None
-
-    def quicksave(
-        self,
-        checkpoint: Checkpoint,
-        *,
-        prefix: str = "quick",
-        max_slots: int | None = None,
-        **extra: Any,
-    ) -> SaveMetadata:
-        """Save to circular quicksave slot (or custom prefix)."""
-        limit = self.max_quicksaves if max_slots is None else max_slots
-        slot = self._next_rotated_slot(prefix, limit)
-        return self.save_slot(slot, checkpoint, extra)
-
-    def quickload(
-        self,
-        *,
-        prefix: str = "quick",
-        max_slots: int | None = None,
-    ) -> Checkpoint | None:
-        """Load from most recent quicksave slot (or custom prefix)."""
-        limit = self.max_quicksaves if max_slots is None else max_slots
-        slot = self._latest_rotated_slot(prefix, limit)
-        if slot is None:
-            return None
-        return self.load_slot(slot)
-
+        existing = [s for i in range(1, max(1, max_count) + 1) if self._slot_path(s := f"{prefix}_{i}").exists()]
+        if self._slot_path(prefix).exists(): existing.append(prefix)
+        return max(existing, key=self._slot_sort_key) if existing else None
+    def quicksave(self, checkpoint: Checkpoint, *, prefix: str = "quick", max_slots: int | None = None, **extra: Any) -> SaveMetadata:
+        return self.save_slot(self._next_rotated_slot(prefix, self.max_quicksaves if max_slots is None else max_slots), checkpoint, extra)
+    def quickload(self, *, prefix: str = "quick", max_slots: int | None = None) -> Checkpoint | None:
+        slot = self._latest_rotated_slot(prefix, self.max_quicksaves if max_slots is None else max_slots)
+        return self.load_slot(slot) if slot is not None else None
     def autosave(self, checkpoint: Checkpoint, **extra: Any) -> SaveMetadata:
-        """Save to circular autosave slot."""
         return self.quicksave(checkpoint, prefix="auto", max_slots=self.max_autosaves, **extra)
-
     def autoload(self) -> Checkpoint | None:
-        """Load from most recent autosave slot."""
-        return self.quickload(
-            prefix="auto",
-            max_slots=self.max_autosaves,
-        )
+        return self.quickload(prefix="auto", max_slots=self.max_autosaves)

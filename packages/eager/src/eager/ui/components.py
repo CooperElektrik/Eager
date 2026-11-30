@@ -1,29 +1,4 @@
-"""Renderer-agnostic UI components for visual-novel front-ends.
-
-The stage compositor (:mod:`eager.stage.compositor`) is responsible for
-*what appears on the stage* — backgrounds, character sprites, fades and other
-animated elements — and emits a flat list of :class:`~eager.backends.types.RenderItem`
-draw commands.  It knows nothing about dialogue boxes or choice menus.
-
-This module provides the complementary *front-end* layer: the chrome that sits
-above the stage and reacts to narrative state.  Components here own their own
-layout maths and issue immediate-mode primitives through a
-:class:`~eager.backends.types.UIDrawBackend`, so a single implementation
-serves every backend (PIL, Pyglet, or a headless recorder for tests).
-
-Coordinate space
-----------------
-All layout is computed in **window pixels with a top-left origin** (``y``
-increases downward), matching the convention used throughout
-:mod:`eager.core.types`.  Backends with a different native origin (such as
-Pyglet) flip ``y`` when issuing primitives, so components never need to care.
-
-Typical use::
-
-    overlay = UIOverlay(width=1280, height=720)
-    ...
-    overlay.draw(backend, ui_state, choice_prompt)
-"""
+"""Renderer-agnostic UI components for visual-novel front-ends."""
 
 from __future__ import annotations
 
@@ -32,19 +7,13 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from eager.core.layout import scale_font_size
-from eager.core.text import (
-    _WRAP_CACHE,
-    TextAnchor,
-    get_wrapped_lines,
-    parse_text_tags,
-    wrap_text,
-)
+from eager.core.text import _WRAP_CACHE, TextAnchor, get_wrapped_lines, parse_text_tags, wrap_text
 from eager.core.types import Color
 
 if TYPE_CHECKING:
     from eager.backends.types import UIDrawBackend
     from eager.core.events import ChoiceOption
-    from eager.core.ui_state import UIState
+    from eager.core.state import UIState
 
 __all__ = [
     "_WRAP_CACHE",
@@ -61,7 +30,6 @@ __all__ = [
     "wrap_text",
 ]
 
-# Eye-friendly minimal / cinematic palette (Option B)
 _CINEMATIC_BOX_FILL = Color(0.03, 0.04, 0.06, 0.90)
 _CINEMATIC_TOP_BORDER = Color(1.0, 1.0, 1.0, 0.0)
 _CINEMATIC_GRADIENT_TOP = Color(0.03, 0.04, 0.06, 0.0)
@@ -81,11 +49,39 @@ _CINEMATIC_MUTED_TEXT_COLOR = Color(0.65, 0.68, 0.72, 0.60)
 _CINEMATIC_CHOICE_DISABLED_FILL = Color(0.04, 0.05, 0.07, 0.60)
 _CINEMATIC_CHOICE_DISABLED_BORDER = Color(1.0, 1.0, 1.0, 0.05)
 
-
-
 _END_BANNER_FILL = Color(0.04, 0.05, 0.07, 0.78)
 _END_TEXT = Color(0.85, 0.88, 0.92, 0.85)
 _TRANSPARENT = Color(0.0, 0.0, 0.0, 0.0)
+
+
+def _draw_panel(
+    backend: UIDrawBackend,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    fill: Color,
+    border: Color | None,
+    bw: float,
+    text: str,
+    fs: int,
+    text_col: Color,
+    *,
+    anchor_x: str = TextAnchor.CENTER,
+    anchor_y: str = TextAnchor.MIDDLE,
+    tx: float | None = None,
+    ty: float | None = None,
+) -> None:
+    backend.draw_rect(x, y, w, h, fill, border_color=border, border_width=bw)
+    backend.draw_text(
+        x + w / 2.0 if tx is None else tx,
+        y + h / 2.0 if ty is None else ty,
+        text,
+        font_size=fs,
+        color=text_col,
+        anchor_x=anchor_x,
+        anchor_y=anchor_y,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,10 +121,6 @@ class TextboxStyle:
         """Return the textbox height for a viewport of *viewport_height* pixels."""
         return float(max(self.min_height, int(viewport_height * self.height_ratio)))
 
-    def box_margin(self, viewport_width: float) -> float:
-        """Return the horizontal gutter either side of the textbox."""
-        return float(max(self.min_margin, int(viewport_width * self.margin_ratio)))
-
 
 @dataclass(frozen=True, slots=True)
 class DialogueBoxLayout:
@@ -145,21 +137,9 @@ class DialogueBoxLayout:
 
 
 class DialogueBox:
-    """Bottom-docked dialogue textbox with a speaker nameplate and advance cue.
+    """Bottom-docked dialogue textbox with a speaker nameplate and advance cue."""
 
-    The component is a pure state holder plus layout calculator: feed it a
-    speaker and text via :meth:`set_content`, then either inspect
-    :meth:`layout` (useful for tests and custom input handling) or hand it to
-    :meth:`draw` along with a backend.
-    """
-
-    def __init__(
-        self,
-        width: int = 1280,
-        height: int = 720,
-        *,
-        style: TextboxStyle | None = None,
-    ) -> None:
+    def __init__(self, width: int = 1280, height: int = 720, *, style: TextboxStyle | None = None) -> None:
         self.style = style if style is not None else TextboxStyle()
         self.viewport_width = width
         self.viewport_height = height
@@ -171,8 +151,6 @@ class DialogueBox:
         self.is_read: bool = False
         self.visible_chars: int | float | None = None
         self.speaker_color: Color | None = None
-
-    # ── state ──────────────────────────────────────────────────────────
 
     def set_viewport(self, width: int, height: int) -> None:
         """Update the viewport the component lays itself out against."""
@@ -199,93 +177,36 @@ class DialogueBox:
 
     def clear(self) -> None:
         """Reset to an empty, undrawn state."""
-        self.speaker = None
+        self.speaker = self.emotion = self.side_image = self.visible_chars = self.speaker_color = None
         self.text = ""
-        self.emotion = None
-        self.side_image = None
-        self.visible_chars = None
-        self.speaker_color = None
         self.show_advance_arrow = True
-
-    def cache_key(self) -> tuple[Any, ...]:
-        """Return a hashable key covering everything that affects rendering."""
-        return (
-            self.viewport_width,
-            self.viewport_height,
-            self.speaker,
-            self.text,
-            self.emotion,
-            self.side_image,
-            self.show_advance_arrow,
-            self.visible_chars,
-        )
-
-    # ── layout ─────────────────────────────────────────────────────────
-
-    def nameplate_width(self) -> float:
-        """Width of the speaker nameplate, sized to the speaker's name."""
-        if not self.speaker:
-            return 0.0
-        return min(250.0, float(len(self.speaker) * 14 + 30))
 
     def layout(self) -> DialogueBoxLayout:
         """Compute the textbox and nameplate rectangles for the current state."""
-        style = self.style
-        vw, vh = self.viewport_width, self.viewport_height
-        box_w = float(vw)
-        box_h = style.box_height(vh)
-        box_x = 0.0
-        box_y = float(vh) - box_h - style.bottom_gap
+        box_h = self.style.box_height(self.viewport_height)
+        box_y = float(self.viewport_height) - box_h - self.style.bottom_gap
         return DialogueBoxLayout(
-            box=(box_x, box_y, box_w, box_h),
+            box=(0.0, box_y, float(self.viewport_width), box_h),
             nameplate=None,
             show_arrow=self.show_advance_arrow and bool(self.text),
         )
-
-    # ── drawing ────────────────────────────────────────────────────────
 
     def draw(self, backend: UIDrawBackend) -> None:
         """Render the textbox through *backend*."""
         if not self.text:
             return
-
         style = self.style
         layout = self.layout()
         box_x, box_y, box_w, box_h = layout.box
 
-        # Background: gradient scrim or solid rect
         if style.gradient_top is not None and style.gradient_mid is not None:
             mid_col = style.gradient_mid
             fade_h = min(getattr(style, "fade_height", 55.0), box_h * 0.45)
-            body_h = box_h - fade_h
-            backend.draw_gradient_rect(
-                box_x,
-                box_y,
-                box_w,
-                fade_h,
-                style.gradient_top,
-                mid_col,
-            )
-            bot_col = (
-                style.gradient_bottom
-                if style.gradient_bottom is not None
-                else mid_col
-            )
-            backend.draw_gradient_rect(
-                box_x,
-                box_y + fade_h,
-                box_w,
-                body_h,
-                mid_col,
-                bot_col,
-            )
+            backend.draw_gradient_rect(box_x, box_y, box_w, fade_h, style.gradient_top, mid_col)
+            backend.draw_gradient_rect(box_x, box_y + fade_h, box_w, box_h - fade_h, mid_col, style.gradient_bottom or mid_col)
         else:
             backend.draw_rect(
-                box_x,
-                box_y,
-                box_w,
-                box_h,
-                style.box_fill,
+                box_x, box_y, box_w, box_h, style.box_fill,
                 border_color=style.box_border if style.box_border_width > 0 else None,
                 border_width=style.box_border_width,
             )
@@ -293,15 +214,11 @@ class DialogueBox:
         if style.box_border_width > 0 and style.box_border.a > 0:
             backend.draw_rect(box_x, box_y, box_w, style.box_border_width, style.box_border)
 
-        # Side image offset
         text_start_x = box_x + style.text_padding
         text_max_w = box_w - style.text_padding * 2 - (40.0 if layout.show_arrow else 0.0)
-
         if self.side_image:
             img_size = box_h - 20.0
-            img_x = box_x + 10.0
-            img_y = box_y + 10.0
-            backend.draw_image(self.side_image, img_x, img_y, img_size, img_size)
+            backend.draw_image(self.side_image, box_x + 10.0, box_y + 10.0, img_size, img_size)
             text_start_x += img_size + 15.0
             text_max_w -= img_size + 15.0
 
@@ -309,13 +226,7 @@ class DialogueBox:
         speaker_offset_y = 0.0
         if self.speaker:
             nameplate_fs = scale_font_size(style.nameplate_font_size, self.viewport_height)
-            backend.draw_text(
-                text_start_x,
-                content_y,
-                self.speaker,
-                font_size=nameplate_fs,
-                color=self.speaker_color if self.speaker_color is not None else style.nameplate_text,
-            )
+            backend.draw_text(text_start_x, content_y, self.speaker, font_size=nameplate_fs, color=self.speaker_color or style.nameplate_text)
             speaker_offset_y = float(nameplate_fs) + 12.0
         dialogue_start_y = content_y + speaker_offset_y
 
@@ -325,82 +236,44 @@ class DialogueBox:
 
         text_fs = scale_font_size(style.text_font_size, self.viewport_height)
         line_height = text_fs * 1.35
-        lines = get_wrapped_lines(
-            formatted.plain_text,
-            text_max_w,
-            backend.measure_text,
-            font_size=text_fs,
-        )
+        lines = get_wrapped_lines(formatted.plain_text, text_max_w, backend.measure_text, font_size=text_fs)
+        visible_limit = max(0, int(self.visible_chars)) if self.visible_chars is not None else len(formatted.plain_text)
+        is_fully_revealed = self.visible_chars is None or int(self.visible_chars) >= len(formatted.plain_text)
 
-        visible_limit = (
-            max(0, int(self.visible_chars))
-            if self.visible_chars is not None
-            else len(formatted.plain_text)
-        )
-        is_fully_revealed = (
-            self.visible_chars is None or int(self.visible_chars) >= len(formatted.plain_text)
-        )
-
-        # Precompute segment spans (start, end, segment) in plain_text
         seg_spans: list[tuple[int, int, Any]] = []
         cur_pos = 0
         for seg in formatted.segments:
-            seg_len = len(seg.text)
-            seg_spans.append((cur_pos, cur_pos + seg_len, seg))
-            cur_pos += seg_len
+            seg_spans.append((cur_pos, cur_pos + len(seg.text), seg))
+            cur_pos += len(seg.text)
 
-        for i, (line, line_start, line_end) in enumerate(lines):
+        for i, (_, line_start, line_end) in enumerate(lines):
             if line_start >= visible_limit:
                 break
-
             visible_line_end = min(line_end, visible_limit)
             x_cursor = text_start_x
-            line_y = dialogue_start_y + (i * line_height)
-            is_line_fully_revealed = (visible_line_end == line_end)
-            cache_text = is_fully_revealed or is_line_fully_revealed
-
+            line_y = dialogue_start_y + i * line_height
+            cache_text = is_fully_revealed or (visible_line_end == line_end)
             for seg_start, seg_end, seg in seg_spans:
-                overlap_start = max(line_start, seg_start)
-                overlap_end = min(visible_line_end, seg_end)
-                if overlap_start < overlap_end:
-                    piece_text = seg.text[overlap_start - seg_start : overlap_end - seg_start]
-                    seg_font_size = max(1, round(text_fs * seg.size_mult))
-                    seg_color = seg.color if seg.color is not None else style.text_color
+                o_start, o_end = max(line_start, seg_start), min(visible_line_end, seg_end)
+                if o_start < o_end:
+                    piece = seg.text[o_start - seg_start : o_end - seg_start]
+                    seg_fs = max(1, round(text_fs * seg.size_mult))
                     backend.draw_text(
-                        x_cursor,
-                        line_y,
-                        piece_text,
-                        font_size=seg_font_size,
-                        color=seg_color,
-                        bold=seg.bold,
-                        italic=seg.italic,
-                        cache=cache_text,
+                        x_cursor, line_y, piece, font_size=seg_fs,
+                        color=seg.color if seg.color is not None else style.text_color,
+                        bold=seg.bold, italic=seg.italic, cache=cache_text,
                     )
-                    piece_w, _ = backend.measure_text(
-                        piece_text,
-                        font_size=seg_font_size,
-                        bold=seg.bold,
-                        italic=seg.italic,
-                        cache=True,
-                    )
-                    x_cursor += piece_w
+                    x_cursor += backend.measure_text(piece, font_size=seg_fs, bold=seg.bold, italic=seg.italic, cache=True)[0]
+
         if layout.show_arrow and is_fully_revealed:
-            arrow_sym = getattr(style, "arrow_symbol", "▼")
-            arrow_x = box_x + box_w - style.text_padding
-            # When previously read, use a subtle golden tint (_CINEMATIC_SPEAKER_COLOR)
-            arrow_col = (
-                _CINEMATIC_SPEAKER_COLOR if self.is_read else style.arrow_color
-            )
-            arrow_fs = scale_font_size(style.arrow_font_size, self.viewport_height)
             backend.draw_text(
-                arrow_x,
+                box_x + box_w - style.text_padding,
                 box_y + box_h - 25.0,
-                arrow_sym,
-                font_size=arrow_fs,
-                color=arrow_col,
+                getattr(style, "arrow_symbol", "▼"),
+                font_size=scale_font_size(style.arrow_font_size, self.viewport_height),
+                color=_CINEMATIC_SPEAKER_COLOR if self.is_read else style.arrow_color,
                 anchor_x=TextAnchor.RIGHT,
             )
-
 
 
 @dataclass(frozen=True, slots=True)
@@ -433,20 +306,9 @@ class ChoiceMenuStyle:
 
 
 class ChoiceMenu:
-    """Vertically stacked, centre-aligned branch-selection buttons.
+    """Vertically stacked, centre-aligned branch-selection buttons."""
 
-    Provides :meth:`hit_test` so players can route mouse input without
-    duplicating the layout maths — the same geometry that is drawn is the
-    geometry that is tested.
-    """
-
-    def __init__(
-        self,
-        width: int = 1280,
-        height: int = 720,
-        *,
-        style: ChoiceMenuStyle | None = None,
-    ) -> None:
+    def __init__(self, width: int = 1280, height: int = 720, *, style: ChoiceMenuStyle | None = None) -> None:
         self.style = style if style is not None else ChoiceMenuStyle()
         self.viewport_width = width
         self.viewport_height = height
@@ -472,102 +334,55 @@ class ChoiceMenu:
         self.options = ()
         self.selected_index = None
 
-    def cache_key(self) -> tuple[Any, ...]:
-        """Return a hashable key covering everything that affects rendering."""
-        return (
-            self.viewport_width,
-            self.viewport_height,
-            tuple((opt.index, opt.text, opt.enabled) for opt in self.options),
-            self.selected_index,
-        )
-
     def layout(self) -> tuple[tuple[float, float, float, float], ...]:
         """Compute one ``(x, y, w, h)`` rectangle per option, top to bottom."""
         if not self.options:
             return ()
-
-        style = self.style
-        vw, vh = self.viewport_width, self.viewport_height
-
-        btn_w = style.button_width_for(vw)
-        btn_h = style.button_height
-        spacing = style.spacing
-
+        s = self.style
+        btn_w, btn_h, spacing = s.button_width_for(self.viewport_width), s.button_height, s.spacing
         total_h = len(self.options) * btn_h + (len(self.options) - 1) * spacing
-        start_y = (vh - total_h) / 2.0
-        start_x = (vw - btn_w) / 2.0
-
-        return tuple(
-            (start_x, start_y + i * (btn_h + spacing), btn_w, btn_h)
-            for i in range(len(self.options))
-        )
+        start_x = (self.viewport_width - btn_w) / 2.0
+        start_y = (self.viewport_height - total_h) / 2.0
+        return tuple((start_x, start_y + i * (btn_h + spacing), btn_w, btn_h) for i in range(len(self.options)))
 
     def hit_test(self, x: float, y: float) -> int | None:
-        """Return the index of the enabled option under the point, or *None*.
-
-        Uses the exact same rectangles produced by :meth:`layout`, so hit
-        testing stays correct across resolutions and option counts.
-        Disabled options are non-selectable and return *None*.
-        """
+        """Return the index of the enabled option under the point, or *None*."""
         for index, (bx, by, bw, bh) in enumerate(self.layout()):
             if bx <= x <= bx + bw and by <= y <= by + bh:
-                opt = self.options[index]
-                if not opt.enabled:
-                    return None
-                return index
+                return index if self.options[index].enabled else None
         return None
 
     def draw(self, backend: UIDrawBackend) -> None:
         """Render every option button through *backend*."""
         if not self.options:
             return
-
         style = self.style
+        fs = scale_font_size(style.text_font_size, self.viewport_height)
         for index, (bx, by, bw, bh) in enumerate(self.layout()):
             opt = self.options[index]
             is_enabled = opt.enabled
             is_selected = (self.selected_index == index) and is_enabled
-
             if not is_enabled:
-                fill_col = style.disabled_button_fill
-                border_col = style.disabled_button_border
+                fill_col, border_col = style.disabled_button_fill, style.disabled_button_border
             elif is_selected:
-                fill_col = style.button_hover_fill
-                border_col = style.button_hover_border
+                fill_col, border_col = style.button_hover_fill, style.button_hover_border
             else:
-                fill_col = style.button_fill
-                border_col = style.button_border
+                fill_col, border_col = style.button_fill, style.button_border
 
-            backend.draw_rect(
-                bx,
-                by,
-                bw,
-                bh,
-                fill_col,
-                border_color=border_col,
-                border_width=style.button_border_width,
-            )
-
-            # Left accent highlight bar on selection/hover
+            backend.draw_rect(bx, by, bw, bh, fill_col, border_color=border_col, border_width=style.button_border_width)
             if is_selected:
                 backend.draw_rect(bx, by, 3.0, bh, style.accent_bar_color)
 
+            prefix = f"[{index + 1}]  " if style.show_numbering else ""
             lock_prefix = style.lock_symbol if not is_enabled else ""
-            if style.show_numbering:
-                label_text = f"[{index + 1}]  {lock_prefix}{opt.text}"
-            else:
-                label_text = f"{lock_prefix}{opt.text}"
-
-            text_col = style.text_color if is_enabled else style.disabled_text_color
             backend.draw_text(
                 bx + style.text_padding,
-                by + (bh / 2.0),
-                label_text,
-                font_size=scale_font_size(style.text_font_size, self.viewport_height),
-                color=text_col,
+                by + bh / 2.0,
+                f"{prefix}{lock_prefix}{opt.text}",
+                font_size=fs,
+                color=style.text_color if is_enabled else style.disabled_text_color,
                 anchor_y=TextAnchor.MIDDLE,
             )
-
 
 
 class EndNotice:
@@ -601,53 +416,25 @@ class EndNotice:
         self.viewport_width = width
         self.viewport_height = height
 
-    def cache_key(self) -> tuple[Any, ...]:
-        """Return a hashable key covering everything that affects rendering."""
-        return (self.viewport_width, self.viewport_height, self.message)
-
     def layout(self) -> tuple[float, float, float, float]:
         """Return the banner ``(x, y, w, h)`` rectangle."""
-        return (
-            0.0,
-            float(self.viewport_height) - self.banner_height - self.bottom_gap,
-            float(self.viewport_width),
-            self.banner_height,
-        )
+        return (0.0, float(self.viewport_height) - self.banner_height - self.bottom_gap, float(self.viewport_width), self.banner_height)
 
     def draw(self, backend: UIDrawBackend) -> None:
         """Render the end-of-story banner through *backend*."""
         bx, by, bw, bh = self.layout()
-        backend.draw_rect(bx, by, bw, bh, self.banner_fill)
-        backend.draw_text(
-            bx + (bw / 2.0),
-            by + (bh / 2.0),
-            self.message,
-            font_size=scale_font_size(self.font_size, self.viewport_height),
-            color=self.text_color,
-            anchor_x=TextAnchor.CENTER,
-            anchor_y=TextAnchor.MIDDLE,
-        )
+        _draw_panel(backend, bx, by, bw, bh, self.banner_fill, None, 0.0, self.message, scale_font_size(self.font_size, self.viewport_height), self.text_color)
 
 
 class QuickMenu:
     """Bottom quick-access toolbar (Log, Skip, Auto, Save, Load, Q.Save, Q.Load, Prefs)."""
 
     ACTIONS = (
-        ("log", "Log"),
-        ("skip", "Skip"),
-        ("auto", "Auto"),
-        ("save", "Save"),
-        ("load", "Load"),
-        ("quicksave", "Q.Save"),
-        ("quickload", "Q.Load"),
-        ("prefs", "Prefs"),
+        ("log", "Log"), ("skip", "Skip"), ("auto", "Auto"), ("save", "Save"),
+        ("load", "Load"), ("quicksave", "Q.Save"), ("quickload", "Q.Load"), ("prefs", "Prefs"),
     )
 
-    def __init__(
-        self,
-        viewport_width: int = 1280,
-        viewport_height: int = 720,
-    ) -> None:
+    def __init__(self, viewport_width: int = 1280, viewport_height: int = 720) -> None:
         self.viewport_width = viewport_width
         self.viewport_height = viewport_height
         self.hovered_action: str | None = None
@@ -660,20 +447,11 @@ class QuickMenu:
 
     def layout(self) -> list[tuple[str, str, float, float, float, float]]:
         """Return list of (action_id, label, x, y, width, height) items."""
-        item_w = 60.0
-        item_h = 22.0
-        gap = 8.0
+        item_w, item_h, gap = 60.0, 22.0, 8.0
         total_w = len(self.ACTIONS) * item_w + (len(self.ACTIONS) - 1) * gap
-        margin_right = max(20.0, float(self.viewport_width) * 0.05)
-        start_x = float(self.viewport_width) - margin_right - total_w
-        # Position right at the bottom edge above gap
+        start_x = float(self.viewport_width) - max(20.0, float(self.viewport_width) * 0.05) - total_w
         y = float(self.viewport_height) - item_h - 6.0
-
-        items = []
-        for i, (act_id, label) in enumerate(self.ACTIONS):
-            ix = start_x + i * (item_w + gap)
-            items.append((act_id, label, ix, y, item_w, item_h))
-        return items
+        return [(act_id, label, start_x + i * (item_w + gap), y, item_w, item_h) for i, (act_id, label) in enumerate(self.ACTIONS)]
 
     def hit_test(self, x: float, y: float) -> str | None:
         """Return action_id under (x, y) coordinates or None."""
@@ -688,45 +466,20 @@ class QuickMenu:
         hover_col = Color(0.95, 0.96, 0.98, 1.0)
         hover_pill = Color(1.0, 1.0, 1.0, 0.08)
         read_skip_col = Color(0.95, 0.86, 0.62, 0.85)
+        fs = scale_font_size(11, self.viewport_height)
 
         for act_id, label, bx, by, bw, bh in self.layout():
-            is_hovered = getattr(self, "hovered_action", None) == act_id
-            if is_hovered:
+            if self.hovered_action == act_id:
                 backend.draw_rect(bx, by, bw, bh, hover_pill)
                 col = hover_col
-            elif act_id == "skip" and self.is_read:
-                col = read_skip_col
             else:
-                col = text_col
-
-            backend.draw_text(
-                bx + bw / 2.0,
-                by + bh / 2.0,
-                label,
-                font_size=scale_font_size(11, self.viewport_height),
-                color=col,
-                anchor_x=TextAnchor.CENTER,
-                anchor_y=TextAnchor.MIDDLE,
-            )
+                col = read_skip_col if (act_id == "skip" and self.is_read) else text_col
+            backend.draw_text(bx + bw / 2.0, by + bh / 2.0, label, font_size=fs, color=col, anchor_x=TextAnchor.CENTER, anchor_y=TextAnchor.MIDDLE)
 
 
 @dataclass
 class UIOverlay:
-    """Container that owns the front-end UI components and draws them in order.
-
-    This is the single object a player needs in order to render narrative UI.
-    It holds no game logic — it mirrors whatever :class:`~eager.core.ui_state.UIState`
-    and choice prompt it is handed, and delegates the actual drawing to its
-    child components.
-
-    Example
-    -------
-    ::
-
-        overlay = UIOverlay(width=1280, height=720)
-        # ... each frame, after stepping the story ...
-        overlay.draw(renderer, director.ui_state, active_choice_prompt)
-    """
+    """Container that owns the front-end UI components and draws them in order."""
 
     width: int = 1280
     height: int = 720
@@ -742,76 +495,44 @@ class UIOverlay:
 
     def __post_init__(self) -> None:
         """Initialize child UI components using current dimensions."""
-        self.dialogue_box = DialogueBox(
-            self.width,
-            self.height,
-            style=self.dialogue_style,
-        )
-        self.choice_menu = ChoiceMenu(
-            self.width,
-            self.height,
-            style=self.choice_style,
-        )
+        self.dialogue_box = DialogueBox(self.width, self.height, style=self.dialogue_style)
+        self.choice_menu = ChoiceMenu(self.width, self.height, style=self.choice_style)
         self.end_notice = EndNotice(self.width, self.height)
         self.quick_menu = QuickMenu(self.width, self.height)
 
-    # ── state ──────────────────────────────────────────────────────────
-
     def set_viewport(self, width: int, height: int) -> None:
         """Resize every child component."""
-        self.width = width
-        self.height = height
-        self.dialogue_box.set_viewport(width, height)
-        self.choice_menu.set_viewport(width, height)
-        self.end_notice.set_viewport(width, height)
-        self.quick_menu.set_viewport(width, height)
+        self.width, self.height = width, height
+        for comp in (self.dialogue_box, self.choice_menu, self.end_notice, self.quick_menu):
+            comp.set_viewport(width, height)
 
     def show_toast(self, text: str, duration: float = 2.0) -> None:
         """Display a transient toast message (e.g. quicksave/quickload confirmation)."""
-        self.toast_text = text
-        self.toast_timer = float(duration)
+        self.toast_text, self.toast_timer = text, float(duration)
 
     def update_toast(self, dt: float) -> None:
         """Decrement the toast timer and clear the message when it expires."""
         if self.toast_text is not None and self.toast_timer > 0.0:
             self.toast_timer -= float(dt)
             if self.toast_timer <= 0.0:
-                self.toast_text = None
-                self.toast_timer = 0.0
+                self.toast_text, self.toast_timer = None, 0.0
 
-    def sync(
-        self,
-        ui_state: UIState,
-        choice_prompt: Any | None = None,
-        *,
-        is_read: bool = False,
-    ) -> None:
+    def sync(self, ui_state: UIState, choice_prompt: Any | None = None, *, is_read: bool = False) -> None:
         """Mirror narrative state onto the child components."""
         self._is_finished = bool(getattr(ui_state, "is_finished", False))
         self.dialogue_box.set_content(
-            ui_state.speaker,
-            ui_state.text,
-            ui_state.emotion,
-            side_image=ui_state.side_image,
-            visible_chars=ui_state.visible_chars,
+            ui_state.speaker, ui_state.text, ui_state.emotion,
+            side_image=ui_state.side_image, visible_chars=ui_state.visible_chars,
             speaker_color=getattr(ui_state, "speaker_color", None),
         )
-        self.dialogue_box.is_read = is_read
-        self.quick_menu.is_read = is_read
+        self.dialogue_box.is_read = self.quick_menu.is_read = is_read
         plain_len = len(parse_text_tags(ui_state.text).plain_text) if ui_state.text else 0
-        is_revealed = (
-            ui_state.visible_chars is None or int(ui_state.visible_chars) >= plain_len
-        )
-        self.dialogue_box.show_advance_arrow = (
-            choice_prompt is None and is_revealed
-        )
-
+        is_revealed = ui_state.visible_chars is None or int(ui_state.visible_chars) >= plain_len
+        self.dialogue_box.show_advance_arrow = choice_prompt is None and is_revealed
         if choice_prompt is None:
             self.choice_menu.clear()
         else:
             self.choice_menu.set_options(choice_prompt.options)
-
-    # ── drawing ────────────────────────────────────────────────────────
 
     def draw(
         self,
@@ -828,11 +549,7 @@ class UIOverlay:
         text_input_value: str = "",
     ) -> None:
         """Draw the dialogue box, choice menu, quick menu, status badge, and end notice."""
-        self.sync(
-            ui_state,
-            choice_prompt,
-            is_read=is_read,
-        )
+        self.sync(ui_state, choice_prompt, is_read=is_read)
         finished = ui_state.is_finished if is_finished is None else is_finished
         self._is_finished = bool(finished)
 
@@ -845,153 +562,36 @@ class UIOverlay:
             self.choice_menu.draw(backend)
             if choice_timeout_ratio is not None:
                 bar_w = min(float(self.width) * 0.45, 520.0)
-                bar_h = 8.0
-                bx = (float(self.width) - bar_w) / 2.0
-                by = float(self.height) * 0.22
+                bx, by = (float(self.width) - bar_w) / 2.0, float(self.height) * 0.22
                 ratio = max(0.0, min(1.0, choice_timeout_ratio))
-                backend.draw_rect(bx, by, bar_w, bar_h, Color(20, 24, 34, 210))
-                backend.draw_rect(bx, by, bar_w * ratio, bar_h, Color(235, 175, 70, 240))
+                backend.draw_rect(bx, by, bar_w, 8.0, Color.from_bytes(20, 24, 34, 210))
+                backend.draw_rect(bx, by, bar_w * ratio, 8.0, Color.from_bytes(235, 175, 70, 240))
 
         if text_input_prompt is not None:
-            box_w = min(float(self.width) * 0.6, 560.0)
-            box_h = 150.0
-            bx = (float(self.width) - box_w) / 2.0
-            by = (float(self.height) - box_h) / 2.0
-            backend.draw_rect(
-                bx,
-                by,
-                box_w,
-                box_h,
-                Color(20, 24, 34, 242),
-                border_color=Color(110, 168, 255, 255),
-                border_width=2.0,
-            )
-            backend.draw_text(
-                bx + box_w / 2.0,
-                by + 24.0,
-                text_input_prompt,
-                font_size=scale_font_size(18, self.height),
-                color=Color(235, 240, 248, 255),
-                anchor_x=TextAnchor.CENTER,
-                anchor_y=TextAnchor.TOP,
-            )
-            field_w = box_w - 48.0
-            field_h = 40.0
-            fx = bx + 24.0
-            fy = by + 76.0
-            backend.draw_rect(
-                fx,
-                fy,
-                field_w,
-                field_h,
-                Color(12, 15, 22, 255),
-                border_color=Color(80, 120, 190, 255),
-                border_width=1.5,
-            )
-            backend.draw_text(
-                fx + 12.0,
-                fy + field_h / 2.0,
-                f"{text_input_value}_",
-                font_size=scale_font_size(18, self.height),
-                color=Color(255, 255, 255, 255),
-                anchor_x=TextAnchor.LEFT,
-                anchor_y=TextAnchor.MIDDLE,
-            )
+            box_w, box_h = min(float(self.width) * 0.6, 560.0), 150.0
+            bx, by = (float(self.width) - box_w) / 2.0, (float(self.height) - box_h) / 2.0
+            fs18 = scale_font_size(18, self.height)
+            _draw_panel(backend, bx, by, box_w, box_h, Color.from_bytes(20, 24, 34, 242), Color.from_bytes(110, 168, 255, 255), 2.0, text_input_prompt, fs18, Color.from_bytes(235, 240, 248, 255), anchor_y=TextAnchor.TOP, ty=by + 24.0)
+            _draw_panel(backend, bx + 24.0, by + 76.0, box_w - 48.0, 40.0, Color.from_bytes(12, 15, 22, 255), Color.from_bytes(80, 120, 190, 255), 1.5, f"{text_input_value}_", fs18, Color.from_bytes(255, 255, 255, 255), anchor_x=TextAnchor.LEFT, tx=bx + 36.0)
 
         if status_badge and not finished:
-            badge_w, badge_h = 84.0, 26.0
-            bx = float(self.width) - badge_w - 20.0
-            by = 20.0
-            fill = Color(0.06, 0.08, 0.11, 0.80)
-            border = Color(1.0, 1.0, 1.0, 0.12)
-            backend.draw_rect(bx, by, badge_w, badge_h, fill, border_color=border, border_width=1.0)
-            backend.draw_text(
-                bx + badge_w / 2.0,
-                by + badge_h / 2.0,
-                status_badge,
-                font_size=scale_font_size(12, self.height),
-                color=Color(0.92, 0.93, 0.95, 0.95),
-                anchor_x=TextAnchor.CENTER,
-                anchor_y=TextAnchor.MIDDLE,
-            )
+            _draw_panel(backend, float(self.width) - 104.0, 20.0, 84.0, 26.0, Color(0.06, 0.08, 0.11, 0.80), Color(1.0, 1.0, 1.0, 0.12), 1.0, status_badge, scale_font_size(12, self.height), Color(0.92, 0.93, 0.95, 0.95))
 
         if self.toast_text:
             tw = min(float(self.width) - 40.0, 520.0)
-            th = 34.0
-            tx = (float(self.width) - tw) / 2.0
-            ty = float(self.height) - th - 40.0
-            backend.draw_rect(
-                tx,
-                ty,
-                tw,
-                th,
-                Color(0.05, 0.07, 0.10, 0.85),
-                border_color=Color(1.0, 1.0, 1.0, 0.15),
-                border_width=1.0,
-            )
-            backend.draw_text(
-                tx + tw / 2.0,
-                ty + th / 2.0,
-                self.toast_text,
-                font_size=scale_font_size(14, self.height),
-                color=Color(0.95, 0.96, 0.98, 1.0),
-                anchor_x=TextAnchor.CENTER,
-                anchor_y=TextAnchor.MIDDLE,
-            )
+            _draw_panel(backend, (float(self.width) - tw) / 2.0, float(self.height) - 74.0, tw, 34.0, Color(0.05, 0.07, 0.10, 0.85), Color(1.0, 1.0, 1.0, 0.15), 1.0, self.toast_text, scale_font_size(14, self.height), Color(0.95, 0.96, 0.98, 1.0))
 
         if finished:
             self.end_notice.draw(backend)
 
-    # ── input ──────────────────────────────────────────────────────────
-
-    def hit_test_choice(self, x: float, y: float) -> int | None:
-        """Return the option index under the point, or *None*."""
-        return self.choice_menu.hit_test(x, y)
-
+    def hit_test_choice(self, x: float, y: float) -> int | None: return self.choice_menu.hit_test(x, y)
     def hit_test_quick_action(self, x: float, y: float) -> str | None:
-        """Return the quick menu action under the point (e.g. 'save', 'load'), or None."""
-        if (
-            self._is_finished
-            or self.choice_menu.options
-            or not self.dialogue_box.text
-        ):
-            return None
-        return self.quick_menu.hit_test(x, y)
-
-    def get_selected_choice(self) -> int | None:
-        """Return the index of the currently selected choice option, or None."""
-        return self.choice_menu.selected_index if self.choice_menu is not None else None
-
-    def set_selected_choice(self, index: int | None) -> None:
-        """Update the selected choice option index."""
-        if self.choice_menu is not None:
-            self.choice_menu.selected_index = index
-
-    def set_choice_options(self, options: Any) -> None:
-        """Update the displayed choice menu options."""
-        if self.choice_menu is not None:
-            self.choice_menu.set_options(options)
-
-    def set_dialogue_visible_chars(
-        self,
-        visible_chars: int | None = None,
-        *,
-        show_arrow: bool = True,
-    ) -> None:
-        """Update visible character limit and advance indicator on the dialogue box."""
-        if self.dialogue_box is not None:
-            self.dialogue_box.visible_chars = visible_chars
-            self.dialogue_box.show_advance_arrow = show_arrow
-
-    def complete_dialogue_reveal(self, *, show_arrow: bool = True) -> None:
-        """Snap dialogue box typewriter reveal to fully revealed."""
-        self.set_dialogue_visible_chars(None, show_arrow=show_arrow)
-
-    def get_hovered_quick_action(self) -> str | None:
-        """Return the currently hovered quick action identifier."""
-        return self.quick_menu.hovered_action if self.quick_menu is not None else None
-
-    def set_hovered_quick_action(self, action: str | None) -> None:
-        """Update the hovered quick action identifier."""
-        if self.quick_menu is not None:
-            self.quick_menu.hovered_action = action
+        return None if (self._is_finished or self.choice_menu.options or not self.dialogue_box.text) else self.quick_menu.hit_test(x, y)
+    def get_selected_choice(self) -> int | None: return self.choice_menu.selected_index
+    def set_selected_choice(self, index: int | None) -> None: self.choice_menu.selected_index = index
+    def set_choice_options(self, options: Any) -> None: self.choice_menu.set_options(options)
+    def set_dialogue_visible_chars(self, visible_chars: int | None = None, *, show_arrow: bool = True) -> None:
+        self.dialogue_box.visible_chars, self.dialogue_box.show_advance_arrow = visible_chars, show_arrow
+    def complete_dialogue_reveal(self, *, show_arrow: bool = True) -> None: self.set_dialogue_visible_chars(None, show_arrow=show_arrow)
+    def get_hovered_quick_action(self) -> str | None: return self.quick_menu.hovered_action
+    def set_hovered_quick_action(self, action: str | None) -> None: self.quick_menu.hovered_action = action

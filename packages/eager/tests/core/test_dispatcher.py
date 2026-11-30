@@ -1,7 +1,6 @@
-"""Unit tests for eager.core.dispatcher."""
+"""Unit tests for eager.core.events."""
 
-from eager.core.dispatcher import EventDispatcher
-from eager.core.events import DialogueEvent, HookEvent
+from eager.core.events import DialogueEvent, EventDispatcher, HookEvent
 
 
 def test_dispatcher_events() -> None:

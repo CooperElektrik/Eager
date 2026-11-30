@@ -1,4 +1,4 @@
-from eager.core.input import InputAction, Keymap
+from eager.core.events import InputAction, Keymap
 
 
 def test_input_action_values():

@@ -1,6 +1,6 @@
 import pytest
 
-from eager.core.easing import (
+from eager.core.layout import (
     EASING_MAP,
     ease_in_cubic,
     ease_in_out_quad,

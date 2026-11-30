@@ -205,7 +205,7 @@ def test_compile_expr_lru_cache() -> None:
 
 
 def test_persistent_mapping_keys_not_shadowed_by_methods() -> None:
-    from eager.core.persistent import PersistentData
+    from eager.core.storage import PersistentData
 
     p = PersistentData()
     p["clear"] = False

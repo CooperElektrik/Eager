@@ -6,7 +6,7 @@ from typing import Any, cast
 from typing import Any as GameSessionProtocol
 
 from eager.core.types import WHITE, Color, Rect
-from eager.script.project import ProjectConfig
+from eager.script.ast import ProjectConfig
 from eager.ui.screens import Button, ScreenManager, TitleScreen
 
 
@@ -718,7 +718,7 @@ height = 720
         assert session.title_returned is True
 
         # Test Quit Game action calls session.handle_input(QUIT)
-        from eager.core.input import InputAction
+        from eager.core.events import InputAction
         quit_btn = next(b for b in menu.buttons if b.text == "Quit Game")
         assert quit_btn.action is not None
         quit_btn.action()
@@ -772,7 +772,7 @@ height = 720
 
     def test_quit_game_calls_player_close(self):
         """Quit buttons on TitleScreen and GameMenuScreen should close the player window."""
-        from eager.core.input import InputAction
+        from eager.core.events import InputAction
         from eager.ui.screens import GameMenuScreen, ScreenManager, TitleScreen
 
         class DummyPlayer:
@@ -911,8 +911,7 @@ height = 720
     def test_screen_keyboard_navigation(self):
         """Screen.handle_key allows navigating and activating buttons via keyboard."""
         from eager.core.types import Rect
-        from eager.ui.screens import Screen
-        from eager.ui.screens.widgets import Button
+        from eager.ui.screens import Button, Screen
 
         screen = Screen("test_screen")
         clicked = []
@@ -957,8 +956,8 @@ height = 720
 
 
 def test_history_screen_scroll_bounds_and_voice_button_alignment() -> None:
-    from eager.core.backlog import Backlog
-    from eager.ui.screens.builtin import HistoryScreen
+    from eager.core.state import Backlog
+    from eager.ui.screens import HistoryScreen
 
     backlog = Backlog()
     for i in range(10):
@@ -1006,7 +1005,7 @@ def test_history_screen_scroll_bounds_and_voice_button_alignment() -> None:
 
 def test_slider_drag_clamps_outside_bounds_and_width_zero_guard() -> None:
     from eager.core.types import Rect
-    from eager.ui.screens.widgets import Slider
+    from eager.ui.screens import Slider
 
     values: list[float] = []
     s = Slider(Rect(100.0, 100.0, 200.0, 22.0), value=0.5, on_change=values.append)
@@ -1032,7 +1031,7 @@ def test_screen_handle_key_slider_and_resize_focus_preservation() -> None:
 
     import pytest
 
-    from eager.ui.screens.builtin import PreferencesScreen, TitleScreen
+    from eager.ui.screens import PreferencesScreen, TitleScreen
 
     session = MagicMock()
     session.overlay = None

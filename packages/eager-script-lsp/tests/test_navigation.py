@@ -7,8 +7,8 @@ from pathlib import Path
 
 from lsprotocol.types import Position
 
-from eager_script_lsp.document import ScriptDocument
-from eager_script_lsp.features.navigation import (
+from eager_script_lsp.workspace import ScriptDocument
+from eager_script_lsp.features import (
     compute_definition,
     compute_document_symbols,
     compute_references,
@@ -160,7 +160,7 @@ def test_include_directive_definition_and_links():
 
     from lsprotocol.types import Location
 
-    from eager_script_lsp.features.tokens import compute_document_links
+    from eager_script_lsp.features import compute_document_links
 
     with tempfile.TemporaryDirectory() as tmpdir:
         root = Path(tmpdir).resolve()
@@ -186,7 +186,7 @@ def test_include_directive_definition_and_links():
 
 
 def test_include_and_asset_traversal_blocked():
-    from eager_script_lsp.features.tokens import compute_document_links
+    from eager_script_lsp.features import compute_document_links
 
     with tempfile.TemporaryDirectory() as tmpdir:
         outer = Path(tmpdir).resolve()

@@ -1,7 +1,6 @@
-"""Unit tests for eager.core.timeline."""
+"""Unit tests for eager.core.layout."""
 
-from eager.core.easing import ease_out_quad
-from eager.core.timeline import Timeline
+from eager.core.layout import Timeline, ease_out_quad
 from eager.core.types import Vec2
 
 

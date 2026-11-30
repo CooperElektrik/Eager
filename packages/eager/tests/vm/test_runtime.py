@@ -15,7 +15,7 @@ from eager.core.events import (
     SceneExitEvent,
     StoryEndEvent,
 )
-from eager.core.persistent import PersistentData
+from eager.core.storage import PersistentData
 from eager.script import parse, parse_graph, validate
 from eager.vm import StoryRuntimeError, StoryVM
 
@@ -700,7 +700,7 @@ Hello world.
 
 
 def test_seen_builtin_persists_across_playthroughs() -> None:
-    from eager.core.persistent import PersistentData
+    from eager.core.storage import PersistentData
 
     script = """
 ## Start --- start

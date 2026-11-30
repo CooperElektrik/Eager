@@ -313,10 +313,9 @@ def test_pyglet_renderer_size_repr_and_primitives(invisible_window: Window) -> N
     assert r_win.width == invisible_window.width
     assert r_win.height == invisible_window.height
 
-    # Test drawing primitives (draw_rect, draw_rect_outline, draw_text, draw_image)
+    # Test drawing primitives (draw_rect, draw_text, draw_image)
     r_win.begin_frame()
     r_win.draw_rect(10, 10, 100, 50, Color(1, 0, 0, 1), border_color=Color(0, 1, 0, 1), border_width=2.0)
-    r_win.draw_rect_outline(20, 20, 80, 40, Color(0, 0, 1, 1), line_width=1.5)
     r_win.draw_text(30, 30, "Hello Pyglet", font_size=16, color=Color(1, 1, 1, 1))
     r_win.draw_image("bg/castle", 0, 0, 200, 100)
     r_win.end_frame()
@@ -331,8 +330,8 @@ def test_pyglet_renderer_size_repr_and_primitives(invisible_window: Window) -> N
 
 def test_pyglet_player_run_and_input_handling(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify player.run, right-click, mouse drag, and numpad keyboard handling."""
-    from eager.core.input import InputAction
-    from eager.session.session import GameSession
+    from eager.core.events import InputAction
+    from eager.session import GameSession
 
     screenplay = """
     ## Start --- start
@@ -464,14 +463,13 @@ def test_pyglet_ui_pooling_and_batching(invisible_window: Window) -> None:
     # Pass 1: Draw UI primitives
     renderer.begin_frame()
     renderer.draw_rect(10, 10, 200, 50, Color(0.1, 0.2, 0.3, 1.0), border_color=Color(1, 1, 1, 1), border_width=2.0)
-    renderer.draw_rect_outline(15, 15, 100, 40, Color(0.5, 0.5, 0.5, 1.0), line_width=1.0)
     renderer.draw_gradient_rect(0, 0, 300, 80, Color(0.2, 0.2, 0.2, 1.0), Color(0.8, 0.8, 0.8, 1.0))
     renderer.draw_text(20, 20, "Test Line 1", font_size=16)
     renderer.draw_image("bg/castle", 0, 0, 100, 50)
     renderer.flush_ui()
 
     assert len(renderer._rect_pool) == 1
-    assert len(renderer._box_pool) == 2  # 1 from border, 1 from outline
+    assert len(renderer._box_pool) == 1  # 1 from border
     assert len(renderer._grad_pool) == 1
     assert len(renderer._label_pool) == 1
     assert len(renderer._ui_sprite_pool) == 1
@@ -483,7 +481,6 @@ def test_pyglet_ui_pooling_and_batching(invisible_window: Window) -> None:
     # Pass 2: Re-render UI primitives -> should reuse pooled instances
     renderer.begin_frame()
     renderer.draw_rect(10, 10, 200, 50, Color(0.1, 0.2, 0.3, 1.0), border_color=Color(1, 1, 1, 1), border_width=2.0)
-    renderer.draw_rect_outline(15, 15, 100, 40, Color(0.5, 0.5, 0.5, 1.0), line_width=1.0)
     renderer.draw_gradient_rect(0, 0, 300, 80, Color(0.2, 0.2, 0.2, 1.0), Color(0.8, 0.8, 0.8, 1.0))
     renderer.draw_text(20, 20, "Test Line 1", font_size=16)
     renderer.draw_image("bg/castle", 0, 0, 100, 50)

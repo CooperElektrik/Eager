@@ -1,7 +1,7 @@
 """Tests for Stage, Layer, and Element state management and serialization."""
 
 from eager.core.types import Anchor, Color, Vec2
-from eager.stage.stage import ElementState, Layer, Stage, StageElement
+from eager.stage.compositor import ElementState, Layer, Stage, StageElement
 
 
 def test_element_state_clone_and_mutation() -> None:

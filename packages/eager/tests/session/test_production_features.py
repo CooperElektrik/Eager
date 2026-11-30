@@ -6,17 +6,20 @@ import json
 from pathlib import Path
 
 from eager.core.audio import AudioMixer, NullAudioBackend
-from eager.core.events import ChoicePromptEvent, DialogueEvent, TextInputPromptEvent
-from eager.core.i18n import TranslationTable, list_available_locales, load_locale_table
-from eager.core.input import InputAction
-from eager.core.persistent import PersistentData
+from eager.core.events import ChoicePromptEvent, DialogueEvent, InputAction, TextInputPromptEvent
+from eager.core.storage import (
+    PersistentData,
+    TranslationTable,
+    UnlockRegistry,
+    list_available_locales,
+    load_locale_table,
+)
 from eager.core.text import TextReveal, parse_text_tags
-from eager.core.unlocks import UnlockRegistry
 from eager.script.ast import ParsedInput
 from eager.script.parser import parse
 from eager.session import GameSession
 from eager.stage.compositor import StageCompositor
-from eager.ui.screens.builtin import ConfirmModalScreen, ExtrasScreen
+from eager.ui.screens import ConfirmModalScreen, ExtrasScreen
 
 
 def test_i18n_translation_table_and_session_locale(tmp_path: Path) -> None:

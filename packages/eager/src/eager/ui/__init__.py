@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from eager.core.types import make_lazy_getattr
 from eager.ui.components import (
     ChoiceMenu,
     ChoiceMenuStyle,
@@ -14,7 +15,6 @@ from eager.ui.components import (
     TextboxStyle,
     UIOverlay,
 )
-from eager.ui.player import BasePlayer
 from eager.ui.screens import (
     Button,
     ConfirmModalScreen,
@@ -33,7 +33,6 @@ from eager.ui.screens import (
 )
 
 __all__ = [
-    "BasePlayer",
     "Button",
     "ChoiceMenu",
     "ChoiceMenuStyle",
@@ -67,13 +66,11 @@ _LAZY = {
 }
 
 
-def __getattr__(name: str) -> object:
-    if name in _LAZY:
-        import importlib
+__getattr__ = make_lazy_getattr(__name__, _LAZY, globals())
 
-        module_path, attr_name = _LAZY[name]
-        mod = importlib.import_module(module_path)
-        val = getattr(mod, attr_name)
-        globals()[name] = val
-        return val
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+import sys as _sys
+
+import eager.ui.screens as _screens
+
+for _a in ("eager.ui.screens.screen", "eager.ui.screens.builtin", "eager.ui.screens.widgets"):
+    _sys.modules.setdefault(_a, _screens)

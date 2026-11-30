@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from eager.script.project import ProjectConfig
+from eager.script.ast import ProjectConfig
 
 
 def test_project_config_defaults(tmp_path: Path) -> None:

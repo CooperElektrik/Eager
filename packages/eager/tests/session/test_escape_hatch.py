@@ -8,9 +8,13 @@ from typing import Any
 
 import pytest
 
-from eager.core.dispatcher import EventDispatcher, UnhandledHookError
-from eager.core.events import DialogueEvent, HookEvent
-from eager.core.input import InputAction
+from eager.core.events import (
+    DialogueEvent,
+    EventDispatcher,
+    HookEvent,
+    InputAction,
+    UnhandledHookError,
+)
 from eager.script import (
     BUILTIN_HOOK_NAMES,
     ProjectConfig,
@@ -22,13 +26,13 @@ from eager.script import (
 from eager.session import GameSession
 from eager.stage.compositor import StageCompositor
 from eager.stage.director import StageDirector
-from eager.ui.screens.screen import Screen, ScreenManager
+from eager.ui.screens import Screen, ScreenManager
 from eager.vm.runtime import StoryRuntimeError, StoryVM
 
 
 def test_dispatcher_unhandled_hook_warning_and_strict(caplog: pytest.LogCaptureFixture) -> None:
     d = EventDispatcher()
-    with caplog.at_level(logging.WARNING, logger="eager.core.dispatcher"):
+    with caplog.at_level(logging.WARNING, logger="eager.core.events"):
         d.dispatch(HookEvent(hook_name="missing_hook", args="", line_number=10))
     assert "Unhandled hook 'missing_hook' at line 10" in caplog.text
 

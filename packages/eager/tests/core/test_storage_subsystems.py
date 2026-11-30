@@ -2,11 +2,9 @@
 
 from pathlib import Path
 
-from eager.core.backlog import Backlog
-from eager.core.persistent import PersistentData
-from eager.core.preferences import Preferences
 from eager.core.saves import SaveManager
-from eager.core.state import Checkpoint, CheckpointHistory
+from eager.core.state import Backlog, Checkpoint, CheckpointHistory
+from eager.core.storage import PersistentData, Preferences
 
 
 def test_persistent_data(tmp_path: Path) -> None:
@@ -79,9 +77,9 @@ def test_saves(tmp_path: Path) -> None:
 def test_save_manager_blocks_reserved_slot_names(tmp_path: Path):
     import pytest
 
-    from eager.core.exceptions import StorageError
     from eager.core.saves import SaveManager
     from eager.core.state import Checkpoint
+    from eager.core.types import StorageError
 
     mgr = SaveManager(tmp_path)
     persistent_file = tmp_path / "persistent.json"

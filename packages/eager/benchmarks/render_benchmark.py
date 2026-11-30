@@ -60,8 +60,8 @@ for _pkg in ("eager-core", "eager-script", "eager-runtime", "eager-graphics"):
         sys.path.insert(0, str(_pkg_src))
 
 from eager.core.events import ChoiceOption, ChoicePromptEvent
+from eager.core.state import UIState
 from eager.core.types import Color, ScaleMode, Vec2
-from eager.core.ui_state import UIState
 from eager.stage.compositor import StageCompositor
 from eager.ui.components import UIOverlay
 

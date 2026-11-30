@@ -7,8 +7,8 @@ from pathlib import Path
 
 from lsprotocol.types import MarkupContent, Position
 
-from eager_script_lsp.document import ScriptDocument
-from eager_script_lsp.features.hover import compute_hover
+from eager_script_lsp.workspace import ScriptDocument
+from eager_script_lsp.features import compute_hover
 from eager_script_lsp.workspace import WorkspaceIndex
 
 

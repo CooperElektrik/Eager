@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from eager_script_lsp.document import ScriptDocument
-from eager_script_lsp.features.tokens import (
+from eager_script_lsp.workspace import ScriptDocument
+from eager_script_lsp.features import (
     compute_folding_ranges,
     compute_semantic_tokens,
 )

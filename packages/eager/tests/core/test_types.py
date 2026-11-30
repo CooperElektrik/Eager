@@ -144,7 +144,7 @@ def test_color_from_dict_validation():
     with pytest.raises(TypeError, match="channels must be numbers"):
         Color.from_dict({"r": None, "g": 0.5, "b": 0.5})
 
-    from eager.core.exceptions import ColorParseError
+    from eager.core.types import ColorParseError
 
     with pytest.raises(ColorParseError, match="could not be converted to float"):
         Color.from_dict({"r": "invalid", "g": 0.5, "b": 0.5})
@@ -157,7 +157,7 @@ def test_color_from_dict_validation():
 
 
 def test_color_hex_boundaries():
-    from eager.core.exceptions import ColorParseError
+    from eager.core.types import ColorParseError
 
     for invalid in ["", "#", "#1", "#12", "#12345", "#1234567", "#123456789", "#xyz", "###fff"]:
         with pytest.raises(ColorParseError):

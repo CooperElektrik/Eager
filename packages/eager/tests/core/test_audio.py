@@ -245,7 +245,7 @@ def test_audio_mixer_resolves_extensionless_and_channel_subdirs(tmp_path: Path) 
 
 
 def test_audio_mixer_blocks_traversal_without_asset_dir_and_cwd_fallback(tmp_path: Path) -> None:
-    from eager.core.exceptions import AudioError
+    from eager.core.types import AudioError
 
     backend = NullAudioBackend()
     mixer_no_dir = AudioMixer(backend=backend, asset_dir=None)

@@ -8,11 +8,11 @@ from pathlib import Path
 from lsprotocol import types
 from lsprotocol.types import DiagnosticSeverity, MarkupContent, Position
 
-from eager_script_lsp.document import ScriptDocument
-from eager_script_lsp.features.completion import compute_completions
-from eager_script_lsp.features.diagnostics import compute_diagnostics
-from eager_script_lsp.features.hover import compute_hover
-from eager_script_lsp.features.navigation import compute_definition, compute_references
+from eager_script_lsp.workspace import ScriptDocument
+from eager_script_lsp.features import compute_completions
+from eager_script_lsp.features import compute_diagnostics
+from eager_script_lsp.features import compute_hover
+from eager_script_lsp.features import compute_definition, compute_references
 from eager_script_lsp.server import create_server
 from eager_script_lsp.workspace import WorkspaceIndex
 

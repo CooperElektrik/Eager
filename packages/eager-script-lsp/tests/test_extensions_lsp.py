@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from eager.script.project import ProjectConfig
+from eager.script.ast import ProjectConfig
 from lsprotocol.types import DiagnosticSeverity, MarkupContent, Position
 
-from eager_script_lsp.document import ScriptDocument
-from eager_script_lsp.features.completion import compute_completions
-from eager_script_lsp.features.diagnostics import compute_diagnostics
-from eager_script_lsp.features.hover import compute_hover
+from eager_script_lsp.workspace import ScriptDocument
+from eager_script_lsp.features import compute_completions
+from eager_script_lsp.features import compute_diagnostics
+from eager_script_lsp.features import compute_hover
 from eager_script_lsp.workspace import WorkspaceIndex, path_to_uri
 
 

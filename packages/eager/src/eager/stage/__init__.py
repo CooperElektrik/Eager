@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
-from eager.stage.compositor import StageCompositor
+import sys as _sys
+
+import eager.stage.compositor as _compositor
+from eager.stage.compositor import ElementState, Layer, Stage, StageCompositor, StageElement
 from eager.stage.director import StageDirector
-from eager.stage.stage import ElementState, Layer, Stage, StageElement
+
+_sys.modules.setdefault("eager.stage.stage", _compositor)
 
 __all__ = [
     "ElementState",

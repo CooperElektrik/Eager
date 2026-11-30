@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import sys as _sys
 from typing import TYPE_CHECKING
 
+import eager.core.types as _core_types
 from eager.backends.renderers.null import NullRenderBackend, NullRenderer
-from eager.backends.types import RenderBackend, RenderItem, UIDrawBackend
+from eager.backends.types import RenderBackend, Renderer, RenderItem, UIDrawBackend
 from eager.core.audio import NullAudioBackend
+from eager.core.types import make_lazy_getattr
+
+_sys.modules.setdefault("eager.backends.exceptions", _core_types)
 
 __all__ = [
     "NullAudioBackend",
@@ -17,6 +22,7 @@ __all__ = [
     "PygletRenderer",
     "RenderBackend",
     "RenderItem",
+    "Renderer",
     "UIDrawBackend",
 ]
 
@@ -31,13 +37,4 @@ _LAZY: dict[str, tuple[str, str]] = {
 }
 
 
-def __getattr__(name: str) -> object:
-    if name in _LAZY:
-        import importlib
-
-        module_path, attr_name = _LAZY[name]
-        mod = importlib.import_module(module_path)
-        val = getattr(mod, attr_name)
-        globals()[name] = val
-        return val
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+__getattr__ = make_lazy_getattr(__name__, _LAZY, globals())

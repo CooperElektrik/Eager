@@ -3,14 +3,14 @@
 import pytest
 
 from eager.core.audio import AudioMixer
-from eager.core.exceptions import (
+from eager.core.storage import atomic_write_json
+from eager.core.types import (
     AudioError,
+    Color,
     ColorParseError,
     EagerCoreError,
     StorageError,
 )
-from eager.core.storage import atomic_write_json
-from eager.core.types import Color
 
 
 def test_exception_inheritance_hierarchy():

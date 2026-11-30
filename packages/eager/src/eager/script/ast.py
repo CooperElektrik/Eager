@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Protocol, TypeAlias, runtime_checkable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import ClassVar, Protocol, TypeAlias, runtime_checkable
 
 
 class EagerScriptError(Exception):
@@ -19,9 +20,7 @@ class ParseError(EagerScriptError):
 
     def __init__(self, message: str, line_number: int, start_col: int = 0, end_col: int = 0) -> None:
         super().__init__(f"Line {line_number}: {message}")
-        self.line_number = line_number
-        self.start_col = start_col
-        self.end_col = end_col
+        self.line_number, self.start_col, self.end_col = line_number, start_col, end_col
 
 
 @runtime_checkable
@@ -33,62 +32,49 @@ class AstNode(Protocol):
     end_col: int
 
     @property
+    def type(self) -> str: ...
+
+
+class _TypedNode:
+    __slots__ = ()
+    _type: ClassVar[str]
+
+    @property
     def type(self) -> str:
-        """Node type discriminator string."""
-        ...
+        return self._type
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedInclude(AstNode):
-    """Parsed @include directive."""
-
+class ParsedInclude(_TypedNode, AstNode):
     path: str
     line_number: int
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('include')."""
-        return "include"
+    _type: ClassVar[str] = "include"
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedError(AstNode):
-    """Parsed error node recorded during resilient parsing."""
-
+class ParsedError(_TypedNode, AstNode):
     message: str
     line_number: int
     line_text: str = ""
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('error')."""
-        return "error"
+    _type: ClassVar[str] = "error"
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedLabel(AstNode):
-    """Parsed section label."""
-
+class ParsedLabel(_TypedNode, AstNode):
     name: str
     display_name: str
     line_number: int
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('label')."""
-        return "label"
+    _type: ClassVar[str] = "label"
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedDialogue(AstNode):
-    """Parsed character dialogue beat."""
-
+class ParsedDialogue(_TypedNode, AstNode):
     speaker: str
     text: str
     voice: str | None
@@ -96,67 +82,38 @@ class ParsedDialogue(AstNode):
     emotion: str | None = None
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('dialogue')."""
-        return "dialogue"
+    _type: ClassVar[str] = "dialogue"
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedAppend(AstNode):
-    """Parsed append beat ('-')."""
-
+class ParsedAppend(_TypedNode, AstNode):
     text: str
     line_number: int
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('append')."""
-        return "append"
+    _type: ClassVar[str] = "append"
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedFreshBox(AstNode):
-    """Parsed fresh box beat ('/')."""
-
+class ParsedFreshBox(_TypedNode, AstNode):
     text: str
     line_number: int
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('fresh_box')."""
-        return "fresh_box"
+    _type: ClassVar[str] = "fresh_box"
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedNarration(AstNode):
-    """Parsed speakerless narration."""
-
+class ParsedNarration(_TypedNode, AstNode):
     text: str
     line_number: int
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('narration')."""
-        return "narration"
+    _type: ClassVar[str] = "narration"
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedChoiceOption(AstNode):
-    """Parsed choice menu option ('? Text (target)' or '? Text' + indented block).
-
-    A named option carries a ``target`` scene label.  An *inline* option omits the
-    target and instead carries an indented ``body`` that is lowered into an
-    anonymous scene (see :func:`eager.script.to_graph`).
-    """
-
+class ParsedChoiceOption(_TypedNode, AstNode):
     text: str
     target: str | None
     line_number: int
@@ -166,131 +123,82 @@ class ParsedChoiceOption(AstNode):
     default_index: int = 0
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('choice_option')."""
-        return "choice_option"
+    _type: ClassVar[str] = "choice_option"
 
     @property
     def is_inline(self) -> bool:
-        """True when the option carries an anonymous inline block instead of a target."""
         return bool(self.body)
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedChoiceSet(AstNode):
-    """Parsed collection of consecutive choice options."""
-
+class ParsedChoiceSet(_TypedNode, AstNode):
     options: tuple[ParsedChoiceOption, ...]
     line_number: int
     timeout: float | None = None
     default_index: int = 0
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('choice_set')."""
-        return "choice_set"
+    _type: ClassVar[str] = "choice_set"
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedJump(AstNode):
-    """Parsed unconditional jump ('>')."""
-
+class ParsedJump(_TypedNode, AstNode):
     target: str
     line_number: int
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('jump')."""
-        return "jump"
+    _type: ClassVar[str] = "jump"
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedCall(AstNode):
-    """Parsed subroutine call ('>>')."""
-
+class ParsedCall(_TypedNode, AstNode):
     target: str
     line_number: int
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('call')."""
-        return "call"
+    _type: ClassVar[str] = "call"
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedReturn(AstNode):
-    """Parsed subroutine return ('<<')."""
-
+class ParsedReturn(_TypedNode, AstNode):
     line_number: int
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('return')."""
-        return "return"
+    _type: ClassVar[str] = "return"
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedHook(AstNode):
-    """Parsed hook invocation ('~')."""
-
+class ParsedHook(_TypedNode, AstNode):
     hook_name: str
     line_number: int
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('hook')."""
-        return "hook"
+    _type: ClassVar[str] = "hook"
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedSet(AstNode):
-    """Parsed variable set/mutation statement ('$ target op expr')."""
-
+class ParsedSet(_TypedNode, AstNode):
     target: str
     op: str
     expr_src: str
     line_number: int
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('set')."""
-        return "set"
+    _type: ClassVar[str] = "set"
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedDefault(AstNode):
-    """Parsed default variable definition ('@default name = expr')."""
-
+class ParsedDefault(_TypedNode, AstNode):
     name: str
     expr_src: str
     line_number: int
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('default')."""
-        return "default"
+    _type: ClassVar[str] = "default"
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedInput(AstNode):
-    """Parsed player text input directive ('@input var_name \"Prompt\"')."""
-
+class ParsedInput(_TypedNode, AstNode):
     var_name: str
     prompt: str
     default: str = ""
@@ -298,173 +206,154 @@ class ParsedInput(AstNode):
     line_number: int = 0
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('input')."""
-        return "input"
+    _type: ClassVar[str] = "input"
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedCharacter(AstNode):
-    """Parsed character definition ('@character id \"name\" ...')."""
-
+class ParsedCharacter(_TypedNode, AstNode):
     id: str
     name: str
     attrs: tuple[tuple[str, str], ...]
     line_number: int
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('character')."""
-        return "character"
+    _type: ClassVar[str] = "character"
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedIf(AstNode):
-    """Parsed '@if expr'."""
-
+class ParsedIf(_TypedNode, AstNode):
     expr_src: str
     line_number: int
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('if')."""
-        return "if"
+    _type: ClassVar[str] = "if"
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedElif(AstNode):
-    """Parsed '@elif expr'."""
-
+class ParsedElif(_TypedNode, AstNode):
     expr_src: str
     line_number: int
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('elif')."""
-        return "elif"
+    _type: ClassVar[str] = "elif"
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedElse(AstNode):
-    """Parsed '@else'."""
-
+class ParsedElse(_TypedNode, AstNode):
     line_number: int
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('else')."""
-        return "else"
+    _type: ClassVar[str] = "else"
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedEnd(AstNode):
-    """Parsed '@end'."""
-
+class ParsedEnd(_TypedNode, AstNode):
     line_number: int
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('end')."""
-        return "end"
+    _type: ClassVar[str] = "end"
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedCondJump(AstNode):
-    """Internal lowered conditional jump (jumps to target_index in scene if condition is false)."""
-
+class ParsedCondJump(_TypedNode, AstNode):
     condition: str
     target_index: int
     line_number: int
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('cond_jump')."""
-        return "cond_jump"
+    _type: ClassVar[str] = "cond_jump"
 
 
 @dataclass(frozen=True, slots=True)
-class ParsedLocalJump(AstNode):
-    """Internal lowered unconditional local jump within a scene."""
-
+class ParsedLocalJump(_TypedNode, AstNode):
     target_index: int
     line_number: int
     start_col: int = 0
     end_col: int = 0
-
-    @property
-    def type(self) -> str:
-        """Node type discriminator string ('local_jump')."""
-        return "local_jump"
+    _type: ClassVar[str] = "local_jump"
 
 
 ParsedItem: TypeAlias = (
-    ParsedLabel
-    | ParsedDialogue
-    | ParsedAppend
-    | ParsedFreshBox
-    | ParsedNarration
-    | ParsedChoiceOption
-    | ParsedChoiceSet
-    | ParsedJump
-    | ParsedCall
-    | ParsedReturn
-    | ParsedHook
-    | ParsedSet
-    | ParsedDefault
-    | ParsedInput
-    | ParsedCharacter
-    | ParsedIf
-    | ParsedElif
-    | ParsedElse
-    | ParsedEnd
-    | ParsedInclude
-    | ParsedError
-    | ParsedCondJump
-    | ParsedLocalJump
+    ParsedLabel | ParsedDialogue | ParsedAppend | ParsedFreshBox | ParsedNarration
+    | ParsedChoiceOption | ParsedChoiceSet | ParsedJump | ParsedCall | ParsedReturn
+    | ParsedHook | ParsedSet | ParsedDefault | ParsedInput | ParsedCharacter
+    | ParsedIf | ParsedElif | ParsedElse | ParsedEnd | ParsedInclude
+    | ParsedError | ParsedCondJump | ParsedLocalJump
 )
 
-
-
 __all__ = [
-    "AstNode",
-    "EagerScriptError",
-    "ParseError",
-    "ParsedAppend",
-    "ParsedCall",
-    "ParsedCharacter",
-    "ParsedChoiceOption",
-    "ParsedChoiceSet",
-    "ParsedCondJump",
-    "ParsedDefault",
-    "ParsedDialogue",
-    "ParsedElif",
-    "ParsedElse",
-    "ParsedEnd",
-    "ParsedError",
-    "ParsedFreshBox",
-    "ParsedHook",
-    "ParsedIf",
-    "ParsedInclude",
-    "ParsedInput",
-    "ParsedItem",
-    "ParsedJump",
-    "ParsedLabel",
-    "ParsedLocalJump",
-    "ParsedNarration",
-    "ParsedReturn",
-    "ParsedSet",
+    "AstNode", "EagerScriptError", "ParseError", "ParsedAppend", "ParsedCall",
+    "ParsedCharacter", "ParsedChoiceOption", "ParsedChoiceSet", "ParsedCondJump",
+    "ParsedDefault", "ParsedDialogue", "ParsedElif", "ParsedElse", "ParsedEnd",
+    "ParsedError", "ParsedFreshBox", "ParsedHook", "ParsedIf", "ParsedInclude",
+    "ParsedInput", "ParsedItem", "ParsedJump", "ParsedLabel", "ParsedLocalJump",
+    "ParsedNarration", "ParsedReturn", "ParsedSet", "ProjectConfig", "resolve_project_entry",
 ]
+
+
+def resolve_project_entry(target: Path, *, config: ProjectConfig | None = None) -> tuple[Path, ProjectConfig]:
+    """Resolve an entry ``.es`` script and :class:`ProjectConfig` from a file or project directory."""
+    from eager.core.storage import safe_resolve
+    toml_dir = target if target.is_dir() else target.resolve().parent
+    toml_path = toml_dir / "game.toml"
+    cfg = config if config is not None else (ProjectConfig.load(toml_path) if toml_path.exists() else ProjectConfig())
+    if not target.is_dir():
+        return target, cfg
+    script_path = safe_resolve(target.resolve(), cfg.entry_script or "main.es", ValueError, "entry_script")
+    if not script_path.exists():
+        es_files = sorted(target.glob("*.es"))
+        if not es_files:
+            raise FileNotFoundError(f"No .es script found in '{target}'.")
+        script_path = es_files[0]
+    return script_path, cfg
+
+
+def _parse_extension_map(raw: object) -> dict[str, str]:
+    if isinstance(raw, list):
+        return {str(item).strip(): "" for item in raw if isinstance(item, str) and item.strip()}
+    if isinstance(raw, dict):
+        return {str(k).strip(): str(v) for k, v in raw.items() if str(k).strip()}
+    return {}
+
+
+@dataclass
+class ProjectConfig:
+    """Settings defined in game.toml."""
+
+    title: str = "Untitled Project"
+    version: str = "0.1.0"
+    author: str = "Anonymous"
+    entry_script: str = "main.es"
+    virtual_width: int = 1920
+    virtual_height: int = 1080
+    scene_backgrounds: dict[str, tuple[str, str, float]] = field(default_factory=dict)
+    scale_mode: str = "letterbox"
+    custom_hooks: dict[str, str] = field(default_factory=dict)
+    computed_vars: dict[str, str] = field(default_factory=dict)
+
+    @classmethod
+    def load(cls, toml_path: Path) -> ProjectConfig:
+        """Load and parse game.toml configuration file."""
+        import tomllib
+        if not toml_path.exists():
+            return cls()
+        with open(toml_path, "rb") as f:
+            data = tomllib.load(f)
+        game, win = data.get("game", {}), data.get("window", {})
+        pres = data.get("presentation", {}) or data.get("stage", {})
+        scene_bgs: dict[str, tuple[str, str, float]] = {}
+        if isinstance(scenes := data.get("scenes", {}), dict):
+            for sc_id, sd in scenes.items():
+                if isinstance(sd, dict) and "background" in sd:
+                    scene_bgs[str(sc_id)] = (str(sd["background"]), str(sd.get("transition", "crossfade")), float(sd.get("duration", 0.5)))
+                elif isinstance(sd, str):
+                    scene_bgs[str(sc_id)] = (sd, "crossfade", 0.5)
+        ext = data.get("extensions", {})
+        ext = ext if isinstance(ext, dict) else {}
+        return cls(
+            title=game.get("title", "Untitled Project"), version=game.get("version", "0.1.0"),
+            author=game.get("author", "Anonymous"), entry_script=game.get("entry_script", "main.es"),
+            virtual_width=int(win.get("width", 1920)), virtual_height=int(win.get("height", 1080)),
+            scene_backgrounds=scene_bgs, scale_mode=str(win.get("scale_mode") or pres.get("scale_mode", "letterbox")),
+            custom_hooks=_parse_extension_map(ext.get("custom_hooks")), computed_vars=_parse_extension_map(ext.get("computed_vars")),
+        )

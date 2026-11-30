@@ -117,7 +117,7 @@ def test_workspace_index_inlines_scene_include(tmp_path: Path):
 
 
 def test_workspace_normalizes_uri_and_merges_cross_file_symbols(tmp_path: Path):
-    from eager_script_lsp.features.diagnostics import compute_diagnostics
+    from eager_script_lsp.features import compute_diagnostics
 
     f_a = tmp_path / "a_use.es"
     f_b = tmp_path / "b_def.es"

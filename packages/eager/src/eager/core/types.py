@@ -4,552 +4,246 @@ from __future__ import annotations
 
 import logging
 import math
+import string
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
+from typing import Any
 
-from eager.core.exceptions import ColorParseError
-
-__all__ = [
-    "BLACK",
-    "BLUE",
-    "GREEN",
-    "RED",
-    "TRANSPARENT",
-    "WHITE",
-    "Anchor",
-    "Color",
-    "Rect",
-    "ScaleMode",
-    "TransitionKind",
-    "Vec2",
-]
-
+__all__ = ["BLACK", "BLUE", "GREEN", "RED", "TRANSPARENT", "WHITE", "Anchor", "Color", "Rect", "ScaleMode", "TransitionKind", "Vec2"]
 logger = logging.getLogger(__name__)
 
+def _num(val: object, label: str, err_cls: type[Exception] = ValueError) -> float:
+    if not isinstance(val, (int, float, str)): raise TypeError(f"{label} must be numbers or numeric strings")
+    try: return float(val)
+    except ValueError as err: raise err_cls(f"{label} could not be converted to float: {err}") from err
 
 @dataclass(frozen=True, slots=True)
 class Vec2:
     """Immutable 2D vector for coordinates, offsets, and scales."""
 
-    x: float
-    y: float
-
-    def __add__(self, other: object) -> Vec2:
-        """Add two vectors or a vector and a 2-tuple coordinate pair."""
-        if isinstance(other, Vec2):
-            return Vec2(self.x + other.x, self.y + other.y)
+    x: float; y: float
+    @staticmethod
+    def _coerce_xy(other: object) -> tuple[float, float] | None:
+        if isinstance(other, Vec2): return (other.x, other.y)
         if isinstance(other, (tuple, list)) and len(other) == 2:
-            try:
-                return Vec2(self.x + float(other[0]), self.y + float(other[1]))
-            except (TypeError, ValueError):
-                return NotImplemented
-        return NotImplemented
-
-    def __radd__(self, other: object) -> Vec2:
-        """Add two vectors or a vector and a 2-tuple coordinate pair (reflected)."""
-        return self.__add__(other)
-
-    def __sub__(self, other: object) -> Vec2:
-        """Subtract another vector or 2-tuple coordinate pair from this vector."""
-        if isinstance(other, Vec2):
-            return Vec2(self.x - other.x, self.y - other.y)
-        if isinstance(other, (tuple, list)) and len(other) == 2:
-            try:
-                return Vec2(self.x - float(other[0]), self.y - float(other[1]))
-            except (TypeError, ValueError):
-                return NotImplemented
-        return NotImplemented
-
+            try: return (float(other[0]), float(other[1]))
+            except (TypeError, ValueError): return None
+        return None
+    def __add__(self, other: object) -> Vec2: return Vec2(self.x + xy[0], self.y + xy[1]) if (xy := self._coerce_xy(other)) is not None else NotImplemented
+    def __radd__(self, other: object) -> Vec2: return self.__add__(other)
+    def __sub__(self, other: object) -> Vec2: return Vec2(self.x - xy[0], self.y - xy[1]) if (xy := self._coerce_xy(other)) is not None else NotImplemented
     def __rsub__(self, other: object) -> Vec2:
-        """Subtract this vector from a 2-tuple coordinate pair (reflected)."""
-        if isinstance(other, (tuple, list)) and len(other) == 2:
-            try:
-                return Vec2(float(other[0]) - self.x, float(other[1]) - self.y)
-            except (TypeError, ValueError):
-                return NotImplemented
+        if isinstance(other, (tuple, list)) and len(other) == 2 and (xy := self._coerce_xy(other)) is not None:
+            return Vec2(xy[0] - self.x, xy[1] - self.y)
         return NotImplemented
-
-    def __mul__(self, scalar: object) -> Vec2:
-        """Multiply this vector by a scalar number."""
-        if not isinstance(scalar, (int, float)):
-            return NotImplemented
-        return Vec2(self.x * scalar, self.y * scalar)
-
-    def __rmul__(self, scalar: object) -> Vec2:
-        """Multiply this vector by a scalar number (reflected)."""
-        return self.__mul__(scalar)
-
+    def __mul__(self, scalar: object) -> Vec2: return Vec2(self.x * scalar, self.y * scalar) if isinstance(scalar, (int, float)) else NotImplemented
+    def __rmul__(self, scalar: object) -> Vec2: return self.__mul__(scalar)
     def __truediv__(self, scalar: object) -> Vec2:
-        """Divide this vector by a non-zero scalar number."""
-        if not isinstance(scalar, (int, float)):
-            return NotImplemented
-        if scalar == 0:
-            raise ZeroDivisionError("Cannot divide Vec2 by zero")
+        if not isinstance(scalar, (int, float)): return NotImplemented
+        if scalar == 0: raise ZeroDivisionError("Cannot divide Vec2 by zero")
         return Vec2(self.x / scalar, self.y / scalar)
-
-    def __neg__(self) -> Vec2:
-        """Return the component-wise negation of this vector."""
-        return Vec2(-self.x, -self.y)
-
-    def lerp(self, target: Vec2, t: float) -> Vec2:
-        """Linear interpolate towards target vector.
-
-        Args:
-            target: Destination Vec2.
-            t: Interpolation factor in the range [0.0, 1.0].
-
-        Returns:
-            New interpolated Vec2.
-        """
-        return Vec2(
-            self.x + (target.x - self.x) * t,
-            self.y + (target.y - self.y) * t,
-        )
-
-    def distance_to(self, other: Vec2) -> float:
-        """Calculate Euclidean distance between two vectors.
-
-        Args:
-            other: Target Vec2 to measure distance to.
-
-        Returns:
-            Euclidean distance as a float.
-        """
-        return math.hypot(self.x - other.x, self.y - other.y)
-
-    def to_tuple(self) -> tuple[float, float]:
-        """Convert vector to an (x, y) coordinate tuple.
-
-        Returns:
-            Tuple of `(x, y)` floats.
-        """
-        return (self.x, self.y)
-
-    def to_dict(self) -> dict[str, float]:
-        """Serialize vector to a dictionary.
-
-        Returns:
-            Dictionary with `"x"` and `"y"` keys.
-        """
-        return {"x": self.x, "y": self.y}
-
+    def __neg__(self) -> Vec2: return Vec2(-self.x, -self.y)
+    def lerp(self, target: Vec2, t: float) -> Vec2: return Vec2(self.x + (target.x - self.x) * t, self.y + (target.y - self.y) * t)
+    def distance_to(self, other: Vec2) -> float: return math.hypot(self.x - other.x, self.y - other.y)
+    def to_tuple(self) -> tuple[float, float]: return (self.x, self.y)
+    def to_dict(self) -> dict[str, float]: return {"x": self.x, "y": self.y}
     @classmethod
     def from_dict(cls, data: Mapping[str, object]) -> Vec2:
-        """Create a Vec2 instance from a dictionary.
-
-        Args:
-            data: Mapping containing `"x"` and `"y"` numeric entries.
-
-        Returns:
-            Deserialized Vec2 instance.
-
-        Raises:
-            TypeError: If `data` is not a Mapping or values are not numeric.
-            KeyError: If required `"x"` or `"y"` keys are missing.
-            ValueError: If coordinate values cannot be converted to float.
-        """
-        if not isinstance(data, Mapping):
-            raise TypeError(f"Vec2.from_dict expects a Mapping, got {type(data).__name__}")
-        if "x" not in data or "y" not in data:
-            raise KeyError(f"Vec2.from_dict requires 'x' and 'y' keys, got keys: {list(data.keys())}")
-        x_val = data["x"]
-        y_val = data["y"]
-        if not isinstance(x_val, (int, float, str)) or not isinstance(y_val, (int, float, str)):
-            logger.warning("Vec2.from_dict received non-numeric values: x=%r, y=%r", x_val, y_val)
-            raise TypeError("Vec2 coordinates must be numbers or numeric strings")
-        try:
-            return cls(float(x_val), float(y_val))
-        except ValueError as err:
-            raise ValueError(f"Vec2 coordinates could not be converted to float: {err}") from err
-
+        if not isinstance(data, Mapping): raise TypeError(f"Vec2.from_dict expects a Mapping, got {type(data).__name__}")
+        if "x" not in data or "y" not in data: raise KeyError(f"Vec2.from_dict requires 'x' and 'y' keys, got keys: {list(data.keys())}")
+        return cls(_num(data["x"], "Vec2 coordinates"), _num(data["y"], "Vec2 coordinates"))
     @classmethod
     def from_value(cls, val: Vec2 | tuple[float, float] | list[float] | float) -> Vec2:
-        """Coerce various formats into a Vec2.
+        if isinstance(val, Vec2): return val
+        return cls(float(val[0]), float(val[1])) if isinstance(val, (tuple, list)) else cls(float(val), float(val))
 
-        Args:
-            val: Vec2, 2-element sequence (x, y), or single scalar applied to both axes.
-
-        Returns:
-            Coerced Vec2 instance.
-        """
-        if isinstance(val, Vec2):
-            return val
-        if isinstance(val, (tuple, list)):
-            return cls(float(val[0]), float(val[1]))
-        return cls(float(val), float(val))
-
+_NAMED_COLORS: dict[str, tuple[float, float, float, float]] = {
+    "white": (1.0, 1.0, 1.0, 1.0), "black": (0.0, 0.0, 0.0, 1.0), "red": (1.0, 0.0, 0.0, 1.0),
+    "green": (0.0, 1.0, 0.0, 1.0), "blue": (0.0, 0.0, 1.0, 1.0), "yellow": (1.0, 1.0, 0.0, 1.0),
+    "cyan": (0.0, 1.0, 1.0, 1.0), "magenta": (1.0, 0.0, 1.0, 1.0), "transparent": (0.0, 0.0, 0.0, 0.0),
+}
 
 @dataclass(frozen=True, slots=True)
 class Color:
     """Immutable RGBA color with normalized float components [0.0, 1.0]."""
 
-    r: float
-    g: float
-    b: float
-    a: float = 1.0
-
+    r: float; g: float; b: float; a: float = 1.0
     def __post_init__(self) -> None:
-        """Clamp and validate color component values to the [0.0, 1.0] interval."""
-        object.__setattr__(self, "r", max(0.0, min(1.0, float(self.r))))
-        object.__setattr__(self, "g", max(0.0, min(1.0, float(self.g))))
-        object.__setattr__(self, "b", max(0.0, min(1.0, float(self.b))))
-        object.__setattr__(self, "a", max(0.0, min(1.0, float(self.a))))
-
-    def with_alpha(self, alpha: float) -> Color:
-        """Return a copy of this color with a new alpha value.
-
-        Args:
-            alpha: New alpha channel value in the range [0.0, 1.0].
-
-        Returns:
-            New Color instance with updated alpha.
-        """
-        return Color(self.r, self.g, self.b, alpha)
-
-    def lerp(self, target: Color, t: float) -> Color:
-        """Linear interpolate between this color and a target color.
-
-        Args:
-            target: Target Color.
-            t: Interpolation progress in the range [0.0, 1.0].
-
-        Returns:
-            New interpolated Color.
-        """
-        return Color(
-            self.r + (target.r - self.r) * t,
-            self.g + (target.g - self.g) * t,
-            self.b + (target.b - self.b) * t,
-            self.a + (target.a - self.a) * t,
-        )
-
-    def to_rgba_bytes(self) -> tuple[int, int, int, int]:
-        """Convert normalized float channels to an 8-bit integer tuple.
-
-        Returns:
-            Tuple of `(r, g, b, a)` values each in the range [0, 255].
-        """
-        return (
-            round(self.r * 255),
-            round(self.g * 255),
-            round(self.b * 255),
-            round(self.a * 255),
-        )
-
+        for ch in ("r", "g", "b", "a"): object.__setattr__(self, ch, max(0.0, min(1.0, float(getattr(self, ch)))))
+    def with_alpha(self, alpha: float) -> Color: return Color(self.r, self.g, self.b, alpha)
+    def lerp(self, target: Color, t: float) -> Color: return Color(self.r + (target.r - self.r) * t, self.g + (target.g - self.g) * t, self.b + (target.b - self.b) * t, self.a + (target.a - self.a) * t)
+    def to_rgba_bytes(self) -> tuple[int, int, int, int]: return (round(self.r * 255), round(self.g * 255), round(self.b * 255), round(self.a * 255))
     def to_hex(self, include_alpha: bool = True) -> str:
-        """Convert color to hexadecimal string (e.g. '#ffffff' or '#ffffffcc').
-
-        Args:
-            include_alpha: Whether to append the alpha hex pair if alpha < 255.
-                Defaults to True.
-
-        Returns:
-            Hex string starting with `#`.
-        """
         r, g, b, a = self.to_rgba_bytes()
-        if include_alpha and a < 255:
-            return f"#{r:02x}{g:02x}{b:02x}{a:02x}"
-        return f"#{r:02x}{g:02x}{b:02x}"
-
-    def to_dict(self) -> dict[str, float]:
-        """Serialize color to a dictionary.
-
-        Returns:
-            Dictionary with `"r"`, `"g"`, `"b"`, and `"a"` channel floats.
-        """
-        return {"r": self.r, "g": self.g, "b": self.b, "a": self.a}
-
+        return f"#{r:02x}{g:02x}{b:02x}{a:02x}" if include_alpha and a < 255 else f"#{r:02x}{g:02x}{b:02x}"
+    def to_dict(self) -> dict[str, float]: return {"r": self.r, "g": self.g, "b": self.b, "a": self.a}
     @classmethod
     def from_dict(cls, data: Mapping[str, object]) -> Color:
-        """Create a Color instance from a dictionary.
-
-        Args:
-            data: Mapping containing `"r"`, `"g"`, `"b"`, and optional `"a"` values.
-
-        Returns:
-            Deserialized Color instance.
-
-        Raises:
-            TypeError: If `data` is not a Mapping or channel values are not numeric.
-            KeyError: If required `"r"`, `"g"`, or `"b"` keys are missing.
-            ColorParseError: If channel values cannot be parsed to floats.
-        """
-        if not isinstance(data, Mapping):
-            raise TypeError(f"Color.from_dict expects a Mapping, got {type(data).__name__}")
-        missing = [k for k in ("r", "g", "b") if k not in data]
-        if missing:
+        if not isinstance(data, Mapping): raise TypeError(f"Color.from_dict expects a Mapping, got {type(data).__name__}")
+        if missing := [k for k in ("r", "g", "b") if k not in data]:
             raise KeyError(f"Color.from_dict missing required keys {missing}, got keys: {list(data.keys())}")
-        r_val = data["r"]
-        g_val = data["g"]
-        b_val = data["b"]
-        a_val = data.get("a", 1.0)
-        if (
-            not isinstance(r_val, (int, float, str))
-            or not isinstance(g_val, (int, float, str))
-            or not isinstance(b_val, (int, float, str))
-            or not isinstance(a_val, (int, float, str))
-        ):
-            raise TypeError("Color channels must be numbers or numeric strings")
-        try:
-            return cls(
-                r=float(r_val),
-                g=float(g_val),
-                b=float(b_val),
-                a=float(a_val),
-            )
-        except ValueError as err:
-            raise ColorParseError(f"Color channels could not be converted to float: {err}") from err
-
+        return cls(*(_num(v, "Color channels", ColorParseError) for v in (data["r"], data["g"], data["b"], data.get("a", 1.0))))
     @classmethod
     def from_hex(cls, hex_str: str) -> Color:
-        """Parse hex color string (e.g. '#fff', '#ffffff', '#ffffff80', 'black').
-
-        Args:
-            hex_str: CSS-style hexadecimal color string or standard named color.
-
-        Returns:
-            Parsed Color instance.
-
-        Raises:
-            ColorParseError: If the hex color string is malformed or invalid.
-        """
+        """Parse hex color string (e.g. '#fff', '#ffffff', '#ffffff80', 'black')."""
         lower = hex_str.lower().strip()
-        named = {
-            "white": (1.0, 1.0, 1.0, 1.0),
-            "black": (0.0, 0.0, 0.0, 1.0),
-            "red": (1.0, 0.0, 0.0, 1.0),
-            "green": (0.0, 1.0, 0.0, 1.0),
-            "blue": (0.0, 0.0, 1.0, 1.0),
-            "yellow": (1.0, 1.0, 0.0, 1.0),
-            "cyan": (0.0, 1.0, 1.0, 1.0),
-            "magenta": (1.0, 0.0, 1.0, 1.0),
-            "transparent": (0.0, 0.0, 0.0, 0.0),
-        }
-        if lower in named:
-            c = named[lower]
-            return cls(c[0], c[1], c[2], c[3])
-
+        if lower in _NAMED_COLORS: return cls(*_NAMED_COLORS[lower])
         s = lower.removeprefix("#")
-        import string
-
-        if not s or not all(ch in string.hexdigits for ch in s):
-            msg = f"Invalid hex color string: '{hex_str}'"
-            raise ColorParseError(msg)
-
-        if len(s) == 3:
-            r = int(s[0] * 2, 16) / 255.0
-            g = int(s[1] * 2, 16) / 255.0
-            b = int(s[2] * 2, 16) / 255.0
-            return cls(r, g, b, 1.0)
-        if len(s) == 4:
-            r = int(s[0] * 2, 16) / 255.0
-            g = int(s[1] * 2, 16) / 255.0
-            b = int(s[2] * 2, 16) / 255.0
-            a = int(s[3] * 2, 16) / 255.0
-            return cls(r, g, b, a)
-        if len(s) == 6:
-            r = int(s[0:2], 16) / 255.0
-            g = int(s[2:4], 16) / 255.0
-            b = int(s[4:6], 16) / 255.0
-            return cls(r, g, b, 1.0)
-        if len(s) == 8:
-            r = int(s[0:2], 16) / 255.0
-            g = int(s[2:4], 16) / 255.0
-            b = int(s[4:6], 16) / 255.0
-            a = int(s[6:8], 16) / 255.0
-            return cls(r, g, b, a)
-
-        msg = f"Invalid hex color string: '{hex_str}'"
-        raise ColorParseError(msg)
-
+        if not s or not all(ch in string.hexdigits for ch in s): raise ColorParseError(f"Invalid hex color string: '{hex_str}'")
+        if len(s) in (3, 4): s = "".join(ch * 2 for ch in s)
+        if len(s) == 6: s += "ff"
+        if len(s) == 8: return cls(*(int(s[i : i + 2], 16) / 255.0 for i in (0, 2, 4, 6)))
+        raise ColorParseError(f"Invalid hex color string: '{hex_str}'")
     @classmethod
-    def from_bytes(cls, r: int, g: int, b: int, a: int = 255) -> Color:
-        """Create color from 0-255 byte integers.
+    def from_bytes(cls, r: int, g: int, b: int, a: int = 255) -> Color: return cls(r / 255.0, g / 255.0, b / 255.0, a / 255.0)
 
-        Args:
-            r: Red channel byte (0-255).
-            g: Green channel byte (0-255).
-            b: Blue channel byte (0-255).
-            a: Alpha channel byte (0-255). Defaults to 255.
-
-        Returns:
-            Constructed Color with normalized float components [0.0, 1.0].
-        """
-        return cls(r / 255.0, g / 255.0, b / 255.0, a / 255.0)
-
-
-# Predefined Color Constants
-WHITE = Color(1.0, 1.0, 1.0, 1.0)
-BLACK = Color(0.0, 0.0, 0.0, 1.0)
-TRANSPARENT = Color(0.0, 0.0, 0.0, 0.0)
-RED = Color(1.0, 0.0, 0.0, 1.0)
-GREEN = Color(0.0, 1.0, 0.0, 1.0)
-BLUE = Color(0.0, 0.0, 1.0, 1.0)
-
+WHITE, BLACK, TRANSPARENT = Color(1.0, 1.0, 1.0, 1.0), Color(0.0, 0.0, 0.0, 1.0), Color(0.0, 0.0, 0.0, 0.0)
+RED, GREEN, BLUE = Color(1.0, 0.0, 0.0, 1.0), Color(0.0, 1.0, 0.0, 1.0), Color(0.0, 0.0, 1.0, 1.0)
 
 @dataclass(frozen=True, slots=True)
 class Rect:
-    """Axis-aligned rectangle in 2D space.
+    """Axis-aligned rectangle in 2D space."""
 
-    Attributes:
-        x: Left X coordinate.
-        y: Top Y coordinate.
-        width: Horizontal extent.
-        height: Vertical extent.
-    """
-
-    x: float
-    y: float
-    width: float
-    height: float
-
+    x: float; y: float; width: float; height: float
     @property
-    def left(self) -> float:
-        """Left edge X coordinate."""
-        return self.x
-
+    def left(self) -> float: return self.x
     @property
-    def top(self) -> float:
-        """Top edge Y coordinate."""
-        return self.y
-
+    def top(self) -> float: return self.y
     @property
-    def right(self) -> float:
-        """Right edge X coordinate."""
-        return self.x + self.width
-
+    def right(self) -> float: return self.x + self.width
     @property
-    def bottom(self) -> float:
-        """Bottom edge Y coordinate."""
-        return self.y + self.height
-
+    def bottom(self) -> float: return self.y + self.height
     @property
-    def center(self) -> Vec2:
-        """Center position as a Vec2."""
-        return Vec2(self.x + self.width / 2.0, self.y + self.height / 2.0)
-
+    def center(self) -> Vec2: return Vec2(self.x + self.width / 2.0, self.y + self.height / 2.0)
     def contains(self, point: Vec2 | tuple[float, float]) -> bool:
-        """Check if point is inside rectangle bounds.
-
-        Args:
-            point: Point to test, either a Vec2 or (x, y) tuple.
-
-        Returns:
-            True if the point lies inside or on the boundaries of this rectangle.
-        """
         px, py = (point.x, point.y) if isinstance(point, Vec2) else point
         return self.left <= px <= self.right and self.top <= py <= self.bottom
-
     def intersects(self, other: Rect) -> bool:
-        """Check if this rectangle overlaps with another rectangle.
-
-        Args:
-            other: Other Rect to check intersection against.
-
-        Returns:
-            True if rectangles overlap.
-        """
-        return not (
-            self.right < other.left
-            or self.left > other.right
-            or self.bottom < other.top
-            or self.top > other.bottom
-        )
-
+        return not (self.right < other.left or self.left > other.right or self.bottom < other.top or self.top > other.bottom)
 
 class Anchor(str, Enum):
     """Anchor alignment reference point within an element's bounding box."""
 
-    TOP_LEFT = "top_left"
-    TOP_CENTER = "top_center"
-    TOP_RIGHT = "top_right"
-    CENTER_LEFT = "center_left"
-    CENTER = "center"
-    CENTER_RIGHT = "center_right"
-    BOTTOM_LEFT = "bottom_left"
-    BOTTOM_CENTER = "bottom_center"
-    BOTTOM_RIGHT = "bottom_right"
-
-    def get_offset_factor(self) -> tuple[float, float]:
-        """Return (factor_x, factor_y) in [0.0, 1.0] relative to element origin.
-
-        For example:
-        - TOP_LEFT: (0.0, 0.0)
-        - CENTER: (0.5, 0.5)
-        - BOTTOM_CENTER: (0.5, 1.0)
-        """
-        match self:
-            case Anchor.TOP_LEFT:
-                return (0.0, 0.0)
-            case Anchor.TOP_CENTER:
-                return (0.5, 0.0)
-            case Anchor.TOP_RIGHT:
-                return (1.0, 0.0)
-            case Anchor.CENTER_LEFT:
-                return (0.0, 0.5)
-            case Anchor.CENTER:
-                return (0.5, 0.5)
-            case Anchor.CENTER_RIGHT:
-                return (1.0, 0.5)
-            case Anchor.BOTTOM_LEFT:
-                return (0.0, 1.0)
-            case Anchor.BOTTOM_CENTER:
-                return (0.5, 1.0)
-            case Anchor.BOTTOM_RIGHT:
-                return (1.0, 1.0)
-
+    TOP_LEFT, TOP_CENTER, TOP_RIGHT = "top_left", "top_center", "top_right"
+    CENTER_LEFT, CENTER, CENTER_RIGHT = "center_left", "center", "center_right"
+    BOTTOM_LEFT, BOTTOM_CENTER, BOTTOM_RIGHT = "bottom_left", "bottom_center", "bottom_right"
+    def get_offset_factor(self) -> tuple[float, float]: return _ANCHOR_OFFSETS[self]
     @classmethod
     def from_str(cls, val: str) -> Anchor:
-        """Parse string to Anchor enum, handling common aliases."""
         clean = val.strip().lower().replace("-", "_")
         for member in cls:
-            if member.value == clean or member.name.lower() == clean:
-                return member
-        # Common aliases
-        aliases = {
-            "top": Anchor.TOP_CENTER,
-            "bottom": Anchor.BOTTOM_CENTER,
-            "left": Anchor.CENTER_LEFT,
-            "right": Anchor.CENTER_RIGHT,
-            "middle": Anchor.CENTER,
-        }
-        if clean in aliases:
-            return aliases[clean]
-        msg = f"Unknown anchor value: '{val}'"
-        raise ValueError(msg)
+            if member.value == clean or member.name.lower() == clean: return member
+        aliases = {"top": Anchor.TOP_CENTER, "bottom": Anchor.BOTTOM_CENTER, "left": Anchor.CENTER_LEFT, "right": Anchor.CENTER_RIGHT, "middle": Anchor.CENTER}
+        if clean in aliases: return aliases[clean]
+        raise ValueError(f"Unknown anchor value: '{val}'")
 
+_ANCHOR_OFFSETS: dict[Anchor, tuple[float, float]] = {
+    Anchor.TOP_LEFT: (0.0, 0.0), Anchor.TOP_CENTER: (0.5, 0.0), Anchor.TOP_RIGHT: (1.0, 0.0),
+    Anchor.CENTER_LEFT: (0.0, 0.5), Anchor.CENTER: (0.5, 0.5), Anchor.CENTER_RIGHT: (1.0, 0.5),
+    Anchor.BOTTOM_LEFT: (0.0, 1.0), Anchor.BOTTOM_CENTER: (0.5, 1.0), Anchor.BOTTOM_RIGHT: (1.0, 1.0),
+}
 
 class ScaleMode(str, Enum):
     """Viewport scaling mode when mapping virtual stage to screen dimensions."""
 
-    LETTERBOX = "letterbox"
-    STRETCH = "stretch"
-    CROP = "crop"
-    FIT_WIDTH = "fit_width"
-    FIT_HEIGHT = "fit_height"
-
+    LETTERBOX, STRETCH, CROP, FIT_WIDTH, FIT_HEIGHT = "letterbox", "stretch", "crop", "fit_width", "fit_height"
 
 class TransitionKind(str, Enum):
     """Standard visual transition types."""
 
-    CUT = "cut"
-    FADE = "fade"
-    CROSSFADE = "crossfade"
-    DISSOLVE = "dissolve"
-    SLIDE_LEFT = "slide_left"
-    SLIDE_RIGHT = "slide_right"
-    SLIDE_UP = "slide_up"
-    SLIDE_DOWN = "slide_down"
-    WIPE_LEFT = "wipe_left"
-    WIPE_RIGHT = "wipe_right"
-    IRIS = "iris"
-
+    CUT, FADE, CROSSFADE, DISSOLVE = "cut", "fade", "crossfade", "dissolve"
+    SLIDE_LEFT, SLIDE_RIGHT, SLIDE_UP, SLIDE_DOWN = "slide_left", "slide_right", "slide_up", "slide_down"
+    WIPE_LEFT, WIPE_RIGHT, IRIS = "wipe_left", "wipe_right", "iris"
     @classmethod
     def from_str(cls, val: str) -> TransitionKind:
-        """Parse string to TransitionKind enum."""
         clean = val.strip().lower().replace("-", "_")
-        for member in cls:
-            if member.value == clean or member.name.lower() == clean:
-                return member
-        return cls.CUT
+        return next((m for m in cls if m.value == clean or m.name.lower() == clean), cls.CUT)
+
+
+# ── Exceptions ───────────────────────────────────────────────────────────────
+
+class EagerCoreError(Exception):
+    """Base exception for all errors raised within eager-core."""
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        super().__init__(*args)
+        for key, value in kwargs.items():
+            setattr(self, key, value)
+
+class AudioError(EagerCoreError):
+    """Raised when an audio operation, asset resolution, or backend fails."""
+
+class ColorParseError(EagerCoreError):
+    """Raised when parsing or constructing a Color fails."""
+
+class StorageError(EagerCoreError):
+    """Raised when atomic write or persistent storage operations fail."""
+
+class BackendError(EagerCoreError):
+    """Base exception for backend initialization, rendering, and asset errors."""
+
+class RendererError(BackendError):
+    """Raised when a renderer backend fails to initialize or execute a draw command."""
+
+class EagerGraphicsError(EagerCoreError):
+    """Base exception for all errors raised within presentation/rendering layers."""
+
+class RenderError(EagerGraphicsError, RuntimeError):  # pyright: ignore[reportUnsafeMultipleInheritance]
+    """Raised when a rendering or compositor operation fails."""
+
+class ScreenError(EagerGraphicsError, RuntimeError):  # pyright: ignore[reportUnsafeMultipleInheritance]
+    """Raised when an error occurs during screen navigation or lifecycle."""
+
+class AssetSecurityError(EagerGraphicsError, ValueError):  # pyright: ignore[reportUnsafeMultipleInheritance]
+    """Raised when an asset path traversal or security violation is detected."""
+
+
+# ── Characters ───────────────────────────────────────────────────────────────
+
+CHARACTER_KNOWN_KEYS: frozenset[str] = frozenset({"asset_prefix", "default_expression", "default_position", "side_image", "color"})
+
+def resolve_character_id(raw_speaker: str, characters: Any) -> str | None:
+    """Resolve a raw speaker string by character ID or case-insensitive display name."""
+    from collections.abc import Mapping
+    if not (clean := raw_speaker.strip()):
+        return None
+    if (lower := clean.lower()) in characters:
+        return lower
+    if clean in characters:
+        return clean
+    for cid, cfg in characters.items():
+        name = cfg.name if hasattr(cfg, "name") else (cfg.get("name") if isinstance(cfg, Mapping) else None)
+        if isinstance(name, str) and name.strip().lower() == lower:
+            return str(cid)
+    return None
+
+@dataclass
+class CharacterConfig:
+    """Registration metadata for a story character."""
+
+    character_id: str; name: str | None = None; asset_prefix: str | None = None
+    default_expression: str = "default"; default_position: str = "center"
+    side_image: str | None = None; color: Color | None = None
+    expressions: dict[str, str] = field(default_factory=dict)
+    def resolve_expression(self, expr: str) -> str:
+        """Resolve an expression string, expanding any alias configured for the character."""
+        return self.expressions.get(expr_clean, expr_clean) if (expr_clean := expr.strip()) else expr_clean
+
+
+# ── Lazy export helper ───────────────────────────────────────────────────────
+
+def make_lazy_getattr(
+    module_name: str,
+    exports: Any,
+    target_globals: dict[str, object],
+) -> Any:
+    """Build a ``__getattr__`` function that lazily imports and caches *exports*."""
+    import importlib
+    def __getattr__(name: str) -> object:
+        if name in exports:
+            mod_path, attr_name = exports[name]
+            val = getattr(importlib.import_module(mod_path), attr_name)
+            target_globals[name] = val
+            return val
+        raise AttributeError(f"module {module_name!r} has no attribute {name!r}")
+    return __getattr__

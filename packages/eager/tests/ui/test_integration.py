@@ -1,6 +1,6 @@
 """End-to-end integration test with Eager StoryVM, EventDispatcher, and Eager-Script screenplays."""
 
-from eager.core.dispatcher import EventDispatcher
+from eager.core.events import EventDispatcher
 from eager.script import parse_graph
 from eager.stage import StageCompositor, StageDirector
 from eager.vm.runtime import StoryVM

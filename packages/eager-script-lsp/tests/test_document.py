@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from eager_script_lsp.document import ScriptDocument
+from eager_script_lsp.workspace import ScriptDocument
 
 
 def test_scan_valid_document():
@@ -247,10 +247,10 @@ def test_get_item_at_position_and_enriched_syntax_errors():
     assert err.end_col == 26
 
 
-def test_document_scans_scene_bg_queue_ambient_and_ignores_stop_volume_assets() -> None:
+def test_document_scans_scene_bg_play_ambient_and_ignores_stop_volume_assets() -> None:
     text = """~ scene_bg intro bg_park
 ## Intro --- intro
-~ queue_ambient wind_loop
+~ play_ambient wind_loop
 ~ play music track=theme_main
 ~ stop music
 ~ volume music 0.5
@@ -271,9 +271,9 @@ def test_document_scans_scene_bg_queue_ambient_and_ignores_stop_volume_assets() 
 def test_workspace_and_features_resolve_image_hook_assets(tmp_path: Path) -> None:
     from lsprotocol.types import Location, MarkupContent, Position
 
-    from eager_script_lsp.features.hover import compute_hover
-    from eager_script_lsp.features.navigation import compute_definition
-    from eager_script_lsp.features.tokens import compute_document_links
+    from eager_script_lsp.features import compute_hover
+    from eager_script_lsp.features import compute_definition
+    from eager_script_lsp.features import compute_document_links
     from eager_script_lsp.workspace import WorkspaceIndex
 
     assets_dir = tmp_path / "assets"

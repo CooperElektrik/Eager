@@ -7,12 +7,12 @@ import pytest
 
 from eager.backends.renderers.null import NullRenderer
 from eager.core.audio import AudioMixer, NullAudioBackend
-from eager.core.dispatcher import EventDispatcher
 from eager.core.events import (
     AppendEvent,
     ChoiceOption,
     ChoicePromptEvent,
     DialogueEvent,
+    EventDispatcher,
     FreshBoxEvent,
     HookEvent,
     NarrationEvent,
@@ -584,8 +584,7 @@ class TestDirectorAudioHooks:
 
     def test_director_hide_image_and_hide_element(self) -> None:
         """Verify ~ image, ~ hide_image, and ~ hide_element hooks."""
-        from eager.core.dispatcher import EventDispatcher
-        from eager.core.events import HookEvent
+        from eager.core.events import EventDispatcher, HookEvent
 
         comp = StageCompositor()
         director = StageDirector(comp)
@@ -611,8 +610,7 @@ class TestDirectorAudioHooks:
 
     def test_director_scene_bg(self) -> None:
         """Verify ~ scene_bg hook."""
-        from eager.core.dispatcher import EventDispatcher
-        from eager.core.events import HookEvent, SceneEnterEvent
+        from eager.core.events import EventDispatcher, HookEvent, SceneEnterEvent
 
         comp = StageCompositor()
         director = StageDirector(comp)
@@ -633,10 +631,9 @@ class TestDirectorAudioHooks:
 
     def test_director_invalid_colors_do_not_crash(self) -> None:
         """Verify invalid color hex strings in hooks and UIState.from_dict fall back safely."""
-        from eager.core.dispatcher import EventDispatcher
-        from eager.core.events import HookEvent
+        from eager.core.events import EventDispatcher, HookEvent
+        from eager.core.state import UIState
         from eager.core.types import WHITE
-        from eager.core.ui_state import UIState
 
         comp = StageCompositor()
         director = StageDirector(comp)

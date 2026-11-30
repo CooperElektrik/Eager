@@ -10,9 +10,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from eager.backends.types import UIDrawBackend
-from eager.core.input import InputAction, Keymap
-from eager.core.preferences import Preferences
+from eager.core.events import InputAction, Keymap
 from eager.core.state import Checkpoint, StorySnapshot
+from eager.core.storage import Preferences
 from eager.core.text import TextReveal, parse_text_tags, wrap_text
 from eager.core.types import Rect
 from eager.script.ast import ParsedCharacter, ParsedChoiceSet, ParsedDialogue
@@ -20,11 +20,10 @@ from eager.script.expr import compile_expr
 from eager.script.graph import to_graph
 from eager.script.parser import ParseError, parse
 from eager.script.validator import validate
-from eager.session.session import GameSession
+from eager.session import GameSession
 from eager.stage.compositor import StageCompositor
 from eager.stage.director import StageDirector
-from eager.ui.screens.builtin import HistoryScreen
-from eager.ui.screens.screen import Button, Screen, Slider
+from eager.ui.screens import Button, HistoryScreen, Screen, Slider
 from eager.vm.runtime import StoryRuntimeError, StoryVM
 
 
@@ -323,7 +322,7 @@ def test_history_screen_removes_offscreen_voice_buttons() -> None:
         ):
             return (len(text) * 8.0, float(font_size))
 
-    from eager.core.backlog import Backlog
+    from eager.core.state import Backlog
 
     backlog = Backlog()
     for i in range(7):

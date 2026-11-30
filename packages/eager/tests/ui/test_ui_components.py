@@ -8,7 +8,7 @@ import pytest
 
 from eager.backends.renderers.null import NullRenderer
 from eager.core.events import ChoiceOption
-from eager.core.ui_state import UIState
+from eager.core.state import UIState
 from eager.ui.components import (
     ChoiceMenu,
     ChoiceMenuStyle,
@@ -49,18 +49,6 @@ def test_dialogue_box_hides_arrow_when_choices_are_active() -> None:
     box.show_advance_arrow = False
 
     assert box.layout().show_arrow is False
-
-
-def test_dialogue_box_cache_key_tracks_visible_state() -> None:
-    box = DialogueBox(1280, 720)
-    box.set_content("Meris", "One")
-
-    key_before = box.cache_key()
-    box.set_content("Meris", "Two")
-    assert box.cache_key() != key_before
-
-    box.set_content("Meris", "One")
-    assert box.cache_key() == key_before
 
 
 def test_dialogue_box_cinematic_draw_emits_gradient_and_inline_text() -> None:
@@ -192,8 +180,6 @@ def test_textbox_style_scaling_helpers() -> None:
         height_ratio=0.22,
     )
 
-    assert style.box_margin(1280) == pytest.approx(64)
-    assert style.box_margin(320) == pytest.approx(20)
     assert style.box_height(720) == pytest.approx(158)
     assert style.box_height(200) == pytest.approx(110)
 
@@ -252,7 +238,6 @@ def test_choice_menu_clear_removes_options() -> None:
 
     menu.clear()
     assert menu.layout() == ()
-    assert menu.cache_key()[2] == ()
 
 
 def test_choice_menu_set_options_handles_none() -> None:

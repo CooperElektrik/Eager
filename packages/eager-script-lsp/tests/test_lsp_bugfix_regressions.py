@@ -6,10 +6,10 @@ from pathlib import Path
 
 from lsprotocol.types import Position, TextEdit
 
-from eager_script_lsp.features.completion import compute_completions
-from eager_script_lsp.features.diagnostics import compute_diagnostics
-from eager_script_lsp.features.navigation import compute_document_symbols, compute_references
-from eager_script_lsp.features.tokens import compute_folding_ranges
+from eager_script_lsp.features import compute_completions
+from eager_script_lsp.features import compute_diagnostics
+from eager_script_lsp.features import compute_document_symbols, compute_references
+from eager_script_lsp.features import compute_folding_ranges
 from eager_script_lsp.workspace import WorkspaceIndex
 
 

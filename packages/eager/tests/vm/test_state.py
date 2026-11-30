@@ -12,8 +12,8 @@ from eager.core.events import (
     SceneEnterEvent,
     SceneExitEvent,
 )
-from eager.core.persistent import PersistentData
 from eager.core.state import CallFrame, StorySnapshot
+from eager.core.storage import PersistentData
 from eager.vm import StoryRuntimeError, StoryVM
 
 SAMPLE_SCRIPT = """
@@ -208,7 +208,7 @@ def test_prng_state_restoration_pcg32() -> None:
 
 
 def test_pcg32_determinism_and_bounds() -> None:
-    from eager.vm.rng import PCG32
+    from eager.vm.runtime import PCG32
 
     rng_a = PCG32(12345)
     rng_b = PCG32(12345)

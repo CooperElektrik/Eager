@@ -2,8 +2,7 @@
 
 import pytest
 
-from eager.core.easing import ease_out_quad
-from eager.core.timeline import Timeline
+from eager.core.layout import Timeline, ease_out_quad
 from eager.core.types import Color, Vec2
 
 

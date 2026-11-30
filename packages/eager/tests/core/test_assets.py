@@ -228,8 +228,11 @@ Narrator: Hello.
 
 def test_side_image_not_double_counted_and_subdir_assets_resolve(tmp_path: Path) -> None:
     import eager.script
-    from eager.backends._assets import resolve_visual_asset_candidates
-    from eager.core.assets import check_assets, extract_asset_references
+    from eager.core.assets import (
+        check_assets,
+        extract_asset_references,
+        resolve_visual_asset_candidates,
+    )
 
     asset_dir = tmp_path / "assets"
     (asset_dir / "characters").mkdir(parents=True)

@@ -14,10 +14,10 @@ from eager.core.events import (
     ChoiceOption,
     ChoicePromptEvent,
     DialogueEvent,
+    InputAction,
     NarrationEvent,
 )
-from eager.core.input import InputAction
-from eager.core.persistent import PersistentData
+from eager.core.storage import PersistentData
 from eager.core.types import Color
 from eager.session import GameSession
 
@@ -814,7 +814,7 @@ Narrator: Bonus is [bonus].
 
 
 def test_stage_director_on_append() -> None:
-    from eager.core.dispatcher import EventDispatcher
+    from eager.core.events import EventDispatcher
     from eager.stage.compositor import StageCompositor
     from eager.stage.director import StageDirector
 
@@ -1058,7 +1058,7 @@ def test_headless_session_wires_concrete_subsystems_with_null_backends() -> None
     from eager.core.audio import NullAudioBackend
     from eager.stage.director import StageDirector
     from eager.ui.components import UIOverlay
-    from eager.ui.screens.screen import ScreenManager
+    from eager.ui.screens import ScreenManager
 
     story = """## Start --- start\nAlice: Test\n"""
     graph = eager.script.parse_graph(story)
@@ -1077,7 +1077,7 @@ def test_headless_session_wires_concrete_subsystems_with_null_backends() -> None
 
 
 def test_session_project_dir_and_config_dimensions(tmp_path: Path) -> None:
-    from eager.script.project import ProjectConfig
+    from eager.script.ast import ProjectConfig
 
     # Create project directory with main.es
     proj_dir = tmp_path / "my_project"
@@ -1189,7 +1189,7 @@ def test_session_save_preferences_and_fullscreen_toggle(tmp_path: Path) -> None:
 
     prefs_file = tmp_path / "saves" / "preferences.json"
     assert prefs_file.exists()
-    from eager.core.preferences import Preferences
+    from eager.core.storage import Preferences
 
     loaded = Preferences.load(prefs_file)
     assert loaded.music_volume == pytest.approx(0.42)
@@ -1213,23 +1213,16 @@ def test_session_save_preferences_and_fullscreen_toggle(tmp_path: Path) -> None:
 
 
 def test_request_fullscreen_no_double_flip_and_ui_hidden_unhides_on_click(tmp_path: Path) -> None:
-    from eager.core.input import InputAction
+    from eager.core.events import InputAction
 
     script_file = tmp_path / "story.es"
     script_file.write_text("## Start --- start\nLine 1\n\nLine 2\n<<\n", encoding="utf-8")
     session = GameSession(script_file, save_dir=tmp_path / "saves")
 
-    class FullscreenListener:
-        def on_request_fullscreen(self) -> None:
-            session.preferences.fullscreen = not session.preferences.fullscreen
+    def _toggle_fs() -> None:
+        session.preferences.fullscreen = not session.preferences.fullscreen
 
-        def on_request_quit(self) -> None:
-            pass
-
-        def on_state_restored(self) -> None:
-            pass
-
-    session.add_lifecycle_listener(FullscreenListener())
+    session.set_window_hooks(on_fullscreen=_toggle_fs)
     assert session.preferences.fullscreen is False
     session.request_fullscreen()
     # Must flip only once (False -> True), not twice
@@ -1245,7 +1238,7 @@ def test_request_fullscreen_no_double_flip_and_ui_hidden_unhides_on_click(tmp_pa
 
 
 def test_quit_action_works_on_active_screen_and_fullscreen_not_double_toggled(tmp_path: Path) -> None:
-    from eager.core.input import InputAction
+    from eager.core.events import InputAction
 
     script_file = tmp_path / "story.es"
     script_file.write_text("## Start --- start\nLine 1\n<<\n", encoding="utf-8")
@@ -1254,23 +1247,19 @@ def test_quit_action_works_on_active_screen_and_fullscreen_not_double_toggled(tm
     quit_calls = 0
     renderer_fs_calls = 0
 
-    class Listener:
-        def on_request_fullscreen(self) -> None:
-            session.preferences.fullscreen = not session.preferences.fullscreen
+    def _on_fs() -> None:
+        session.preferences.fullscreen = not session.preferences.fullscreen
 
-        def on_request_quit(self) -> None:
-            nonlocal quit_calls
-            quit_calls += 1
-
-        def on_state_restored(self) -> None:
-            pass
+    def _on_quit() -> None:
+        nonlocal quit_calls
+        quit_calls += 1
 
     def fake_renderer_fs() -> None:
         nonlocal renderer_fs_calls
         renderer_fs_calls += 1
 
     session.renderer.toggle_fullscreen = fake_renderer_fs  # type: ignore[attr-defined]
-    session.add_lifecycle_listener(Listener())
+    session.set_window_hooks(on_quit=_on_quit, on_fullscreen=_on_fs)
 
     # C3: renderer.toggle_fullscreen must not fire when a lifecycle listener handles it
     session.request_fullscreen()

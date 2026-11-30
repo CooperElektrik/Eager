@@ -7,11 +7,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from eager.core.input import InputAction
-from eager.core.persistent import PersistentData
-from eager.core.preferences import Preferences
+from eager.core.events import InputAction
 from eager.core.saves import SaveData, SaveManager, SaveMetadata
 from eager.core.state import Checkpoint, CheckpointHistory, StorySnapshot
+from eager.core.storage import PersistentData, Preferences
 from eager.session import GameSession
 
 PERSISTENCE_SAMPLE_SCRIPT = """

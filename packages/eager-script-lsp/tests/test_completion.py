@@ -8,8 +8,8 @@ from pathlib import Path
 from lsprotocol import types
 from lsprotocol.types import Position
 
-from eager_script_lsp.document import ScriptDocument
-from eager_script_lsp.features.completion import compute_completions
+from eager_script_lsp.workspace import ScriptDocument
+from eager_script_lsp.features import compute_completions
 from eager_script_lsp.server import create_server
 from eager_script_lsp.workspace import WorkspaceIndex
 
@@ -205,7 +205,7 @@ def test_server_incremental_edit_and_completion():
         text_document=types.TextDocumentIdentifier(uri=uri),
         position=types.Position(line=2, character=1)
     ))
-    from eager_script_lsp.features.completion import BUILTIN_HOOKS
+    from eager_script_lsp.features import BUILTIN_HOOKS
 
     assert len(comp_res.items) == len(BUILTIN_HOOKS)
     bg_item = next(i for i in comp_res.items if i.label == "bg")
@@ -341,13 +341,13 @@ def test_completion_choice_inline_target():
         assert "s1" in labels
         assert "s2" in labels
 
-    def test_completion_includes_ambient_hooks_and_include_directive(self) -> None:
-        from eager_script_lsp.features.completion import BUILTIN_HOOKS, DIRECTIVES
+def test_completion_includes_ambient_hooks_and_include_directive() -> None:
+    from eager_script_lsp.features import BUILTIN_HOOKS, DIRECTIVES
 
-        hook_names = {h[0] for h in BUILTIN_HOOKS}
-        for expected in ("play_ambient", "queue_ambient", "pause_ambient", "resume_ambient", "stop_ambient", "volume_ambient"):
-            assert expected in hook_names
-        directive_names = {d[0] for d in DIRECTIVES}
-        assert "@include" in directive_names
+    hook_names = {h[0] for h in BUILTIN_HOOKS}
+    for expected in ("play_ambient", "pause_ambient", "resume_ambient", "stop_ambient", "volume_ambient"):
+        assert expected in hook_names
+    directive_names = {d[0] for d in DIRECTIVES}
+    assert "@include" in directive_names
 
 

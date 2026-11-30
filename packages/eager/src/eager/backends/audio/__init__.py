@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from eager.core.audio import NullAudioBackend
+from eager.core.types import make_lazy_getattr
 
 __all__ = [
     "NullAudioBackend",
@@ -15,17 +16,7 @@ if TYPE_CHECKING:
     from eager.backends.audio.pyglet import PygletAudioBackend
 
 _LAZY_EXPORTS = {
-    "PygletAudioBackend": "eager.backends.audio.pyglet",
+    "PygletAudioBackend": ("eager.backends.audio.pyglet", "PygletAudioBackend"),
 }
 
-
-def __getattr__(name: str) -> object:
-    if name in _LAZY_EXPORTS:
-        import importlib
-
-        module = importlib.import_module(_LAZY_EXPORTS[name])
-        val = getattr(module, name)
-        globals()[name] = val
-        return val
-    msg = f"module {__name__!r} has no attribute {name!r}"
-    raise AttributeError(msg)
+__getattr__ = make_lazy_getattr(__name__, _LAZY_EXPORTS, globals())
