@@ -207,10 +207,7 @@ def test_camera_rig_and_transitions() -> None:
 def test_confirm_modal_and_extras_screens(tmp_path: Path) -> None:
     script_path = tmp_path / "extras.es"
     script_path.write_text(
-        "## Intro --- intro\n"
-        "~ unlock cg cg_01\n"
-        "~ unlock track bgm_01\n"
-        "Narrator: Hi.\n",
+        "## Intro --- intro\n~ unlock cg cg_01\n~ unlock track bgm_01\nNarrator: Hi.\n",
         encoding="utf-8",
     )
     session = GameSession(script_path, save_dir=tmp_path / "saves", headless=True)
@@ -326,4 +323,3 @@ def test_camera_partial_tween_preserves_inflight_pan() -> None:
     comp.step(0.6)
     assert comp.camera_x == 200.0
     assert comp.camera_zoom == 1.5
-

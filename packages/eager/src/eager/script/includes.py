@@ -19,7 +19,9 @@ class IncludeError(EagerScriptError):
     """Raised when an include cannot be resolved, is circular, or violates bounds."""
 
 
-def _resolve_target(inc: ParsedInclude, base: Path, root: Path, visited: set[Path], *, missing_ok: bool = False) -> Path | None:
+def _resolve_target(
+    inc: ParsedInclude, base: Path, root: Path, visited: set[Path], *, missing_ok: bool = False
+) -> Path | None:
     cand = (base / inc.path).resolve()
     rel = str(cand.relative_to(root.resolve())) if cand.is_relative_to(root.resolve()) else inc.path
     target = safe_resolve(root, rel, IncludeError, f"Line {inc.line_number}: @include")
@@ -59,18 +61,40 @@ def resolve_includes(
             assert target is not None
             if included_paths is not None:
                 included_paths.add(target)
-            resolved.extend(resolve_includes(
-                parse(reader(target)), target.parent, visited=visited | {target},
-                root_dir=root_path, included_paths=included_paths, read_file=reader,
-            ))
+            resolved.extend(
+                resolve_includes(
+                    parse(reader(target)),
+                    target.parent,
+                    visited=visited | {target},
+                    root_dir=root_path,
+                    included_paths=included_paths,
+                    read_file=reader,
+                )
+            )
         elif isinstance(item, ParsedChoiceSet):
             new_opts = [
-                replace(opt, body=tuple(resolve_includes(
-                    opt.body, base_path, visited=visited, root_dir=root_path, included_paths=included_paths, read_file=reader,
-                ))) if opt.body else opt
+                replace(
+                    opt,
+                    body=tuple(
+                        resolve_includes(
+                            opt.body,
+                            base_path,
+                            visited=visited,
+                            root_dir=root_path,
+                            included_paths=included_paths,
+                            read_file=reader,
+                        )
+                    ),
+                )
+                if opt.body
+                else opt
                 for opt in item.options
             ]
-            resolved.append(replace(item, options=tuple(new_opts)) if any(n != o for n, o in zip(new_opts, item.options)) else item)
+            resolved.append(
+                replace(item, options=tuple(new_opts))
+                if any(n != o for n, o in zip(new_opts, item.options))
+                else item
+            )
         else:
             resolved.append(item)
     return resolved
@@ -88,7 +112,9 @@ def _iter_ast_includes(items: Sequence[ParsedItem]) -> list[ParsedInclude]:
     return found
 
 
-def discover_includes(file_path: Path | str, *, root_dir: Path | str | None = None, missing_ok: bool = False) -> list[Path]:
+def discover_includes(
+    file_path: Path | str, *, root_dir: Path | str | None = None, missing_ok: bool = False
+) -> list[Path]:
     """Return the entry file followed by all transitively @included files in AST order."""
     entry = Path(file_path).resolve()
     if not entry.is_file():
@@ -103,7 +129,11 @@ def discover_includes(file_path: Path | str, *, root_dir: Path | str | None = No
         visited.add(current)
         discovered.append(current)
         for inc in _iter_ast_includes(parse(current.read_text(encoding="utf-8"), recovery=True)):
-            if (target := _resolve_target(inc, current.parent, root_path, active, missing_ok=missing_ok)) is not None:
+            if (
+                target := _resolve_target(
+                    inc, current.parent, root_path, active, missing_ok=missing_ok
+                )
+            ) is not None:
                 walk(target, active | {target})
 
     walk(entry, {entry})
@@ -122,4 +152,10 @@ def parse_file(
     if not p.is_file():
         raise FileNotFoundError(f"File not found: {p}")
     items = parse(p.read_text(encoding="utf-8"))
-    return resolve_includes(items, p.parent, visited={p}, root_dir=root_dir, included_paths=included_paths) if resolve_includes_flag else items
+    return (
+        resolve_includes(
+            items, p.parent, visited={p}, root_dir=root_dir, included_paths=included_paths
+        )
+        if resolve_includes_flag
+        else items
+    )

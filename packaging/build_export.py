@@ -79,8 +79,10 @@ def build_pyinstaller(
         str(SPEC_FILE),
         "--noconfirm",
         "--clean",
-        "--distpath", str(dist_dir),
-        "--workpath", str(build_dir),
+        "--distpath",
+        str(dist_dir),
+        "--workpath",
+        str(build_dir),
     ]
 
     rc = _run(cmd)
@@ -107,9 +109,7 @@ def build_pyinstaller(
         (output / exe_path.name).chmod(0o755)
 
     # Copy data files alongside the executable so the runtime can access them.
-    template_src = (
-        REPO_ROOT / "packages" / "eager" / "src" / "eager" / "template"
-    )
+    template_src = REPO_ROOT / "packages" / "eager" / "src" / "eager" / "template"
     if template_src.exists():
         shutil.copytree(template_src, output / "eager" / "template")
 
@@ -152,7 +152,10 @@ def package_windows(app_dir: Path, output: Path) -> None:
     """Wrap the Windows app dir into an Inno Setup installer (.exe)."""
     iss = REPO_ROOT / "packaging" / "windows" / "eager.iss"
     if not iss.exists():
-        print(f"warning: Inno Setup script not found at {iss}; skipping installer", file=sys.stderr)
+        print(
+            f"warning: Inno Setup script not found at {iss}; skipping installer",
+            file=sys.stderr,
+        )
         return
 
     iscc = shutil.which("iscc")
@@ -181,7 +184,10 @@ def package_debian(app_dir: Path, output: Path) -> None:
     debian_dir = REPO_ROOT / "packaging" / "debian"
     control = debian_dir / "DEBIAN" / "control"
     if not control.exists():
-        print(f"warning: debian control file not found at {control}; skipping .deb", file=sys.stderr)
+        print(
+            f"warning: debian control file not found at {control}; skipping .deb",
+            file=sys.stderr,
+        )
         return
 
     dpkg_deb = shutil.which("dpkg-deb")
@@ -206,7 +212,7 @@ def package_debian(app_dir: Path, output: Path) -> None:
     usr_bin.mkdir(parents=True, exist_ok=True)
     wrapper = usr_bin / "eager"
     wrapper.write_text(
-        "#!/bin/sh\nexec /opt/eager/eager/eager \"$@\"\n",
+        '#!/bin/sh\nexec /opt/eager/eager/eager "$@"\n',
         encoding="utf-8",
     )
     wrapper.chmod(0o755)
@@ -266,7 +272,9 @@ def main(argv: list[str] | None = None) -> int:
             platform = "debian"
         else:
             platform = sys.platform
-            print(f"warning: auto-detected platform '{platform}'; building generic export")
+            print(
+                f"warning: auto-detected platform '{platform}'; building generic export"
+            )
     else:
         platform = args.platform
 

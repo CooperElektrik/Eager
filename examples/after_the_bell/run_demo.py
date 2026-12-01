@@ -45,7 +45,9 @@ class ArcadeScreen(Screen):
             session.resume(result="plushie")
 
 
-def create_session(*, backend: str = "pyglet", locale: str | None = None) -> GameSession:
+def create_session(
+    *, backend: str = "pyglet", locale: str | None = None
+) -> GameSession:
     """Create a GameSession and wire the project's Python escape hatches."""
     cfg = ProjectConfig.load(DEMO_DIR / "game.toml")
     asset_dir = DEMO_DIR / "assets"
@@ -61,7 +63,9 @@ def create_session(*, backend: str = "pyglet", locale: str | None = None) -> Gam
     session.bind_computed("club_points", lambda: state["club_points"])
     session.bind_computed("inventory", lambda: list(state["inventory"]))
     session.screens.register(ArcadeScreen())
-    session.register_hook("roll_check", lambda args: args.get_int("dc", 10) <= 10, parse_args=True)
+    session.register_hook(
+        "roll_check", lambda args: args.get_int("dc", 10) <= 10, parse_args=True
+    )
 
     def _launch_arcade(_args: Any) -> None:
         state["club_points"] -= 20
@@ -76,9 +80,15 @@ def create_session(*, backend: str = "pyglet", locale: str | None = None) -> Gam
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run the After the Bell example.")
-    parser.add_argument("--headless", action="store_true", help="Run headlessly without opening a window")
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        help="Run headlessly without opening a window",
+    )
     parser.add_argument("--locale", default=None, help="Locale code (e.g. 'ja')")
-    parser.add_argument("--choice", type=int, default=0, help="Auto-choice index in --headless mode")
+    parser.add_argument(
+        "--choice", type=int, default=0, help="Auto-choice index in --headless mode"
+    )
     args = parser.parse_args()
 
     if args.headless:

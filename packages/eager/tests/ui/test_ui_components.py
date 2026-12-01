@@ -112,7 +112,10 @@ def test_formatted_text_wrapping_with_consecutive_spaces_and_long_words() -> Non
     backend = NullRenderer()
     box = DialogueBox(1280, 720)
     # Consecutive spaces + inline style tags + overlong word
-    box.set_content("Alice", "Hello    {b}brave{/b} supercalifragilisticexpialidocious {color=#ff0000}world{/color}!")
+    box.set_content(
+        "Alice",
+        "Hello    {b}brave{/b} supercalifragilisticexpialidocious {color=#ff0000}world{/color}!",
+    )
     box.draw(backend)
 
     # All text pieces should be drawn without find() returning -1 misalignment
@@ -157,7 +160,6 @@ def test_wrap_cache_bounded_lru_eviction() -> None:
         get_wrapped_lines(f"test line {i}", 100.0, dummy_measure, font_size=14)
 
     assert len(_WRAP_CACHE) == 512
-
 
 
 def test_dialogue_box_respects_viewport_changes() -> None:
@@ -611,7 +613,9 @@ def test_dialogue_box_text_tags_render_styles() -> None:
     )
     box.draw(backend)
 
-    text_calls = [c for c in backend.ui_calls if c["kind"] == "text" and c["text"] not in ("▼", "▾")]
+    text_calls = [
+        c for c in backend.ui_calls if c["kind"] == "text" and c["text"] not in ("▼", "▾")
+    ]
     # Raw markup tags should never be emitted as text
     for call in text_calls:
         assert "{" not in call["text"]
@@ -795,7 +799,9 @@ def test_ui_overlay_hit_test_quick_action_syncs_with_visibility() -> None:
     assert overlay.hit_test_quick_action(qx, qy) == "log"
 
     # Active choice prompt -> quick menu hidden, hit_test returns None
-    choice = ChoicePromptEvent(options=(ChoiceOption(index=0, text="Go", target="next"),), line_number=1)
+    choice = ChoicePromptEvent(
+        options=(ChoiceOption(index=0, text="Go", target="next"),), line_number=1
+    )
     overlay.sync(state, choice_prompt=choice)
     assert overlay.hit_test_quick_action(qx, qy) is None
 

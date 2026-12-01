@@ -19,7 +19,8 @@ def test_workspace_index_multi_file():
         (root / "assets" / "characters" / "hoshiko" / "smile.png").write_bytes(b"PNG")
 
         file1 = root / "ch1.es"
-        file1.write_text("""# The opening chapter
+        file1.write_text(
+            """# The opening chapter
 ## Chapter 1 --- ch1
 @character hoshiko "Hoshiko" color=#ff77aa
 @default score = 10
@@ -29,14 +30,19 @@ Narrator: Welcome!
 Hoshiko: Let's move to chapter 2!
 $ score += 5
 > ch2
-""", encoding="utf-8")
+""",
+            encoding="utf-8",
+        )
 
         file2 = root / "ch2.es"
-        file2.write_text("""## Chapter 2 --- ch2
+        file2.write_text(
+            """## Chapter 2 --- ch2
 Hoshiko: Here we are in chapter 2!
 Narrator: Score is [score].
 ? Go back (ch1)
-""", encoding="utf-8")
+""",
+            encoding="utf-8",
+        )
 
         index = WorkspaceIndex(root)
         index.initialize()
@@ -122,7 +128,10 @@ def test_workspace_normalizes_uri_and_merges_cross_file_symbols(tmp_path: Path):
     f_a = tmp_path / "a_use.es"
     f_b = tmp_path / "b_def.es"
     f_a.write_text("## SceneA --- sa\nHero: Hi\n$ score += 1\n", encoding="utf-8")
-    f_b.write_text('@character hero "Hero Name" happy="smile_1"\n@default score = 0\n## SceneB --- sb\n> sa\n', encoding="utf-8")
+    f_b.write_text(
+        '@character hero "Hero Name" happy="smile_1"\n@default score = 0\n## SceneB --- sb\n> sa\n',
+        encoding="utf-8",
+    )
 
     index = WorkspaceIndex(tmp_path)
     index.initialize()
@@ -145,6 +154,7 @@ def test_workspace_normalizes_uri_and_merges_cross_file_symbols(tmp_path: Path):
     assert score_sym is not None and len(score_sym.mutations) == 1
 
     # Stale character aliases are cleared when removed from @character
-    index.update_document(f_b.as_uri(), '@character hero "Hero Name"\n@default score = 0\n## SceneB --- sb\n> sa\n')
+    index.update_document(
+        f_b.as_uri(), '@character hero "Hero Name"\n@default score = 0\n## SceneB --- sb\n> sa\n'
+    )
     assert "happy" not in index.asset_index.characters.get("hero", set())
-

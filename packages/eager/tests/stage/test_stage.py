@@ -143,4 +143,3 @@ def test_layer_z_ordering_and_element_lookup_edge_cases() -> None:
     assert removed_layer is not None
     assert stage.get_layer("sub_underworld") is None
     assert stage.find_element("phantom_item") is None
-

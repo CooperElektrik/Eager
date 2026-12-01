@@ -61,8 +61,8 @@ from eager.script import parse_hook_args
 from eager.session import GameSession
 
 # Avoid: non-existent legacy package names
-from eager_core.events import DialogueEvent        # Fails: removed in 0.9+
-from eager_runtime.session import GameSession      # Fails: removed in 0.9+
+from eager_core.events import DialogueEvent  # Fails: removed in 0.9+
+from eager_runtime.session import GameSession  # Fails: removed in 0.9+
 ```
 
 ### Expression evaluation
@@ -75,7 +75,7 @@ expr = compile_expr(expr_string)
 result = expr.evaluate(context_variables)
 
 # Avoid: arbitrary evaluation
-result = eval(expr_string, {}, context_variables)    # Prohibited
+result = eval(expr_string, {}, context_variables)  # Prohibited
 ```
 
 ### Hook parsing

@@ -857,7 +857,9 @@ def run_backend_in_worker(
             timeout=3600,
         )
         if proc.returncode != 0 or not tmp_json_path.exists():
-            err_msg = (proc.stderr or proc.stdout or f"Process exited with code {proc.returncode}").strip()
+            err_msg = (
+                proc.stderr or proc.stdout or f"Process exited with code {proc.returncode}"
+            ).strip()
             return [], err_msg
 
         data = json.loads(tmp_json_path.read_text(encoding="utf-8"))
@@ -1083,7 +1085,9 @@ def main(argv: list[str] | None = None) -> int:
     print("Eager-Graphics Render Backend Benchmark Suite")
     print(f"Target: {args.frames:,} frames at unbounded FPS (Warmup: {args.warmup} frames)")
     preset_label = f" | Preset: {args.preset.upper()}" if args.preset else ""
-    print(f"Display Size: {width}x{height} | Mode: {'Stage-Only' if args.stage_only else 'Full VN (Stage + UI)'}{preset_label}")
+    print(
+        f"Display Size: {width}x{height} | Mode: {'Stage-Only' if args.stage_only else 'Full VN (Stage + UI)'}{preset_label}"
+    )
     print(f"Backends to evaluate: {', '.join(backends)}")
     print(f"Scenarios: {', '.join(scenario_names)}")
     print("=" * 80)
@@ -1106,7 +1110,9 @@ def main(argv: list[str] | None = None) -> int:
                 skipped_backends.append((b_name, reason))
                 continue
 
-            print(f"--> Running backend: {b_name.upper()} ({len(scenario_names)} scenarios, {args.frames:,} frames each)...")
+            print(
+                f"--> Running backend: {b_name.upper()} ({len(scenario_names)} scenarios, {args.frames:,} frames each)..."
+            )
 
             if args.direct and len(backends) == 1:
                 # Direct in-process execution (for single-backend profiling)
@@ -1145,7 +1151,9 @@ def main(argv: list[str] | None = None) -> int:
                     skipped_backends.append((b_name, err or "Unknown execution error"))
                 else:
                     for m in metrics_list:
-                        print(f"    Scenario '{m.scenario}': Avg FPS = {m.avg_fps:>8.1f} | 1% Low = {m.fps_1pct_low:>8.1f} | 0.1% Low = {m.fps_01pct_low:>8.1f}")
+                        print(
+                            f"    Scenario '{m.scenario}': Avg FPS = {m.avg_fps:>8.1f} | 1% Low = {m.fps_1pct_low:>8.1f} | 0.1% Low = {m.fps_01pct_low:>8.1f}"
+                        )
                     all_results.extend(metrics_list)
 
         print("\n" + "=" * 80)

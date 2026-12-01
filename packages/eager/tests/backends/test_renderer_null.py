@@ -149,9 +149,7 @@ def test_nullrenderer_does_not_advance_compositor() -> None:
     # excluded from the render list. Alice (cut) and bg are opaque.
     rl = comp.render_list()
     assert all(item.asset_id != "bob/thinking" for item in rl)
-    alice_opacity = next(
-        (item.opacity for item in rl if item.asset_id == "alice/happy"), 1.0
-    )
+    alice_opacity = next((item.opacity for item in rl if item.asset_id == "alice/happy"), 1.0)
     assert alice_opacity == pytest.approx(1.0)
 
     backend = NullRenderer()

@@ -19,9 +19,15 @@ DEFAULT_SCRIPT = Path(__file__).resolve().parent / "demo_story.es"
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run the Eager demo_story.es example.")
-    parser.add_argument("script", nargs="?", default=str(DEFAULT_SCRIPT), help="Path to a .es script")
-    parser.add_argument("--headless", action="store_true", help="Run headlessly via NullRenderBackend")
-    parser.add_argument("--choice", type=int, default=0, help="Auto-choice index in --headless mode")
+    parser.add_argument(
+        "script", nargs="?", default=str(DEFAULT_SCRIPT), help="Path to a .es script"
+    )
+    parser.add_argument(
+        "--headless", action="store_true", help="Run headlessly via NullRenderBackend"
+    )
+    parser.add_argument(
+        "--choice", type=int, default=0, help="Auto-choice index in --headless mode"
+    )
     args = parser.parse_args()
 
     script_path = Path(args.script)

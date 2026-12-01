@@ -176,7 +176,9 @@ def test_check_assets_inline_choice_body(tmp_path: Path) -> None:
                 line_number=2,
                 body=(
                     ParsedHook(hook_name="bg secret", line_number=3),
-                    ParsedDialogue(speaker="Hero", text="Found it!", emotion="happy", voice=None, line_number=4),
+                    ParsedDialogue(
+                        speaker="Hero", text="Found it!", emotion="happy", voice=None, line_number=4
+                    ),
                 ),
             ),
         ),
@@ -263,4 +265,3 @@ Hero: Hello!
 
     assert "bg/interiors/room.png" in resolve_visual_asset_candidates("interiors/room")
     assert "images/ui/badge.png" in resolve_visual_asset_candidates("ui/badge")
-

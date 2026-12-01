@@ -11,7 +11,9 @@ try:
     from pyglet.graphics import Batch
     from pyglet.window import key, mouse
 except ImportError as err:
-    msg = "Pyglet is not installed. Install with 'pip install eager[pyglet]' or 'pip install pyglet'."
+    msg = (
+        "Pyglet is not installed. Install with 'pip install eager[pyglet]' or 'pip install pyglet'."
+    )
     raise ImportError(msg) from err
 
 from eager.backends.renderers.pyglet import PygletRenderer
@@ -40,17 +42,30 @@ class PygletPlayer(pyglet.window.Window):
     ) -> None:
         if uncapped:
             vsync = False
-        super().__init__(width=width, height=height, caption=title, resizable=True, vsync=vsync, visible=False)
+        super().__init__(
+            width=width, height=height, caption=title, resizable=True, vsync=vsync, visible=False
+        )
         self.session: Any = session
         self.uncapped: bool = uncapped
         self._closing = self._quit_dispatched = False
         self._ui_batch = Batch()
-        resolved_asset_dir = asset_dir if asset_dir is not None else getattr(session, "asset_dir", None)
-        self.renderer = PygletRenderer(width=width, height=height, asset_dir=resolved_asset_dir, scale_mode=scale_mode, window=self, ui_batch=self._ui_batch)
+        resolved_asset_dir = (
+            asset_dir if asset_dir is not None else getattr(session, "asset_dir", None)
+        )
+        self.renderer = PygletRenderer(
+            width=width,
+            height=height,
+            asset_dir=resolved_asset_dir,
+            scale_mode=scale_mode,
+            window=self,
+            ui_batch=self._ui_batch,
+        )
         if getattr(session, "overlay", None) is not None:
             session.overlay.set_viewport(width, height)
         if hasattr(session, "set_window_hooks"):
-            session.set_window_hooks(on_quit=self._on_session_quit, on_fullscreen=self.toggle_fullscreen)
+            session.set_window_hooks(
+                on_quit=self._on_session_quit, on_fullscreen=self.toggle_fullscreen
+            )
         if visible:
             self.set_visible(True)
         screens = getattr(session, "screens", None)
@@ -62,18 +77,33 @@ class PygletPlayer(pyglet.window.Window):
             pyglet.clock.schedule_interval(self.tick, 1.0 / 60.0)
         logger.debug("PygletPlayer initialized (%dx%d, uncapped=%s)", width, height, uncapped)
 
-    def _ui_coords(self, x: int, y: int) -> tuple[float, float]: return (float(x), float(self.height - y))
+    def _ui_coords(self, x: int, y: int) -> tuple[float, float]:
+        return (float(x), float(self.height - y))
+
     @property
-    def current_speaker(self) -> str | None: return self.session.director.ui_state.speaker
+    def current_speaker(self) -> str | None:
+        return self.session.director.ui_state.speaker
+
     @property
-    def current_text(self) -> str: return self.session.director.ui_state.text
+    def current_text(self) -> str:
+        return self.session.director.ui_state.text
+
     @property
-    def active_choice_prompt(self) -> Any: return self.session.active_choice_prompt
+    def active_choice_prompt(self) -> Any:
+        return self.session.active_choice_prompt
+
     @property
-    def is_finished(self) -> bool: return self.session.is_finished
-    def make_choice(self, choice_index: int) -> None: self.session.choose(choice_index)
-    def rollback(self) -> bool: return bool(self.session.rollback())
-    def tick(self, dt: float) -> None: self.session.update(min(dt, 0.1))
+    def is_finished(self) -> bool:
+        return self.session.is_finished
+
+    def make_choice(self, choice_index: int) -> None:
+        self.session.choose(choice_index)
+
+    def rollback(self) -> bool:
+        return bool(self.session.rollback())
+
+    def tick(self, dt: float) -> None:
+        self.session.update(min(dt, 0.1))
 
     def advance_story(self) -> None:
         self.session.advance()
@@ -151,7 +181,9 @@ class PygletPlayer(pyglet.window.Window):
             self.session.handle_input(InputAction.POINTER_RELEASE, x=ux, y=uy)
 
     def on_key_press(self, symbol: int, modifiers: int) -> None:
-        self.session.handle_key_press(key.symbol_string(symbol), is_shift=bool(modifiers & key.MOD_SHIFT))
+        self.session.handle_key_press(
+            key.symbol_string(symbol), is_shift=bool(modifiers & key.MOD_SHIFT)
+        )
 
     def on_key_release(self, symbol: int, modifiers: int) -> None:
         keymap = getattr(self.session, "keymap", None)

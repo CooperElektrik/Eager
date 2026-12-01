@@ -18,7 +18,9 @@ class ParseError(EagerScriptError):
     start_col: int
     end_col: int
 
-    def __init__(self, message: str, line_number: int, start_col: int = 0, end_col: int = 0) -> None:
+    def __init__(
+        self, message: str, line_number: int, start_col: int = 0, end_col: int = 0
+    ) -> None:
         super().__init__(f"Line {line_number}: {message}")
         self.line_number, self.start_col, self.end_col = line_number, start_col, end_col
 
@@ -274,32 +276,82 @@ class ParsedLocalJump(_TypedNode, AstNode):
 
 
 ParsedItem: TypeAlias = (
-    ParsedLabel | ParsedDialogue | ParsedAppend | ParsedFreshBox | ParsedNarration
-    | ParsedChoiceOption | ParsedChoiceSet | ParsedJump | ParsedCall | ParsedReturn
-    | ParsedHook | ParsedSet | ParsedDefault | ParsedInput | ParsedCharacter
-    | ParsedIf | ParsedElif | ParsedElse | ParsedEnd | ParsedInclude
-    | ParsedError | ParsedCondJump | ParsedLocalJump
+    ParsedLabel
+    | ParsedDialogue
+    | ParsedAppend
+    | ParsedFreshBox
+    | ParsedNarration
+    | ParsedChoiceOption
+    | ParsedChoiceSet
+    | ParsedJump
+    | ParsedCall
+    | ParsedReturn
+    | ParsedHook
+    | ParsedSet
+    | ParsedDefault
+    | ParsedInput
+    | ParsedCharacter
+    | ParsedIf
+    | ParsedElif
+    | ParsedElse
+    | ParsedEnd
+    | ParsedInclude
+    | ParsedError
+    | ParsedCondJump
+    | ParsedLocalJump
 )
 
 __all__ = [
-    "AstNode", "EagerScriptError", "ParseError", "ParsedAppend", "ParsedCall",
-    "ParsedCharacter", "ParsedChoiceOption", "ParsedChoiceSet", "ParsedCondJump",
-    "ParsedDefault", "ParsedDialogue", "ParsedElif", "ParsedElse", "ParsedEnd",
-    "ParsedError", "ParsedFreshBox", "ParsedHook", "ParsedIf", "ParsedInclude",
-    "ParsedInput", "ParsedItem", "ParsedJump", "ParsedLabel", "ParsedLocalJump",
-    "ParsedNarration", "ParsedReturn", "ParsedSet", "ProjectConfig", "resolve_project_entry",
+    "AstNode",
+    "EagerScriptError",
+    "ParseError",
+    "ParsedAppend",
+    "ParsedCall",
+    "ParsedCharacter",
+    "ParsedChoiceOption",
+    "ParsedChoiceSet",
+    "ParsedCondJump",
+    "ParsedDefault",
+    "ParsedDialogue",
+    "ParsedElif",
+    "ParsedElse",
+    "ParsedEnd",
+    "ParsedError",
+    "ParsedFreshBox",
+    "ParsedHook",
+    "ParsedIf",
+    "ParsedInclude",
+    "ParsedInput",
+    "ParsedItem",
+    "ParsedJump",
+    "ParsedLabel",
+    "ParsedLocalJump",
+    "ParsedNarration",
+    "ParsedReturn",
+    "ParsedSet",
+    "ProjectConfig",
+    "resolve_project_entry",
 ]
 
 
-def resolve_project_entry(target: Path, *, config: ProjectConfig | None = None) -> tuple[Path, ProjectConfig]:
+def resolve_project_entry(
+    target: Path, *, config: ProjectConfig | None = None
+) -> tuple[Path, ProjectConfig]:
     """Resolve an entry ``.es`` script and :class:`ProjectConfig` from a file or project directory."""
     from eager.core.storage import safe_resolve
+
     toml_dir = target if target.is_dir() else target.resolve().parent
     toml_path = toml_dir / "game.toml"
-    cfg = config if config is not None else (ProjectConfig.load(toml_path) if toml_path.exists() else ProjectConfig())
+    cfg = (
+        config
+        if config is not None
+        else (ProjectConfig.load(toml_path) if toml_path.exists() else ProjectConfig())
+    )
     if not target.is_dir():
         return target, cfg
-    script_path = safe_resolve(target.resolve(), cfg.entry_script or "main.es", ValueError, "entry_script")
+    script_path = safe_resolve(
+        target.resolve(), cfg.entry_script or "main.es", ValueError, "entry_script"
+    )
     if not script_path.exists():
         es_files = sorted(target.glob("*.es"))
         if not es_files:
@@ -335,6 +387,7 @@ class ProjectConfig:
     def load(cls, toml_path: Path) -> ProjectConfig:
         """Load and parse game.toml configuration file."""
         import tomllib
+
         if not toml_path.exists():
             return cls()
         with open(toml_path, "rb") as f:
@@ -345,15 +398,24 @@ class ProjectConfig:
         if isinstance(scenes := data.get("scenes", {}), dict):
             for sc_id, sd in scenes.items():
                 if isinstance(sd, dict) and "background" in sd:
-                    scene_bgs[str(sc_id)] = (str(sd["background"]), str(sd.get("transition", "crossfade")), float(sd.get("duration", 0.5)))
+                    scene_bgs[str(sc_id)] = (
+                        str(sd["background"]),
+                        str(sd.get("transition", "crossfade")),
+                        float(sd.get("duration", 0.5)),
+                    )
                 elif isinstance(sd, str):
                     scene_bgs[str(sc_id)] = (sd, "crossfade", 0.5)
         ext = data.get("extensions", {})
         ext = ext if isinstance(ext, dict) else {}
         return cls(
-            title=game.get("title", "Untitled Project"), version=game.get("version", "0.1.0"),
-            author=game.get("author", "Anonymous"), entry_script=game.get("entry_script", "main.es"),
-            virtual_width=int(win.get("width", 1920)), virtual_height=int(win.get("height", 1080)),
-            scene_backgrounds=scene_bgs, scale_mode=str(win.get("scale_mode") or pres.get("scale_mode", "letterbox")),
-            custom_hooks=_parse_extension_map(ext.get("custom_hooks")), computed_vars=_parse_extension_map(ext.get("computed_vars")),
+            title=game.get("title", "Untitled Project"),
+            version=game.get("version", "0.1.0"),
+            author=game.get("author", "Anonymous"),
+            entry_script=game.get("entry_script", "main.es"),
+            virtual_width=int(win.get("width", 1920)),
+            virtual_height=int(win.get("height", 1080)),
+            scene_backgrounds=scene_bgs,
+            scale_mode=str(win.get("scale_mode") or pres.get("scale_mode", "letterbox")),
+            custom_hooks=_parse_extension_map(ext.get("custom_hooks")),
+            computed_vars=_parse_extension_map(ext.get("computed_vars")),
         )

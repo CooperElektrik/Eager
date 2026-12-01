@@ -1,6 +1,5 @@
 """Unit tests for SceneGraph model and transformation."""
 
-
 from eager.script import (
     ParsedChoiceSet,
     ParsedHook,
@@ -221,7 +220,9 @@ def test_lowered_nodes_and_edges() -> None:
     assert isinstance(anon.body[-1], ParsedReturn)
 
     # Option targets are rewritten to the anonymous scene ids.
-    choice_set = next(item for item in graph.nodes["tavern"].body if isinstance(item, ParsedChoiceSet))
+    choice_set = next(
+        item for item in graph.nodes["tavern"].body if isinstance(item, ParsedChoiceSet)
+    )
     assert choice_set.options[0].target == "tavern__anon_3"
     assert choice_set.options[1].target == "tavern__anon_6"
 
@@ -330,4 +331,3 @@ def test_edge_kind_enum_parity() -> None:
     assert "choice" in kinds
     assert "jump" in kinds
     assert "call" in kinds
-

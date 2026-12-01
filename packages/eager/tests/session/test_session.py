@@ -198,7 +198,6 @@ Alice: Goodbye world!
     assert len(overlays_rb) == 0
 
 
-
 def test_session_rollback_onto_choice_reshows_menu() -> None:
     graph = eager.script.parse_graph(SAMPLE_STORY)
     session = GameSession(graph)
@@ -271,7 +270,9 @@ Alice: Another day, another adventure.
     # Pointer click on Resume button in game menu
     resume_btn = session.screens.active_screen.buttons[0]
     assert resume_btn.text == "Resume"
-    session.handle_input(InputAction.POINTER_CLICK, x=resume_btn.rect.x + 5, y=resume_btn.rect.y + 5)
+    session.handle_input(
+        InputAction.POINTER_CLICK, x=resume_btn.rect.x + 5, y=resume_btn.rect.y + 5
+    )
     assert not session.screens.is_active
 
     # Open history screen via InputAction.HISTORY
@@ -462,11 +463,17 @@ Alice: {voice:alice_02.ogg} Second line with voice.
     # Click the first speaker button via session click input
     btn0 = speaker_btns[0]
     session.handle_input(InputAction.POINTER_CLICK, x=btn0.rect.x + 1, y=btn0.rect.y + 1)
-    assert any(c[0] == "voice" and isinstance(c[1], str) and "alice_01.ogg" in c[1] for c in mock_backend.calls)
+    assert any(
+        c[0] == "voice" and isinstance(c[1], str) and "alice_01.ogg" in c[1]
+        for c in mock_backend.calls
+    )
 
     # Also test session.play_voice directly
     session.play_voice("direct_call.ogg")
-    assert any(c[0] == "voice" and isinstance(c[1], str) and "direct_call.ogg" in c[1] for c in mock_backend.calls)
+    assert any(
+        c[0] == "voice" and isinstance(c[1], str) and "direct_call.ogg" in c[1]
+        for c in mock_backend.calls
+    )
 
 
 def test_session_seen_beats_tracking_and_skip_unseen_protection(tmp_path) -> None:
@@ -568,13 +575,26 @@ Alice: Another day, another adventure.
         def is_playing(self, channel: str) -> bool:
             return self.voice_playing if channel == "voice" else False
 
-        def play(self, *args, **kwargs): pass
-        def stop(self, *args, **kwargs): pass
-        def set_volume(self, *args, **kwargs): pass
-        def pause(self, *args, **kwargs): pass
-        def resume(self, *args, **kwargs): pass
-        def update(self, *args, **kwargs): pass
-        def shutdown(self): pass
+        def play(self, *args, **kwargs):
+            pass
+
+        def stop(self, *args, **kwargs):
+            pass
+
+        def set_volume(self, *args, **kwargs):
+            pass
+
+        def pause(self, *args, **kwargs):
+            pass
+
+        def resume(self, *args, **kwargs):
+            pass
+
+        def update(self, *args, **kwargs):
+            pass
+
+        def shutdown(self):
+            pass
 
     mock_backend = MockVoiceBackend()
     session.audio.backend = mock_backend
@@ -636,7 +656,10 @@ Alice: Path C taken.
     menu = session.overlay.choice_menu
     r1 = menu.layout()[1]
     # Click on disabled option via POINTER_CLICK is ignored (does not crash or select)
-    assert session.handle_input(InputAction.POINTER_CLICK, x=r1[0] + r1[2] / 2, y=r1[1] + r1[3] / 2) is None
+    assert (
+        session.handle_input(InputAction.POINTER_CLICK, x=r1[0] + r1[2] / 2, y=r1[1] + r1[3] / 2)
+        is None
+    )
     assert session.active_choice_prompt is not None
 
     # 2. Calling session.choose on disabled option index returns None without raising StoryRuntimeError
@@ -687,7 +710,9 @@ alice: Hello there!
     # Check character was registered on director
     assert "alice" in session.director.characters
     cfg = session.director.characters["alice"]
-    assert (cfg.get("asset_prefix") if isinstance(cfg, dict) else cfg.asset_prefix) == "alice_uniform"
+    assert (
+        cfg.get("asset_prefix") if isinstance(cfg, dict) else cfg.asset_prefix
+    ) == "alice_uniform"
     assert (cfg.get("side_image") if isinstance(cfg, dict) else cfg.side_image) == "alice_side.png"
 
     # Advance dialogue
@@ -822,7 +847,10 @@ def test_stage_director_on_append() -> None:
     dispatcher = EventDispatcher()
     stage.bind(dispatcher)
     stage.ui_state.text = "Hello"
-    stage.ui_state.choices = [ChoiceOption(index=0, text="Option A"), ChoiceOption(index=1, text="Option B")]
+    stage.ui_state.choices = [
+        ChoiceOption(index=0, text="Option A"),
+        ChoiceOption(index=1, text="Option B"),
+    ]
 
     dispatcher.dispatch(AppendEvent(text="world!", line_number=1))
     assert stage.ui_state.text == "Hello world!"
@@ -1202,16 +1230,6 @@ def test_session_save_preferences_and_fullscreen_toggle(tmp_path: Path) -> None:
     assert loaded_fs.fullscreen is True
 
 
-
-
-
-
-
-
-
-
-
-
 def test_request_fullscreen_no_double_flip_and_ui_hidden_unhides_on_click(tmp_path: Path) -> None:
     from eager.core.events import InputAction
 
@@ -1237,7 +1255,9 @@ def test_request_fullscreen_no_double_flip_and_ui_hidden_unhides_on_click(tmp_pa
     assert session.director.ui_state.text == "Line 1"
 
 
-def test_quit_action_works_on_active_screen_and_fullscreen_not_double_toggled(tmp_path: Path) -> None:
+def test_quit_action_works_on_active_screen_and_fullscreen_not_double_toggled(
+    tmp_path: Path,
+) -> None:
     from eager.core.events import InputAction
 
     script_file = tmp_path / "story.es"
@@ -1273,7 +1293,9 @@ def test_quit_action_works_on_active_screen_and_fullscreen_not_double_toggled(tm
     assert quit_calls == 1
 
 
-def test_session_save_dir_per_project_and_modal_pause_and_restart(tmp_path: Path, monkeypatch) -> None:
+def test_session_save_dir_per_project_and_modal_pause_and_restart(
+    tmp_path: Path, monkeypatch
+) -> None:
     from types import SimpleNamespace
 
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg_data"))
@@ -1281,11 +1303,15 @@ def test_session_save_dir_per_project_and_modal_pause_and_restart(tmp_path: Path
     proj_b = tmp_path / "proj_b"
     proj_a.mkdir()
     proj_b.mkdir()
-    (proj_a / "main.es").write_text("## Start --- start\nAlice: A1\nAlice: A2\n<<\n", encoding="utf-8")
+    (proj_a / "main.es").write_text(
+        "## Start --- start\nAlice: A1\nAlice: A2\n<<\n", encoding="utf-8"
+    )
     (proj_b / "main.es").write_text("## Start --- start\nAlice: B1\n<<\n", encoding="utf-8")
 
     # H1: Projects with main.es must not share ~/.local/share/eager/main/
-    sess_a = GameSession(proj_a, config=SimpleNamespace(title="Project Alpha", entry_script="main.es"))
+    sess_a = GameSession(
+        proj_a, config=SimpleNamespace(title="Project Alpha", entry_script="main.es")
+    )
     sess_b = GameSession(proj_b, config=SimpleNamespace(title="", entry_script="main.es"))
     assert sess_a.save_manager.save_dir != sess_b.save_manager.save_dir
     assert sess_a.save_manager.save_dir.name == "project_alpha"

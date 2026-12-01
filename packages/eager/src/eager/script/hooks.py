@@ -12,4 +12,12 @@ from eager.core.hooks import (
     parse_hook_args,
 )
 
-__all__ = ["BUILTIN_HOOKS", "BUILTIN_HOOK_NAMES", "BUILTIN_HOOK_USAGE", "HOOK_SCHEMA", "HookArgs", "HookSpec", "parse_hook_args"]
+__all__ = [
+    "BUILTIN_HOOKS",
+    "BUILTIN_HOOK_NAMES",
+    "BUILTIN_HOOK_USAGE",
+    "HOOK_SCHEMA",
+    "HookArgs",
+    "HookSpec",
+    "parse_hook_args",
+]

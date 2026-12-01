@@ -52,7 +52,10 @@ def _validate_set_target(target: str, line_number: int) -> ValidationError | Non
 
 
 def validate(
-    items: Sequence[ParsedItem], *, known_hooks: Collection[str] | None = None, warn_unknown_hooks: bool = False
+    items: Sequence[ParsedItem],
+    *,
+    known_hooks: Collection[str] | None = None,
+    warn_unknown_hooks: bool = False,
 ) -> ValidationResult:
     """Validate a parsed screenplay AST for broken links, duplicate labels, and issues."""
     from eager.script.ast import (
@@ -92,7 +95,9 @@ def validate(
     def _warn(msg: str, line: int) -> None:
         warnings.append(ValidationError(msg, line, "warning"))
 
-    def _check_expr(expr_src: str, line: int, context: str, prefix: str = "Invalid expression in ") -> None:
+    def _check_expr(
+        expr_src: str, line: int, context: str, prefix: str = "Invalid expression in "
+    ) -> None:
         try:
             compile_expr(expr_src)
         except ExprError as e:
@@ -119,17 +124,26 @@ def validate(
                 term_info = None
                 if_term_stack.clear()
                 if current_label_seen and if_stack:
-                    _err(f"Unclosed @if block (started at line {if_stack[-1][0]}) before new scene label", item.line_number)
+                    _err(
+                        f"Unclosed @if block (started at line {if_stack[-1][0]}) before new scene label",
+                        item.line_number,
+                    )
                     if_stack.clear()
                 current_label_seen = True
                 if item.name in labels:
-                    _err(f"Duplicate label identifier '{item.name}' (previously defined at line {labels[item.name]})", item.line_number)
+                    _err(
+                        f"Duplicate label identifier '{item.name}' (previously defined at line {labels[item.name]})",
+                        item.line_number,
+                    )
                 else:
                     labels[item.name] = item.line_number
                 continue
             if isinstance(item, ParsedIf):
                 if term_info is not None:
-                    _warn(f"Unreachable code: statement after {term_info[0]} (line {term_info[1]}) will never execute", item.line_number)
+                    _warn(
+                        f"Unreachable code: statement after {term_info[0]} (line {term_info[1]}) will never execute",
+                        item.line_number,
+                    )
                 if_term_stack.append(term_info)
                 if is_inline:
                     term_info = None
@@ -145,7 +159,9 @@ def validate(
                 elif if_stack[-1][1]:
                     _err("@elif cannot follow @else", item.line_number)
                 else:
-                    _check_expr(item.expr_src, item.line_number, "condition" if is_inline else "@elif")
+                    _check_expr(
+                        item.expr_src, item.line_number, "condition" if is_inline else "@elif"
+                    )
                 continue
             if isinstance(item, ParsedElse):
                 term_info = if_term_stack[-1] if if_term_stack else None
@@ -165,10 +181,17 @@ def validate(
                 continue
 
             if term_info is not None:
-                _warn(f"Unreachable code: statement after {term_info[0]} (line {term_info[1]}) will never execute", item.line_number)
+                _warn(
+                    f"Unreachable code: statement after {term_info[0]} (line {term_info[1]}) will never execute",
+                    item.line_number,
+                )
                 if is_inline:
                     continue
-            if not is_inline and not current_label_seen and (p_msg := _PREAMBLE_MSGS.get(type(item))):
+            if (
+                not is_inline
+                and not current_label_seen
+                and (p_msg := _PREAMBLE_MSGS.get(type(item)))
+            ):
                 _err(p_msg, item.line_number)
 
             if isinstance(item, ParsedJump):
@@ -184,13 +207,21 @@ def validate(
             elif isinstance(item, ParsedHook) and warn_unknown_hooks:
                 cmd = item.hook_name.strip().split(None, 1)[0] if item.hook_name.strip() else ""
                 if cmd and "[" not in cmd and cmd not in allowed_hooks:
-                    _warn(f"Unknown hook '{cmd}' (declare custom hooks under [extensions] in game.toml)", item.line_number)
+                    _warn(
+                        f"Unknown hook '{cmd}' (declare custom hooks under [extensions] in game.toml)",
+                        item.line_number,
+                    )
             elif isinstance(item, ParsedChoiceSet):
                 for opt in item.options:
                     if opt.target is not None:
                         references.append((opt.target, opt.line_number, "choice"))
                     if opt.condition:
-                        _check_expr(opt.condition, opt.line_number, f"'{opt.condition}'", "Invalid choice condition ")
+                        _check_expr(
+                            opt.condition,
+                            opt.line_number,
+                            f"'{opt.condition}'",
+                            "Invalid choice condition ",
+                        )
                     if opt.body:
                         _validate_block(opt.body, is_inline=True)
                 if not any(opt.body for opt in item.options):
@@ -224,9 +255,15 @@ def validate(
                 if name == graph.entry:
                     continue
                 if name not in ref_targets:
-                    _warn(f"Label '{name}' is defined but never targeted by any jump, call, or choice", line_num)
+                    _warn(
+                        f"Label '{name}' is defined but never targeted by any jump, call, or choice",
+                        line_num,
+                    )
                 elif name not in reachable:
-                    _warn(f"Label '{name}' is unreachable from the script entry point ('{graph.entry}')", line_num)
+                    _warn(
+                        f"Label '{name}' is unreachable from the script entry point ('{graph.entry}')",
+                        line_num,
+                    )
 
             uncond_exits: dict[str, tuple[str, int]] = {}
             for sc in graph.nodes.values():
@@ -234,9 +271,15 @@ def validate(
                     continue
                 has_branch = False
                 for node in sc.body:
-                    if isinstance(node, (ParsedChoiceSet, ParsedReturn, ParsedCondJump, ParsedLocalJump)):
+                    if isinstance(
+                        node, (ParsedChoiceSet, ParsedReturn, ParsedCondJump, ParsedLocalJump)
+                    ):
                         has_branch = True
-                    elif isinstance(node, ParsedJump) and not has_branch and sc.id not in uncond_exits:
+                    elif (
+                        isinstance(node, ParsedJump)
+                        and not has_branch
+                        and sc.id not in uncond_exits
+                    ):
                         uncond_exits[sc.id] = (node.target, node.line_number)
             visited: set[str] = set()
             reported: set[frozenset[str]] = set()
@@ -252,7 +295,10 @@ def validate(
                         cycle = path[path_idx[curr] :]
                         if (key := frozenset(cycle)) not in reported:
                             reported.add(key)
-                            _warn(f"Cyclical traversal detected: {' -> '.join(cycle + [curr])} (unconditional loop with no player choices or exit)", uncond_exits[path[-1]][1])
+                            _warn(
+                                f"Cyclical traversal detected: {' -> '.join(cycle + [curr])} (unconditional loop with no player choices or exit)",
+                                uncond_exits[path[-1]][1],
+                            )
                         break
                     if curr in visited:
                         break

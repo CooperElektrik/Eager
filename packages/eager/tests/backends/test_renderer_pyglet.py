@@ -69,7 +69,7 @@ def test_pyglet_renderer_draw_items(invisible_window: Window) -> None:
 
     # Verify that sprites were created and rendered
     assert renderer._sprite_cursor == 3
-    bg_sprite, alice_sprite, bob_sprite = renderer._pooled_stage_sprites[:renderer._sprite_cursor]
+    bg_sprite, alice_sprite, bob_sprite = renderer._pooled_stage_sprites[: renderer._sprite_cursor]
 
     # Background scales to 1280x720 window
     assert pytest.approx(bg_sprite.scale_x, 0.01) == 1280 / 1920
@@ -119,7 +119,7 @@ def test_pyglet_renderer_draw_item_properties(invisible_window: Window) -> None:
 
     renderer.draw_item(item)
     assert renderer._sprite_cursor == 1
-    sprite = renderer._pooled_stage_sprites[:renderer._sprite_cursor][0]
+    sprite = renderer._pooled_stage_sprites[: renderer._sprite_cursor][0]
 
     # Verify opacity calculation (0.75 * 255 = ~191)
     assert sprite.opacity == round(0.75 * 255)
@@ -223,7 +223,7 @@ def test_pyglet_renderer_anchors_and_rotation(invisible_window: Window) -> None:
     )
     renderer.draw_item(center_item)
     assert renderer._sprite_cursor == 1
-    sp = renderer._pooled_stage_sprites[:renderer._sprite_cursor][0]
+    sp = renderer._pooled_stage_sprites[: renderer._sprite_cursor][0]
     # Anchor point in 1280x720 window: (640, 360)
     assert pytest.approx(sp.x, 0.1) == 640.0
     assert pytest.approx(sp.y, 0.1) == 360.0
@@ -247,7 +247,7 @@ def test_pyglet_renderer_anchors_and_rotation(invisible_window: Window) -> None:
     )
     renderer.draw_item(tl_item)
     assert renderer._sprite_cursor == 2
-    sp_tl = renderer._pooled_stage_sprites[:renderer._sprite_cursor][1]
+    sp_tl = renderer._pooled_stage_sprites[: renderer._sprite_cursor][1]
     # Screen coord: (100 * 2/3, 100 * 2/3) = (66.67, 66.67). Pyglet Y: 720 - 66.67 = 653.33
     assert pytest.approx(sp_tl.x, 0.1) == 100.0 * (1280 / 1920)
     assert pytest.approx(sp_tl.y, 0.1) == 720.0 - (100.0 * (720 / 1080))
@@ -315,7 +315,9 @@ def test_pyglet_renderer_size_repr_and_primitives(invisible_window: Window) -> N
 
     # Test drawing primitives (draw_rect, draw_text, draw_image)
     r_win.begin_frame()
-    r_win.draw_rect(10, 10, 100, 50, Color(1, 0, 0, 1), border_color=Color(0, 1, 0, 1), border_width=2.0)
+    r_win.draw_rect(
+        10, 10, 100, 50, Color(1, 0, 0, 1), border_color=Color(0, 1, 0, 1), border_width=2.0
+    )
     r_win.draw_text(30, 30, "Hello Pyglet", font_size=16, color=Color(1, 1, 1, 1))
     r_win.draw_image("bg/castle", 0, 0, 200, 100)
     r_win.end_frame()
@@ -358,7 +360,9 @@ def test_pyglet_player_run_and_input_handling(monkeypatch: pytest.MonkeyPatch) -
     assert not player.vsync
 
     run_called = []
-    monkeypatch.setattr(pyglet.app, "run", lambda *a, **kw: run_called.append(kw.get("interval", None)))
+    monkeypatch.setattr(
+        pyglet.app, "run", lambda *a, **kw: run_called.append(kw.get("interval", None))
+    )
     player.run()
     assert run_called == [0.0]
 
@@ -426,30 +430,30 @@ def test_pyglet_stage_sprite_pooling(invisible_window: Window) -> None:
     renderer.render_compositor(compositor, invisible_window.width, invisible_window.height)
     assert renderer._sprite_cursor == 2
     assert len(renderer._pooled_stage_sprites) == 2
-    bg_sp1, alice_sp1 = renderer._pooled_stage_sprites[:renderer._sprite_cursor]
+    bg_sp1, alice_sp1 = renderer._pooled_stage_sprites[: renderer._sprite_cursor]
     assert bg_sp1.visible is True
     assert alice_sp1.visible is True
 
     # Frame 2: Same 2 items should reuse the exact same Sprite instances
     renderer.render_compositor(compositor, invisible_window.width, invisible_window.height)
     assert renderer._sprite_cursor == 2
-    assert renderer._pooled_stage_sprites[:renderer._sprite_cursor][0] is bg_sp1
-    assert renderer._pooled_stage_sprites[:renderer._sprite_cursor][1] is alice_sp1
+    assert renderer._pooled_stage_sprites[: renderer._sprite_cursor][0] is bg_sp1
+    assert renderer._pooled_stage_sprites[: renderer._sprite_cursor][1] is alice_sp1
 
     # Frame 3: Add a 3rd character
     compositor.show_character("bob", "serious", position="right", duration=0.0)
     renderer.render_compositor(compositor, invisible_window.width, invisible_window.height)
     assert renderer._sprite_cursor == 3
     assert len(renderer._pooled_stage_sprites) == 3
-    assert renderer._pooled_stage_sprites[:renderer._sprite_cursor][0] is bg_sp1
-    assert renderer._pooled_stage_sprites[:renderer._sprite_cursor][1] is alice_sp1
+    assert renderer._pooled_stage_sprites[: renderer._sprite_cursor][0] is bg_sp1
+    assert renderer._pooled_stage_sprites[: renderer._sprite_cursor][1] is alice_sp1
 
     # Frame 4: Hide both characters -> only background remains
     compositor.hide_character("alice", duration=0.0)
     compositor.hide_character("bob", duration=0.0)
     renderer.render_compositor(compositor, invisible_window.width, invisible_window.height)
     assert renderer._sprite_cursor == 1
-    assert renderer._pooled_stage_sprites[:renderer._sprite_cursor][0] is bg_sp1
+    assert renderer._pooled_stage_sprites[: renderer._sprite_cursor][0] is bg_sp1
     # Unused pooled sprites should be hidden (visible=False)
     assert len(renderer._pooled_stage_sprites) == 3
     assert renderer._pooled_stage_sprites[1].visible is False
@@ -462,7 +466,9 @@ def test_pyglet_ui_pooling_and_batching(invisible_window: Window) -> None:
 
     # Pass 1: Draw UI primitives
     renderer.begin_frame()
-    renderer.draw_rect(10, 10, 200, 50, Color(0.1, 0.2, 0.3, 1.0), border_color=Color(1, 1, 1, 1), border_width=2.0)
+    renderer.draw_rect(
+        10, 10, 200, 50, Color(0.1, 0.2, 0.3, 1.0), border_color=Color(1, 1, 1, 1), border_width=2.0
+    )
     renderer.draw_gradient_rect(0, 0, 300, 80, Color(0.2, 0.2, 0.2, 1.0), Color(0.8, 0.8, 0.8, 1.0))
     renderer.draw_text(20, 20, "Test Line 1", font_size=16)
     renderer.draw_image("bg/castle", 0, 0, 100, 50)
@@ -480,7 +486,9 @@ def test_pyglet_ui_pooling_and_batching(invisible_window: Window) -> None:
 
     # Pass 2: Re-render UI primitives -> should reuse pooled instances
     renderer.begin_frame()
-    renderer.draw_rect(10, 10, 200, 50, Color(0.1, 0.2, 0.3, 1.0), border_color=Color(1, 1, 1, 1), border_width=2.0)
+    renderer.draw_rect(
+        10, 10, 200, 50, Color(0.1, 0.2, 0.3, 1.0), border_color=Color(1, 1, 1, 1), border_width=2.0
+    )
     renderer.draw_gradient_rect(0, 0, 300, 80, Color(0.2, 0.2, 0.2, 1.0), Color(0.8, 0.8, 0.8, 1.0))
     renderer.draw_text(20, 20, "Test Line 1", font_size=16)
     renderer.draw_image("bg/castle", 0, 0, 100, 50)
@@ -521,7 +529,9 @@ def test_pyglet_measure_text_caching(invisible_window: Window) -> None:
 
 def test_pyglet_letterbox_caching(invisible_window: Window) -> None:
     """Verify letterbox bars are computed and cached, avoiding recreation every frame."""
-    renderer = PygletRenderer(width=1600, height=720, scale_mode=ScaleMode.LETTERBOX, window=invisible_window)
+    renderer = PygletRenderer(
+        width=1600, height=720, scale_mode=ScaleMode.LETTERBOX, window=invisible_window
+    )
     compositor = StageCompositor(1920, 1080)
     compositor.set_background("bg/castle", duration=0.0)
 
@@ -601,14 +611,16 @@ def test_pyglet_asset_resolver_path_traversal_with_index(tmp_path: Path) -> None
         resolver.get_texture("../../../secret")
 
 
-
-
-def test_pyglet_renderer_draw_text_updates_pooled_label_font_name(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_pyglet_renderer_draw_text_updates_pooled_label_font_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import eager.backends.renderers.pyglet as pyglet_mod
     from eager.backends.renderers.pyglet import PygletRenderer
 
     class FakeLabel:
-        def __init__(self, text: str, font_name: str = "", font_size: int = 12, **kwargs: Any) -> None:
+        def __init__(
+            self, text: str, font_name: str = "", font_size: int = 12, **kwargs: Any
+        ) -> None:
             self.text = text
             self.font_name = font_name
             self.font_size = font_size
@@ -634,7 +646,9 @@ def test_pyglet_renderer_draw_text_updates_pooled_label_font_name(monkeypatch: p
     assert renderer._label_pool[0].font_name == "FontB"
 
 
-def test_pyglet_renderer_gradient_reapplied_after_hide_and_session_draw_flushes(tmp_path: Path) -> None:
+def test_pyglet_renderer_gradient_reapplied_after_hide_and_session_draw_flushes(
+    tmp_path: Path,
+) -> None:
     from eager.backends.renderers.pyglet import PygletRenderer
     from eager.core.types import Color
     from eager.script import parse_graph
@@ -671,7 +685,9 @@ def test_pyglet_renderer_gradient_reapplied_after_hide_and_session_draw_flushes(
     assert renderer._ui_flushed is True
 
 
-def test_pyglet_asset_resolver_relative_and_symlink_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_pyglet_asset_resolver_relative_and_symlink_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Relative and symlinked asset_dir paths must resolve indexed visual assets without doubling paths."""
     real_assets = tmp_path / "shared_assets"
     (real_assets / "bg").mkdir(parents=True)
@@ -705,7 +721,10 @@ def test_pyglet_player_inherits_session_asset_dir(tmp_path: Path) -> None:
     player = PygletPlayer(session=session, width=320, height=180, visible=False)
     try:
         assert player.renderer.asset_resolver.asset_dir == asset_dir
-        assert player.renderer.asset_resolver._find_asset_file("bg/train_day") == (asset_dir / "bg" / "train_day.png").resolve()
+        assert (
+            player.renderer.asset_resolver._find_asset_file("bg/train_day")
+            == (asset_dir / "bg" / "train_day.png").resolve()
+        )
     finally:
         player.close()
 
@@ -724,8 +743,3 @@ def test_pyglet_player_tick_clamps_dt(tmp_path: Path, monkeypatch: pytest.Monkey
         assert recorded_dts == [0.1]
     finally:
         player.close()
-
-
-
-
-

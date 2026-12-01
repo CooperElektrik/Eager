@@ -16,7 +16,9 @@ try:
     from pyglet.text import Label
     from pyglet.window import Window
 except ImportError as err:
-    msg = "Pyglet is not installed. Install with 'pip install eager[pyglet]' or 'pip install pyglet'."
+    msg = (
+        "Pyglet is not installed. Install with 'pip install eager[pyglet]' or 'pip install pyglet'."
+    )
     raise ImportError(msg) from err
 
 from eager.backends.types import RenderBackend, RenderItem
@@ -31,6 +33,7 @@ __all__ = ["PygletAssetResolver", "PygletRenderer"]
 T = TypeVar("T")
 _IDENTITY_ATTRS = frozenset({"image", "group"})
 
+
 def _sync_attrs(obj: Any, **attrs: Any) -> None:
     """Update *obj* attributes only when changed to avoid redundant VBO/layout work."""
     for key, val in attrs.items():
@@ -38,12 +41,17 @@ def _sync_attrs(obj: Any, **attrs: Any) -> None:
         if (cur is not val) if key in _IDENTITY_ATTRS else (cur != val):
             setattr(obj, key, val)
 
+
 class _ObjectPool(Generic[T]):
     """Reusable per-frame pool of Pyglet drawables with cursor-based visibility."""
+
     def __init__(self) -> None:
         self.items: list[T] = []
         self.cursor: int = 0
-    def reset(self) -> None: self.cursor = 0
+
+    def reset(self) -> None:
+        self.cursor = 0
+
     def acquire(self, factory: Callable[[], T]) -> T:
         if self.cursor < len(self.items):
             obj = self.items[self.cursor]
@@ -52,19 +60,24 @@ class _ObjectPool(Generic[T]):
             self.items.append(obj)
         self.cursor += 1
         return obj
+
     def hide_unused(self) -> None:
         for i in range(self.cursor, len(self.items)):
             obj: Any = self.items[i]
-            if obj.visible: obj.visible = False
+            if obj.visible:
+                obj.visible = False
+
 
 class PygletAssetResolver:
     """Loads and caches textures from disk, generating procedural placeholders when missing."""
+
     def __init__(self, asset_dir: str | Path | None = None) -> None:
         self.asset_dir = Path(asset_dir) if asset_dir is not None else None
         self._cache: dict[str, pyglet.image.AbstractImage] = {}
         self._asset_index: dict[str, Path] = {}
         if self.asset_dir is not None and self.asset_dir.is_dir():
             self._index_asset_dir(self.asset_dir)
+
     def _index_asset_dir(self, dir_path: Path) -> None:
         try:
             for p in dir_path.rglob("*"):
@@ -79,15 +92,18 @@ class PygletAssetResolver:
                     self._asset_index.setdefault(p.stem.lower(), p)
         except OSError:
             pass
+
     def clear_cache(self) -> None:
         self._cache.clear()
         self._asset_index.clear()
         if self.asset_dir is not None and self.asset_dir.is_dir():
             self._index_asset_dir(self.asset_dir)
+
     @staticmethod
     def _clamp_texture(tex: pyglet.image.AbstractImage) -> pyglet.image.AbstractImage:
         try:
             from pyglet import gl
+
             t = tex.get_texture()
             gl.glBindTexture(t.target, t.id)
             gl.glTexParameteri(t.target, gl.GL_TEXTURE_WRAP_S, gl.GL_CLAMP_TO_EDGE)
@@ -95,28 +111,48 @@ class PygletAssetResolver:
         except Exception:  # noqa: BLE001, S110
             pass
         return tex
+
     def _find_asset_file(self, asset_id: str) -> Path | None:
-        if self.asset_dir is None: return None
+        if self.asset_dir is None:
+            return None
         resolved_base = self.asset_dir.resolve()
         for candidate in resolve_visual_asset_candidates(asset_id):
-            file_path = validate_asset_path(self.asset_dir, candidate, asset_id, error_cls=AssetSecurityError)
+            file_path = validate_asset_path(
+                self.asset_dir, candidate, asset_id, error_cls=AssetSecurityError
+            )
             if self._asset_index:
-                indexed = self._asset_index.get(candidate) or self._asset_index.get(candidate.lower())
+                indexed = self._asset_index.get(candidate) or self._asset_index.get(
+                    candidate.lower()
+                )
                 if indexed is not None:
                     from eager.core.storage import safe_resolve
-                    resolved_indexed = safe_resolve(resolved_base, str(indexed.resolve()), AssetSecurityError, f"asset ID {asset_id}")
+
+                    resolved_indexed = safe_resolve(
+                        resolved_base,
+                        str(indexed.resolve()),
+                        AssetSecurityError,
+                        f"asset ID {asset_id}",
+                    )
                     if resolved_indexed.is_file():
                         return resolved_indexed
-            if file_path.is_file(): return file_path
+            if file_path.is_file():
+                return file_path
         return None
-    def get_texture(self, asset_id: str, default_width: int = 400, default_height: int = 800) -> pyglet.image.AbstractImage:
+
+    def get_texture(
+        self, asset_id: str, default_width: int = 400, default_height: int = 800
+    ) -> pyglet.image.AbstractImage:
         """Retrieve texture from cache, load from disk, or generate a solid fallback."""
-        if asset_id in self._cache: return self._cache[asset_id]
+        if asset_id in self._cache:
+            return self._cache[asset_id]
         if asset_id == "__builtin_color_rect__":
             tex = pyglet.image.ImageData(1, 1, "RGBA", bytes([255, 255, 255, 255]))
             self._cache[asset_id] = tex
             return tex
-        if self.asset_dir is not None and (file_path := self._find_asset_file(asset_id)) is not None:
+        if (
+            self.asset_dir is not None
+            and (file_path := self._find_asset_file(asset_id)) is not None
+        ):
             try:
                 tex = self._clamp_texture(pyglet.image.load(str(file_path)).get_texture())
                 self._cache[asset_id] = tex
@@ -124,31 +160,50 @@ class PygletAssetResolver:
             except (OSError, ImageDecodeException):
                 pass
         w, h = max(1, int(default_width)), max(1, int(default_height))
-        logger.warning("Missing visual asset %r; using %dx%d solid fallback texture", asset_id, w, h)
-        tex = self._clamp_texture(pyglet.image.ImageData(w, h, "RGBA", bytes([48, 56, 72, 255]) * (w * h)).get_texture())
+        logger.warning(
+            "Missing visual asset %r; using %dx%d solid fallback texture", asset_id, w, h
+        )
+        tex = self._clamp_texture(
+            pyglet.image.ImageData(w, h, "RGBA", bytes([48, 56, 72, 255]) * (w * h)).get_texture()
+        )
         self._cache[asset_id] = tex
         return tex
 
     get_image = get_texture
 
+
 @functools.lru_cache(maxsize=4096)
-def _cached_measure_text(font_name: str, font_size: int, bold: bool, italic: bool, text: str) -> tuple[float, float]:
+def _cached_measure_text(
+    font_name: str, font_size: int, bold: bool, italic: bool, text: str
+) -> tuple[float, float]:
     """Fast cached text extents calculation querying font metrics without instantiating Labels."""
     try:
-        font = pyglet.font.load(font_name, size=font_size, weight="bold" if bold else "normal", italic=italic, dpi=72)
+        font = pyglet.font.load(
+            font_name, size=font_size, weight="bold" if bold else "normal", italic=italic, dpi=72
+        )
         lines = text.split("\n")
         line_height = float(font.ascent - font.descent) or float(font_size) * 1.2
-        if line_height <= 0: line_height = float(font_size) * 1.2
+        if line_height <= 0:
+            line_height = float(font_size) * 1.2
         width = max((float(font.get_text_size(line)[0]) for line in lines), default=0.0)
         return (width, line_height * max(1, len(lines)))
     except (AttributeError, TypeError, ValueError, RuntimeError, OSError):
         return (float(font_size) * 0.5 * len(text), float(font_size) * 1.2)
 
+
 class PygletRenderer(RenderBackend):
     """Pyglet 2D stage renderer implementing RenderBackend and UIDrawBackend protocols."""
-    def __init__(self, width: int = 1920, height: int = 1080, *, asset_dir: str | Path | None = None,
-                 scale_mode: ScaleMode = ScaleMode.LETTERBOX, window: Window | None = None,
-                 ui_batch: Batch | None = None) -> None:
+
+    def __init__(
+        self,
+        width: int = 1920,
+        height: int = 1080,
+        *,
+        asset_dir: str | Path | None = None,
+        scale_mode: ScaleMode = ScaleMode.LETTERBOX,
+        window: Window | None = None,
+        ui_batch: Batch | None = None,
+    ) -> None:
         self.asset_resolver = PygletAssetResolver(asset_dir)
         self.scale_mode, self.window = scale_mode, window
         self.width: int = window.width if window is not None else width
@@ -175,7 +230,9 @@ class PygletRenderer(RenderBackend):
         self._label_groups: list[Group | None] = []
         self._ui_sprite_pool_obj: _ObjectPool[pyglet.sprite.Sprite] = _ObjectPool()
         self._ui_sprite_pool = self._ui_sprite_pool_obj.items
-        self._grad_pool: list[tuple[Rectangle, tuple[tuple[int, int, int, int], tuple[int, int, int, int]] | None]] = []
+        self._grad_pool: list[
+            tuple[Rectangle, tuple[tuple[int, int, int, int], tuple[int, int, int, int]] | None]
+        ] = []
         self._grad_cursor = self._ui_order = 0
 
         self._bars: list[Rectangle | None] = [None, None, None, None]
@@ -185,82 +242,143 @@ class PygletRenderer(RenderBackend):
         self._video_player: Any = None
         self._video_skippable = True
         self._update_viewport_and_letterbox()
+
     @property
-    def _sprite_cursor(self) -> int: return self._stage_pool.cursor
+    def _sprite_cursor(self) -> int:
+        return self._stage_pool.cursor
+
     @_sprite_cursor.setter
-    def _sprite_cursor(self, value: int) -> None: self._stage_pool.cursor = value
+    def _sprite_cursor(self, value: int) -> None:
+        self._stage_pool.cursor = value
+
     @property
-    def _label_cursor(self) -> int: return self._label_pool_obj.cursor
+    def _label_cursor(self) -> int:
+        return self._label_pool_obj.cursor
+
     @_label_cursor.setter
-    def _label_cursor(self, value: int) -> None: self._label_pool_obj.cursor = value
+    def _label_cursor(self, value: int) -> None:
+        self._label_pool_obj.cursor = value
+
     @property
-    def _bar_left(self) -> Rectangle | None: return self._bars[0]
+    def _bar_left(self) -> Rectangle | None:
+        return self._bars[0]
+
     @property
-    def _bar_right(self) -> Rectangle | None: return self._bars[1]
+    def _bar_right(self) -> Rectangle | None:
+        return self._bars[1]
+
     def set_window(self, window: Window) -> None:
         self.window = window
         self.width, self.height = window.width, window.height
         self._update_viewport_and_letterbox()
+
     def toggle_fullscreen(self) -> None:
         if self.window is not None:
-            try: self.window.set_fullscreen(not self.window.fullscreen)
-            except Exception: pass  # noqa: BLE001, S110
+            try:
+                self.window.set_fullscreen(not self.window.fullscreen)
+            except Exception:
+                pass  # noqa: BLE001, S110
+
     def on_resize(self, width: int, height: int) -> None:
         self.width, self.height = width, height
         self._update_viewport_and_letterbox()
+
     def clear_cache(self) -> None:
         self.asset_resolver.clear_cache()
-        self._region_cache.clear(); self._stage_groups.clear(); self._ui_groups.clear()
+        self._region_cache.clear()
+        self._stage_groups.clear()
+        self._ui_groups.clear()
         _cached_measure_text.cache_clear()
+
     def _get_group(self, cache: dict[int, Group], order: int) -> Group:
         if (group := cache.get(order)) is None:
             group = Group(order=order)
             cache[order] = group
         return group
-    def _get_stage_group(self, z_order: int) -> Group: return self._get_group(self._stage_groups, z_order)
-    def _get_ui_group(self, order: int) -> Group: return self._get_group(self._ui_groups, order)
+
+    def _get_stage_group(self, z_order: int) -> Group:
+        return self._get_group(self._stage_groups, z_order)
+
+    def _get_ui_group(self, order: int) -> Group:
+        return self._get_group(self._ui_groups, order)
+
     def _update_viewport_and_letterbox(self, layout: LayoutResolver | None = None) -> None:
-        if layout is None: layout = LayoutResolver(1920, 1080)
-        self._current_transform = layout.compute_viewport_transform(self.width, self.height, mode=self.scale_mode)
+        if layout is None:
+            layout = LayoutResolver(1920, 1080)
+        self._current_transform = layout.compute_viewport_transform(
+            self.width, self.height, mode=self.scale_mode
+        )
         self._cached_win_w, self._cached_win_h = self.width, self.height
         self._cached_scale_mode = self.scale_mode
         self._cached_virt_size = (layout.virtual_width, layout.virtual_height)
 
         trans = self._current_transform
         lb_group = self._get_stage_group(10_000_000)
-        ox, oy, fw, fh = float(trans.offset_x), float(trans.offset_y), float(self.width), float(self.height)
-        for i, (active, bx, by, bw, bh) in enumerate((
-            (ox > 0, 0.0, 0.0, ox, fh), (ox > 0, float(self.width - trans.offset_x), 0.0, ox, fh),
-            (oy > 0, 0.0, 0.0, fw, oy), (oy > 0, 0.0, float(self.height - trans.offset_y), fw, oy),
-        )):
+        ox, oy, fw, fh = (
+            float(trans.offset_x),
+            float(trans.offset_y),
+            float(self.width),
+            float(self.height),
+        )
+        for i, (active, bx, by, bw, bh) in enumerate(
+            (
+                (ox > 0, 0.0, 0.0, ox, fh),
+                (ox > 0, float(self.width - trans.offset_x), 0.0, ox, fh),
+                (oy > 0, 0.0, 0.0, fw, oy),
+                (oy > 0, 0.0, float(self.height - trans.offset_y), fw, oy),
+            )
+        ):
             bar = self._bars[i]
             if active:
                 if bar is None:
-                    self._bars[i] = Rectangle(bx, by, bw, bh, color=(0, 0, 0, 255), batch=self._stage_batch, group=lb_group)
+                    self._bars[i] = Rectangle(
+                        bx,
+                        by,
+                        bw,
+                        bh,
+                        color=(0, 0, 0, 255),
+                        batch=self._stage_batch,
+                        group=lb_group,
+                    )
                 else:
                     _sync_attrs(bar, x=bx, y=by, width=bw, height=bh, visible=True)
             elif bar is not None and bar.visible:
                 bar.visible = False
+
     def begin_frame(self) -> None:
-        for pool in (self._stage_pool, self._rect_pool_obj, self._box_pool_obj, self._label_pool_obj, self._ui_sprite_pool_obj):
+        for pool in (
+            self._stage_pool,
+            self._rect_pool_obj,
+            self._box_pool_obj,
+            self._label_pool_obj,
+            self._ui_sprite_pool_obj,
+        ):
             pool.reset()
         self._grad_cursor = self._ui_order = 0
         self._ui_flushed = False
+
     def clear(self, color: Color = BLACK) -> None:
         if self._last_clear_color != color:
             pyglet.gl.glClearColor(color.r, color.g, color.b, color.a)
             self._last_clear_color = color
-        if self.window is not None: self.window.clear()
+        if self.window is not None:
+            self.window.clear()
+
     def draw_item(self, item: RenderItem) -> None:
         """Render a single compositor item using pooled, batched sprites."""
         if self._current_transform is None:
-            raise RenderError("draw_item called before render_compositor set the viewport transform")
-        if item.opacity <= 0.0 or not (item.scale_x and item.scale_y): return
+            raise RenderError(
+                "draw_item called before render_compositor set the viewport transform"
+            )
+        if item.opacity <= 0.0 or not (item.scale_x and item.scale_y):
+            return
 
         win_h = self.window.height if self.window is not None else self.height
         transform = self._current_transform
         is_bg = item.layer == "background" or item.asset_id.startswith("bg/")
-        texture = self.asset_resolver.get_texture(item.asset_id, 1920 if is_bg else 400, 1080 if is_bg else 800)
+        texture = self.asset_resolver.get_texture(
+            item.asset_id, 1920 if is_bg else 400, 1080 if is_bg else 800
+        )
 
         fx, fy = item.anchor.get_offset_factor()
         draw_w = texture.width * abs(item.scale_x) * transform.scale_x
@@ -272,60 +390,109 @@ class PygletRenderer(RenderBackend):
         if (region := self._region_cache.get(region_key)) is None:
             tex = texture.get_texture()
             region = tex.get_region(0, 0, tex.width, tex.height)
-            region.anchor_x, region.anchor_y = round(texture.width * fx), round(texture.height * (1.0 - fy))
+            region.anchor_x, region.anchor_y = (
+                round(texture.width * fx),
+                round(texture.height * (1.0 - fy)),
+            )
             self._region_cache[region_key] = region
 
         sx_dir = (-1.0 if item.flip_h else 1.0) * (-1.0 if item.scale_x < 0 else 1.0)
         sy_dir = (-1.0 if item.flip_v else 1.0) * (-1.0 if item.scale_y < 0 else 1.0)
         final_alpha = max(0.0, min(1.0, item.opacity * item.tint.a))
-        target_color = (round(item.tint.r * 255), round(item.tint.g * 255), round(item.tint.b * 255), round(final_alpha * 255))
+        target_color = (
+            round(item.tint.r * 255),
+            round(item.tint.g * 255),
+            round(item.tint.b * 255),
+            round(final_alpha * 255),
+        )
         target_group = self._get_stage_group(item.z_order)
 
         sprite = self._stage_pool.acquire(
-            lambda: pyglet.sprite.Sprite(region, x=px, y=py, group=target_group, batch=self._stage_batch, subpixel=True)
+            lambda: pyglet.sprite.Sprite(
+                region, x=px, y=py, group=target_group, batch=self._stage_batch, subpixel=True
+            )
         )
-        _sync_attrs(sprite, image=region, x=px, y=py, scale_x=sx_dir * (draw_w / texture.width),
-                    scale_y=sy_dir * (draw_h / texture.height), rotation=item.rotation,
-                    color=target_color, group=target_group, visible=True)
+        _sync_attrs(
+            sprite,
+            image=region,
+            x=px,
+            y=py,
+            scale_x=sx_dir * (draw_w / texture.width),
+            scale_y=sy_dir * (draw_h / texture.height),
+            rotation=item.rotation,
+            color=target_color,
+            group=target_group,
+            visible=True,
+        )
+
     def end_frame(self) -> None:
         self._stage_pool.hide_unused()
         self.frame_count += 1
         self._stage_batch.draw()
-        if not self._ui_flushed and (self._rect_pool_obj.cursor or self._box_pool_obj.cursor
-                                     or self._grad_cursor or self._label_pool_obj.cursor or self._ui_sprite_pool_obj.cursor):
+        if not self._ui_flushed and (
+            self._rect_pool_obj.cursor
+            or self._box_pool_obj.cursor
+            or self._grad_cursor
+            or self._label_pool_obj.cursor
+            or self._ui_sprite_pool_obj.cursor
+        ):
             self.flush_ui()
+
     def flush_ui(self) -> None:
-        if self._ui_flushed: return
-        for pool in (self._rect_pool_obj, self._box_pool_obj, self._label_pool_obj, self._ui_sprite_pool_obj):
+        if self._ui_flushed:
+            return
+        for pool in (
+            self._rect_pool_obj,
+            self._box_pool_obj,
+            self._label_pool_obj,
+            self._ui_sprite_pool_obj,
+        ):
             pool.hide_unused()
         for i in range(self._grad_cursor, len(self._grad_pool)):
             g, _ = self._grad_pool[i]
-            if g.visible: g.visible = False
+            if g.visible:
+                g.visible = False
             self._grad_pool[i] = (g, None)
         self._ui_batch.draw()
         self._ui_flushed = True
+
     def render_compositor(self, compositor: Any, window_width: int, window_height: int) -> None:
         self.width, self.height = window_width, window_height
         layout = compositor.layout
-        if (self._current_transform is None or self._cached_win_w != window_width or self._cached_win_h != window_height
-                or self._cached_scale_mode != self.scale_mode or self._cached_virt_size != (layout.virtual_width, layout.virtual_height)):
+        if (
+            self._current_transform is None
+            or self._cached_win_w != window_width
+            or self._cached_win_h != window_height
+            or self._cached_scale_mode != self.scale_mode
+            or self._cached_virt_size != (layout.virtual_width, layout.virtual_height)
+        ):
             self._update_viewport_and_letterbox(layout)
-        self.begin_frame(); self.clear(BLACK)
+        self.begin_frame()
+        self.clear(BLACK)
         items = compositor.render_list()
         self.last_frame = items
-        for item in items: self.draw_item(item)
-        self.draw_video(); self.end_frame()
+        for item in items:
+            self.draw_item(item)
+        self.draw_video()
+        self.end_frame()
+
     def _resolve_video_path(self, asset_id: str) -> Path | None:
-        if self.asset_resolver is None or not hasattr(self.asset_resolver, "asset_dir"): return Path(asset_id) if Path(asset_id).is_file() else None
-        if (base := getattr(self.asset_resolver, "asset_dir", None)) is None: return None
+        if self.asset_resolver is None or not hasattr(self.asset_resolver, "asset_dir"):
+            return Path(asset_id) if Path(asset_id).is_file() else None
+        if (base := getattr(self.asset_resolver, "asset_dir", None)) is None:
+            return None
         for prefix in ("", "video/", "movies/"):
             for ext in ("", ".mp4", ".webm", ".mkv", ".mov", ".avi"):
                 try:
-                    cand = validate_asset_path(base, f"{prefix}{asset_id}{ext}", asset_id, error_cls=AssetSecurityError)
+                    cand = validate_asset_path(
+                        base, f"{prefix}{asset_id}{ext}", asset_id, error_cls=AssetSecurityError
+                    )
                 except AssetSecurityError:
                     continue
-                if cand.is_file(): return cand
+                if cand.is_file():
+                    return cand
         return None
+
     def play_video(self, asset_id: str, *, skippable: bool = True) -> bool:
         self.stop_video()
         if (path := self._resolve_video_path(asset_id)) is None:
@@ -333,6 +500,7 @@ class PygletRenderer(RenderBackend):
             return False
         try:
             import pyglet.media
+
             player = pyglet.media.Player()
             player.queue(pyglet.media.load(str(path), streaming=True))
             player.play()
@@ -342,52 +510,112 @@ class PygletRenderer(RenderBackend):
             logger.warning("Failed to play video %r: %s", asset_id, exc)
             self._video_player = None
             return False
+
     def stop_video(self) -> None:
         if self._video_player is not None:
-            try: self._video_player.pause(); self._video_player.delete()
-            except Exception as exc: logger.debug("Ignoring error stopping video player: %s", exc)  # noqa: BLE001
+            try:
+                self._video_player.pause()
+                self._video_player.delete()
+            except Exception as exc:
+                logger.debug("Ignoring error stopping video player: %s", exc)  # noqa: BLE001
             self._video_player = None
+
     def is_video_playing(self) -> bool:
-        if self._video_player is None: return False
-        if not getattr(self._video_player, "playing", False) or getattr(self._video_player, "source", None) is None:
+        if self._video_player is None:
+            return False
+        if (
+            not getattr(self._video_player, "playing", False)
+            or getattr(self._video_player, "source", None) is None
+        ):
             self.stop_video()
             return False
         return True
+
     @property
-    def is_video_skippable(self) -> bool: return self._video_skippable
+    def is_video_skippable(self) -> bool:
+        return self._video_skippable
+
     def draw_video(self) -> bool:
-        if not self.is_video_playing(): return False
-        if (tex := getattr(self._video_player, "texture", None)) is None: return True
+        if not self.is_video_playing():
+            return False
+        if (tex := getattr(self._video_player, "texture", None)) is None:
+            return True
         win_w = float(self.window.width if self.window is not None else self.width)
         win_h = float(self.window.height if self.window is not None else self.height)
         tex.blit(0, 0, width=win_w, height=win_h)
         return True
-    def __len__(self) -> int: return len(self.last_frame)
+
+    def __len__(self) -> int:
+        return len(self.last_frame)
+
     def __repr__(self) -> str:
         return f"PygletRenderer(width={self.width}, height={self.height}, frame_count={self.frame_count}, last_frame_items={len(self.last_frame)})"
+
     def _flip_y(self, y: float, extent: float = 0.0) -> float:
         return float(self.window.height if self.window is not None else self.height) - y - extent
-    def _snap_rect(self, x: float, y: float, width: float, height: float, min_size: float = 0.0) -> tuple[float, float, float, float]:
+
+    def _snap_rect(
+        self, x: float, y: float, width: float, height: float, min_size: float = 0.0
+    ) -> tuple[float, float, float, float]:
         r_left, r_top, r_right, r_bottom = round(x), round(y), round(x + width), round(y + height)
         w, h = max(min_size, float(r_right - r_left)), max(min_size, float(r_bottom - r_top))
         return float(r_left), self._flip_y(float(r_top), h), w, h
+
     def _next_ui_group(self) -> Group:
         group = self._get_ui_group(self._ui_order)
         self._ui_order += 1
         return group
-    def _draw_box(self, fx: float, fy: float, w: float, h: float, bw: float, col_rgba: tuple[int, int, int, int]) -> None:
+
+    def _draw_box(
+        self,
+        fx: float,
+        fy: float,
+        w: float,
+        h: float,
+        bw: float,
+        col_rgba: tuple[int, int, int, int],
+    ) -> None:
         group = self._next_ui_group()
-        box = self._box_pool_obj.acquire(lambda: Box(fx, fy, w, h, thickness=bw, color=col_rgba, batch=self._ui_batch, group=group))
-        _sync_attrs(box, x=fx, y=fy, width=w, height=h, thickness=bw, color=col_rgba, group=group, visible=True)
-    def draw_rect(self, x: float, y: float, width: float, height: float, color: Color,
-                  *, border_color: Color | None = None, border_width: float = 0.0) -> None:
+        box = self._box_pool_obj.acquire(
+            lambda: Box(
+                fx, fy, w, h, thickness=bw, color=col_rgba, batch=self._ui_batch, group=group
+            )
+        )
+        _sync_attrs(
+            box,
+            x=fx,
+            y=fy,
+            width=w,
+            height=h,
+            thickness=bw,
+            color=col_rgba,
+            group=group,
+            visible=True,
+        )
+
+    def draw_rect(
+        self,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        color: Color,
+        *,
+        border_color: Color | None = None,
+        border_width: float = 0.0,
+    ) -> None:
         fx, fy, w, h = self._snap_rect(x, y, width, height)
         col_rgba, group = color.to_rgba_bytes(), self._next_ui_group()
-        rect = self._rect_pool_obj.acquire(lambda: Rectangle(fx, fy, w, h, color=col_rgba, batch=self._ui_batch, group=group))
+        rect = self._rect_pool_obj.acquire(
+            lambda: Rectangle(fx, fy, w, h, color=col_rgba, batch=self._ui_batch, group=group)
+        )
         _sync_attrs(rect, x=fx, y=fy, width=w, height=h, color=col_rgba, group=group, visible=True)
         if border_color is not None and border_width > 0.0:
             self._draw_box(fx, fy, w, h, float(border_width), border_color.to_rgba_bytes())
-    def draw_gradient_rect(self, x: float, y: float, width: float, height: float, top_color: Color, bottom_color: Color) -> None:
+
+    def draw_gradient_rect(
+        self, x: float, y: float, width: float, height: float, top_color: Color, bottom_color: Color
+    ) -> None:
         fx, fy, w, h = self._snap_rect(x, y, width, height, min_size=1.0)
         group = self._next_ui_group()
         bot_rgba, top_rgba = bottom_color.to_rgba_bytes(), top_color.to_rgba_bytes()
@@ -405,58 +633,158 @@ class PygletRenderer(RenderBackend):
         if last_colors != grad_colors or group_changed or was_hidden:
             bot, top = list(bot_rgba), list(top_rgba)
             vlist: Any = rect._vertex_list
-            vlist.colors[:] = (bot + bot + top + top) if len(vlist.colors) // 4 == 4 else (bot + bot + top + bot + top + top)
+            vlist.colors[:] = (
+                (bot + bot + top + top)
+                if len(vlist.colors) // 4 == 4
+                else (bot + bot + top + bot + top + top)
+            )
             self._grad_pool[idx] = (rect, grad_colors)
-    def draw_text(self, x: float, y: float, text: str, *, font_size: int = 14, color: Color = WHITE,
-                  bold: bool = False, italic: bool = False, anchor_x: str = "left", anchor_y: str = "top",
-                  cache: bool = True, font_family: str | None = None) -> None:
-        ax: Literal["left", "center", "right"] = "center" if anchor_x == "center" else ("right" if anchor_x == "right" else "left")
-        ay: Literal["top", "bottom", "center", "baseline"] = "center" if anchor_y == "middle" else ("bottom" if anchor_y == "bottom" else "top")
-        fx, fy, weight_str, col_rgba, group = float(x), self._flip_y(y), ("bold" if bold else "normal"), color.to_rgba_bytes(), self._next_ui_group()
-        target_font = font_family if (font_family and font_family not in ("sans-serif", "default")) else self._ui_font_name()
+
+    def draw_text(
+        self,
+        x: float,
+        y: float,
+        text: str,
+        *,
+        font_size: int = 14,
+        color: Color = WHITE,
+        bold: bool = False,
+        italic: bool = False,
+        anchor_x: str = "left",
+        anchor_y: str = "top",
+        cache: bool = True,
+        font_family: str | None = None,
+    ) -> None:
+        ax: Literal["left", "center", "right"] = (
+            "center" if anchor_x == "center" else ("right" if anchor_x == "right" else "left")
+        )
+        ay: Literal["top", "bottom", "center", "baseline"] = (
+            "center" if anchor_y == "middle" else ("bottom" if anchor_y == "bottom" else "top")
+        )
+        fx, fy, weight_str, col_rgba, group = (
+            float(x),
+            self._flip_y(y),
+            ("bold" if bold else "normal"),
+            color.to_rgba_bytes(),
+            self._next_ui_group(),
+        )
+        target_font = (
+            font_family
+            if (font_family and font_family not in ("sans-serif", "default"))
+            else self._ui_font_name()
+        )
         idx = self._label_pool_obj.cursor
         if idx < len(self._label_pool):
             label, last_group = self._label_pool[idx], self._label_groups[idx]
             self._label_pool_obj.cursor += 1
         else:
-            label = self._label_pool_obj.acquire(lambda: Label(
-                text, font_name=target_font, font_size=font_size, dpi=72, weight=weight_str,
-                italic=italic, x=fx, y=fy, anchor_x=ax, anchor_y=ay, color=col_rgba, batch=self._ui_batch, group=group,
-            ))
+            label = self._label_pool_obj.acquire(
+                lambda: Label(
+                    text,
+                    font_name=target_font,
+                    font_size=font_size,
+                    dpi=72,
+                    weight=weight_str,
+                    italic=italic,
+                    x=fx,
+                    y=fy,
+                    anchor_x=ax,
+                    anchor_y=ay,
+                    color=col_rgba,
+                    batch=self._ui_batch,
+                    group=group,
+                )
+            )
             last_group = group
             self._label_groups.append(last_group)
-        _sync_attrs(label, text=text, font_name=target_font, font_size=font_size, weight=weight_str,
-                    italic=italic, x=fx, y=fy, anchor_x=ax, anchor_y=ay, color=col_rgba, visible=True)
+        _sync_attrs(
+            label,
+            text=text,
+            font_name=target_font,
+            font_size=font_size,
+            weight=weight_str,
+            italic=italic,
+            x=fx,
+            y=fy,
+            anchor_x=ax,
+            anchor_y=ay,
+            color=col_rgba,
+            visible=True,
+        )
         if last_group is not group:
             label.group = group
             self._label_groups[idx] = group
-    def draw_image(self, asset_id: str, x: float, y: float, width: float, height: float,
-                   *, tint: Color = WHITE, anchor_x: str = "left", anchor_y: str = "top") -> None:
+
+    def draw_image(
+        self,
+        asset_id: str,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        *,
+        tint: Color = WHITE,
+        anchor_x: str = "left",
+        anchor_y: str = "top",
+    ) -> None:
         target_w, target_h = max(1, round(width)), max(1, round(height))
-        if (texture := self.asset_resolver.get_texture(asset_id, target_w, target_h)) is None: return
+        if (texture := self.asset_resolver.get_texture(asset_id, target_w, target_h)) is None:
+            return
         dest_x, dest_y = float(x), float(y)
-        if anchor_x == "center": dest_x -= target_w / 2.0
-        elif anchor_x == "right": dest_x -= target_w
-        if anchor_y == "middle": dest_y -= target_h / 2.0
-        elif anchor_y == "bottom": dest_y -= target_h
+        if anchor_x == "center":
+            dest_x -= target_w / 2.0
+        elif anchor_x == "right":
+            dest_x -= target_w
+        if anchor_y == "middle":
+            dest_y -= target_h / 2.0
+        elif anchor_y == "bottom":
+            dest_y -= target_h
         fy = self._flip_y(dest_y, target_h)
         target_color = tint.to_rgba_bytes() if tint != WHITE else (255, 255, 255, 255)
         group = self._next_ui_group()
-        sprite = self._ui_sprite_pool_obj.acquire(lambda: pyglet.sprite.Sprite(texture, x=dest_x, y=fy, batch=self._ui_batch, group=group))
-        _sync_attrs(sprite, image=texture, x=dest_x, y=fy, scale_x=target_w / max(1, texture.width),
-                    scale_y=target_h / max(1, texture.height), color=target_color, group=group, visible=True)
-    def _ui_font_name(self) -> str: return "sans-serif"
-    def measure_text(self, text: str, *, font_size: int = 14, bold: bool = False, italic: bool = False,
-                     cache: bool = True, font_family: str | None = None) -> tuple[float, float]:
-        target_font = font_family if (font_family and font_family not in ("sans-serif", "default")) else self._ui_font_name()
+        sprite = self._ui_sprite_pool_obj.acquire(
+            lambda: pyglet.sprite.Sprite(texture, x=dest_x, y=fy, batch=self._ui_batch, group=group)
+        )
+        _sync_attrs(
+            sprite,
+            image=texture,
+            x=dest_x,
+            y=fy,
+            scale_x=target_w / max(1, texture.width),
+            scale_y=target_h / max(1, texture.height),
+            color=target_color,
+            group=group,
+            visible=True,
+        )
+
+    def _ui_font_name(self) -> str:
+        return "sans-serif"
+
+    def measure_text(
+        self,
+        text: str,
+        *,
+        font_size: int = 14,
+        bold: bool = False,
+        italic: bool = False,
+        cache: bool = True,
+        font_family: str | None = None,
+    ) -> tuple[float, float]:
+        target_font = (
+            font_family
+            if (font_family and font_family not in ("sans-serif", "default"))
+            else self._ui_font_name()
+        )
         return _cached_measure_text(target_font, font_size, bold, italic, text)
 
     _cached_measure_text = staticmethod(_cached_measure_text)
+
     def save_frame(self, path: str | Path, **kwargs: Any) -> None:
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
-            if self.window is not None: self.window.switch_to()
+            if self.window is not None:
+                self.window.switch_to()
             pyglet.image.get_buffer_manager().get_color_buffer().save(str(target))
         except Exception:  # noqa: BLE001
             target.write_bytes(EMPTY_PNG_1X1)

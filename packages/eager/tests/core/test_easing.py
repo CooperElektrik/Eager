@@ -58,4 +58,3 @@ def test_easing_monotonic_progress() -> None:
             val = func(t)
             assert val >= prev - 1e-6
             prev = val
-

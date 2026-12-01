@@ -83,15 +83,17 @@ def _resolve_save_game_id(config: Any, script_path: Path | None) -> str:
 class GameSession:
     """Backend-agnostic controller that coordinates narrative execution, compositor,"""
 
-    INTERACTION_TYPES = frozenset({
-        "dialogue",
-        "narration",
-        "append",
-        "fresh_box",
-        "choice_prompt",
-        "text_input_prompt",
-        "story_end",
-    })
+    INTERACTION_TYPES = frozenset(
+        {
+            "dialogue",
+            "narration",
+            "append",
+            "fresh_box",
+            "choice_prompt",
+            "text_input_prompt",
+            "story_end",
+        }
+    )
 
     def __init__(
         self,
@@ -111,16 +113,27 @@ class GameSession:
         headless: bool = False,
         renderer: Any = None,
     ) -> None:
-        self.script_path = Path(project_or_script) if isinstance(project_or_script, (str, Path)) else None
+        self.script_path = (
+            Path(project_or_script) if isinstance(project_or_script, (str, Path)) else None
+        )
         self.backend = backend
         self.asset_dir = Path(asset_dir) if asset_dir is not None else None
         self._custom_save_dir = Path(save_dir) if save_dir is not None else None
         if config is not None:
-            virtual_width = getattr(config, "virtual_width", None) or virtual_width if virtual_width == 1920 else virtual_width
-            virtual_height = getattr(config, "virtual_height", None) or virtual_height if virtual_height == 1080 else virtual_height
+            virtual_width = (
+                getattr(config, "virtual_width", None) or virtual_width
+                if virtual_width == 1920
+                else virtual_width
+            )
+            virtual_height = (
+                getattr(config, "virtual_height", None) or virtual_height
+                if virtual_height == 1080
+                else virtual_height
+            )
         self.virtual_width, self.virtual_height, self.config = virtual_width, virtual_height, config
         if renderer is None and (headless or backend == "null"):
             from eager.backends.renderers.null import NullRenderBackend
+
             renderer = NullRenderBackend()
         self.renderer: Any = renderer
         self._last_renderer: Any = None
@@ -135,10 +148,15 @@ class GameSession:
             self.graph = cast("SceneGraph", project_or_script)
         from eager.core.audio import AudioMixer
         from eager.core.state import Backlog
-        resolved_save_dir = self._custom_save_dir or get_default_save_dir(_resolve_save_game_id(config, self.script_path))
+
+        resolved_save_dir = self._custom_save_dir or get_default_save_dir(
+            _resolve_save_game_id(config, self.script_path)
+        )
         self.persistent = PersistentData(resolved_save_dir / "persistent.json")
         raw_seen = self.persistent.get("seen_beats")
-        self._seen_beats_set: set[str] = {str(item) for item in raw_seen} if isinstance(raw_seen, (list, set, tuple)) else set()
+        self._seen_beats_set: set[str] = (
+            {str(item) for item in raw_seen} if isinstance(raw_seen, (list, set, tuple)) else set()
+        )
         self._persistent_dirty = False
         self.preferences = Preferences.load(resolved_save_dir / "preferences.json")
         self.save_manager = SaveManager(resolved_save_dir)
@@ -146,10 +164,16 @@ class GameSession:
         self.locales_dir: Path | None = None
         if self.asset_dir is not None:
             cand = self.asset_dir.parent / "locales"
-            self.locales_dir = cand if cand.is_dir() else (self.asset_dir / "locales" if (self.asset_dir / "locales").is_dir() else None)
+            self.locales_dir = (
+                cand
+                if cand.is_dir()
+                else (self.asset_dir / "locales" if (self.asset_dir / "locales").is_dir() else None)
+            )
         elif self.script_path is not None and (self.script_path.parent / "locales").is_dir():
             self.locales_dir = self.script_path.parent / "locales"
-        self.translations: TranslationTable = load_locale_table(self.locales_dir, getattr(self.preferences, "locale", "en"))
+        self.translations: TranslationTable = load_locale_table(
+            self.locales_dir, getattr(self.preferences, "locale", "en")
+        )
         self.active_text_input: TextInputPromptEvent | None = None
         self.text_input_buffer: str = ""
         self._choice_timeout_remaining: float | None = None
@@ -158,7 +182,12 @@ class GameSession:
         self._suspend_reason: str | None = None
         self._pending_hook_result_var: str | None = None
         self._computed_vars: dict[str, Callable[[], Any]] = {}
-        logger.debug("Initialized GameSession (backend=%r, save_dir=%s, asset_dir=%s)", self.backend, resolved_save_dir, self.asset_dir)
+        logger.debug(
+            "Initialized GameSession (backend=%r, save_dir=%s, asset_dir=%s)",
+            self.backend,
+            resolved_save_dir,
+            self.asset_dir,
+        )
         if isinstance(project_or_script, StoryVM):
             self.vm = project_or_script
             self.vm.set_variable("persistent", self.persistent)
@@ -168,11 +197,19 @@ class GameSession:
         self.dispatcher = EventDispatcher()
         if audio_backend is None and (headless or backend == "null"):
             from eager.core.audio import NullAudioBackend
+
             audio_backend = NullAudioBackend()
         self.audio = AudioMixer(backend=audio_backend, asset_dir=self.asset_dir)
         self.apply_preferences()
-        self.stage: StageDirector | Any = stage if stage is not None else create_default_stage(
-            virtual_width=virtual_width, virtual_height=virtual_height, audio=self.audio, skip_mode_cb=lambda: self.skip_mode,
+        self.stage: StageDirector | Any = (
+            stage
+            if stage is not None
+            else create_default_stage(
+                virtual_width=virtual_width,
+                virtual_height=virtual_height,
+                audio=self.audio,
+                skip_mode_cb=lambda: self.skip_mode,
+            )
         )
         self.director: StageDirector | Any = self.stage
         self.compositor: StageCompositor | Any = getattr(self.stage, "compositor", None)
@@ -185,9 +222,13 @@ class GameSession:
         register_graph_characters(self.director, self.graph)
         self.checkpoints = CheckpointHistory(max_history=rollback_limit)
         self.keymap = Keymap()
-        self.ui: UIOverlay | Any = ui if ui is not None else create_default_ui(width=1280, height=720)
+        self.ui: UIOverlay | Any = (
+            ui if ui is not None else create_default_ui(width=1280, height=720)
+        )
         self.overlay: UIOverlay | Any = self.ui
-        self.screens: ScreenManager | Any = screens if screens is not None else create_default_screens(config, self)
+        self.screens: ScreenManager | Any = (
+            screens if screens is not None else create_default_screens(config, self)
+        )
         self.backlog = Backlog(max_entries=200)
         self.mode: str = "game"
         self.skip_mode = self.auto_mode = self.ui_hidden = self.is_finished = False
@@ -212,7 +253,10 @@ class GameSession:
         if self._on_fullscreen is not None:
             if self._on_fullscreen() is False:
                 toggled_ok = False
-        elif hasattr(self.renderer, "toggle_fullscreen") and self.renderer.toggle_fullscreen() is False:
+        elif (
+            hasattr(self.renderer, "toggle_fullscreen")
+            and self.renderer.toggle_fullscreen() is False
+        ):
             toggled_ok = False
         if toggled_ok and bool(getattr(self.preferences, "fullscreen", False)) == prev_fs:
             self.preferences.fullscreen = not prev_fs
@@ -256,11 +300,20 @@ class GameSession:
         self.audio.set_channel_volume("voice", self.preferences.voice_volume)
         self.audio.set_channel_volume("ambient", getattr(self.preferences, "ambient_volume", 0.8))
 
-    def save_preferences(self) -> None: self.preferences.save(self.save_manager.save_dir / "preferences.json")
-    def play_voice(self, voice_path: str) -> None: self.audio.play("voice", str(voice_path), loop=False)
-    def play_audio(self, channel: str, track: str) -> None: self.audio.play(channel, track)
-    def pause_audio(self, channel: str | None = None) -> None: self._audio_op("pause", channel)
-    def resume_audio(self, channel: str | None = None) -> None: self._audio_op("resume", channel)
+    def save_preferences(self) -> None:
+        self.preferences.save(self.save_manager.save_dir / "preferences.json")
+
+    def play_voice(self, voice_path: str) -> None:
+        self.audio.play("voice", str(voice_path), loop=False)
+
+    def play_audio(self, channel: str, track: str) -> None:
+        self.audio.play(channel, track)
+
+    def pause_audio(self, channel: str | None = None) -> None:
+        self._audio_op("pause", channel)
+
+    def resume_audio(self, channel: str | None = None) -> None:
+        self._audio_op("resume", channel)
 
     def _audio_op(self, op: str, channel: str | None) -> None:
         if channel is not None:
@@ -315,7 +368,9 @@ class GameSession:
         from eager.core.text import TextReveal, parse_text_tags
 
         fmt = parse_text_tags(text)
-        self.text_reveal = TextReveal(fmt, chars_per_second=cps, initial_visible_chars=initial_visible_chars)
+        self.text_reveal = TextReveal(
+            fmt, chars_per_second=cps, initial_visible_chars=initial_visible_chars
+        )
         if self.text_reveal.is_complete:
             self.director.ui_state.visible_chars = None
         else:
@@ -331,9 +386,12 @@ class GameSession:
             self.backlog.append_to_last(event.text)
 
     @property
-    def is_suspended(self) -> bool: return self._suspended
+    def is_suspended(self) -> bool:
+        return self._suspended
+
     @property
-    def suspend_reason(self) -> str | None: return self._suspend_reason
+    def suspend_reason(self) -> str | None:
+        return self._suspend_reason
 
     def suspend(self, reason: str | None = None) -> None:
         """Cooperatively pause VM stepping at the current hook until :meth:`resume` is called."""
@@ -343,7 +401,9 @@ class GameSession:
         self.auto_mode = False
 
     def _assign_hook_result(self, var_name: str, value: Any) -> None:
-        if not (_HOOK_RESULT_IDENT_RE.match(var_name) or _HOOK_RESULT_PERSISTENT_RE.match(var_name)):
+        if not (
+            _HOOK_RESULT_IDENT_RE.match(var_name) or _HOOK_RESULT_PERSISTENT_RE.match(var_name)
+        ):
             raise ValueError(f"Invalid hook result target variable {var_name!r}")
         self.vm.set_variable(var_name, value)
 
@@ -468,7 +528,9 @@ class GameSession:
                         from eager.core.text import parse_text_tags
 
                         initial_chars = len(parse_text_tags(prev_text).plain_text)
-                    self._setup_text_reveal(self.director.ui_state.text, initial_visible_chars=initial_chars)
+                    self._setup_text_reveal(
+                        self.director.ui_state.text, initial_visible_chars=initial_chars
+                    )
                 elif event.type in ("choice_prompt", "story_end"):
                     self.text_reveal = None
                     self.director.ui_state.visible_chars = None
@@ -593,7 +655,9 @@ class GameSession:
         if checkpoint.backlog is not None:
             from eager.core.state import Backlog
 
-            self.backlog = Backlog.from_list(checkpoint.backlog, max_entries=self.backlog.max_entries)
+            self.backlog = Backlog.from_list(
+                checkpoint.backlog, max_entries=self.backlog.max_entries
+            )
         elif len(self.backlog.entries) > checkpoint.backlog_len:
             self.backlog.entries = self.backlog.entries[: checkpoint.backlog_len]
         self.active_choice_prompt = self.vm.pending_choice
@@ -602,7 +666,9 @@ class GameSession:
         )
         self._choice_timeout_total = self._choice_timeout_remaining
         self.active_text_input = getattr(self.vm, "pending_text_input", None)
-        self.text_input_buffer = self.active_text_input.default if self.active_text_input is not None else ""
+        self.text_input_buffer = (
+            self.active_text_input.default if self.active_text_input is not None else ""
+        )
         self.is_finished = self.vm.is_ended
         self.mode = "ended" if self.is_finished else "game"
         scene_id = self.vm.current_scene_id
@@ -643,11 +709,17 @@ class GameSession:
     def save_game(self, slot_name: str) -> Any:
         """Save current checkpoint to named slot, capturing a thumbnail screenshot."""
         logger.info("Saving game to slot %r", slot_name)
-        return self.save_manager.save_slot(slot_name, self._capture_checkpoint(), metadata_extra=self._save_metadata())
+        return self.save_manager.save_slot(
+            slot_name, self._capture_checkpoint(), metadata_extra=self._save_metadata()
+        )
 
     def load_game(self, slot_name: str) -> bool:
         """Load game from named slot."""
-        return self._restore_slot(slot_name, self.save_manager.load_slot(slot_name), self.save_manager.get_slot_metadata(slot_name))
+        return self._restore_slot(
+            slot_name,
+            self.save_manager.load_slot(slot_name),
+            self.save_manager.get_slot_metadata(slot_name),
+        )
 
     def delete_save_slot(self, slot_name: str) -> bool:
         """Delete saved game in named slot."""
@@ -741,7 +813,11 @@ class GameSession:
             return
 
         renderer = self.renderer or getattr(self, "_last_renderer", None)
-        if renderer is not None and hasattr(renderer, "is_video_playing") and renderer.is_video_playing() is True:
+        if (
+            renderer is not None
+            and hasattr(renderer, "is_video_playing")
+            and renderer.is_video_playing() is True
+        ):
             return
 
         if safe_dt > 0.0:
@@ -800,12 +876,18 @@ class GameSession:
                 ):
                     self._skip_timer -= step_interval
                     advances += 1
-                    if not getattr(self.preferences, "skip_unseen", False) and not self._current_beat_previously_seen:
+                    if (
+                        not getattr(self.preferences, "skip_unseen", False)
+                        and not self._current_beat_previously_seen
+                    ):
                         self.skip_mode = False
                         break
 
                     self.advance()
-                    if not getattr(self.preferences, "skip_unseen", False) and not self._current_beat_previously_seen:
+                    if (
+                        not getattr(self.preferences, "skip_unseen", False)
+                        and not self._current_beat_previously_seen
+                    ):
                         self.skip_mode = False
                         break
                 if advances >= max_skip_per_frame and self._skip_timer >= step_interval:
@@ -865,7 +947,9 @@ class GameSession:
                 and self._choice_timeout_remaining is not None
                 and self._choice_timeout_total
             ):
-                timeout_ratio = max(0.0, self._choice_timeout_remaining / self._choice_timeout_total)
+                timeout_ratio = max(
+                    0.0, self._choice_timeout_remaining / self._choice_timeout_total
+                )
             self.overlay.draw(
                 ui_backend,
                 self.director.ui_state,
@@ -886,7 +970,9 @@ class GameSession:
         if hasattr(ui_backend, "flush_ui"):
             ui_backend.flush_ui()
 
-    def take_screenshot(self, target_path: str | Path | None = None, renderer: Any = None, **kwargs: Any) -> Path:
+    def take_screenshot(
+        self, target_path: str | Path | None = None, renderer: Any = None, **kwargs: Any
+    ) -> Path:
         """Capture the current frame and save a timestamped PNG to save_dir / 'screenshots'."""
         r = renderer or self.renderer or self._last_renderer
         screenshot_dir = self.save_manager.save_dir / "screenshots"
@@ -895,7 +981,9 @@ class GameSession:
             now = datetime.datetime.now(datetime.UTC)
             resolved_path = screenshot_dir / f"screenshot_{now.strftime('%Y%m%d_%H%M%S')}.png"
             if resolved_path.exists():
-                resolved_path = screenshot_dir / f"screenshot_{now.strftime('%Y%m%d_%H%M%S_%f')}.png"
+                resolved_path = (
+                    screenshot_dir / f"screenshot_{now.strftime('%Y%m%d_%H%M%S_%f')}.png"
+                )
         else:
             resolved_path = Path(target_path)
         if r is not None and hasattr(r, "save_frame"):
@@ -962,16 +1050,26 @@ class GameSession:
                 return True
             if hasattr(self.screens, "handle_key"):
                 return self.screens.handle_key("nav_down", self)
-        nav_key = {InputAction.NAV_LEFT: "left", InputAction.NAV_RIGHT: "right", InputAction.CONFIRM: "confirm"}.get(action)
+        nav_key = {
+            InputAction.NAV_LEFT: "left",
+            InputAction.NAV_RIGHT: "right",
+            InputAction.CONFIRM: "confirm",
+        }.get(action)
         if nav_key and hasattr(self.screens, "handle_key"):
             return self.screens.handle_key(nav_key, self)
         if action == InputAction.POINTER_RELEASE:
             fn = getattr(self.screens, "handle_mouse_release", None)
-            return fn(float(payload.get("x", 0.0)), float(payload.get("y", 0.0))) if callable(fn) else False
+            return (
+                fn(float(payload.get("x", 0.0)), float(payload.get("y", 0.0)))
+                if callable(fn)
+                else False
+            )
         if action == InputAction.POINTER_CLICK:
             return self.screens.handle_mouse_click(payload.get("x", 0.0), payload.get("y", 0.0))
         if action == InputAction.POINTER_MOVE:
-            return bool(self.screens.handle_mouse_move(payload.get("x", 0.0), payload.get("y", 0.0)))
+            return bool(
+                self.screens.handle_mouse_move(payload.get("x", 0.0), payload.get("y", 0.0))
+            )
         if action == InputAction.SCREENSHOT:
             return self.take_screenshot(**payload)
         if hasattr(self.screens, "handle_key"):
@@ -983,10 +1081,18 @@ class GameSession:
             return False, None
         opts = self.active_choice_prompt.options
         enabled = [i for i, opt in enumerate(opts) if opt.enabled]
-        cur = self.overlay.get_selected_choice() if hasattr(self.overlay, "get_selected_choice") else None
+        cur = (
+            self.overlay.get_selected_choice()
+            if hasattr(self.overlay, "get_selected_choice")
+            else None
+        )
         if action in (InputAction.NAV_UP, InputAction.NAV_DOWN) and enabled:
             step = -1 if action == InputAction.NAV_UP else 1
-            new_idx = enabled[(enabled.index(cur) + step) % len(enabled)] if cur in enabled else enabled[-1 if step < 0 else 0]
+            new_idx = (
+                enabled[(enabled.index(cur) + step) % len(enabled)]
+                if cur in enabled
+                else enabled[-1 if step < 0 else 0]
+            )
             if hasattr(self.overlay, "set_selected_choice"):
                 self.overlay.set_selected_choice(new_idx)
             return True, True
@@ -1019,13 +1125,21 @@ class GameSession:
         changed = False
         if self.active_choice_prompt is not None:
             idx = self.overlay.hit_test_choice(x, y)
-            cur = self.overlay.get_selected_choice() if hasattr(self.overlay, "get_selected_choice") else None
+            cur = (
+                self.overlay.get_selected_choice()
+                if hasattr(self.overlay, "get_selected_choice")
+                else None
+            )
             if cur != idx:
                 if hasattr(self.overlay, "set_selected_choice"):
                     self.overlay.set_selected_choice(idx)
                 changed = True
         qa = self.overlay.hit_test_quick_action(x, y)
-        cur_qa = self.overlay.get_hovered_quick_action() if hasattr(self.overlay, "get_hovered_quick_action") else None
+        cur_qa = (
+            self.overlay.get_hovered_quick_action()
+            if hasattr(self.overlay, "get_hovered_quick_action")
+            else None
+        )
         if cur_qa != qa:
             if hasattr(self.overlay, "set_hovered_quick_action"):
                 self.overlay.set_hovered_quick_action(qa)
@@ -1037,8 +1151,17 @@ class GameSession:
         if self.screens.is_active:
             return self._handle_screen_input(action, payload)
         renderer = self.renderer or getattr(self, "_last_renderer", None)
-        if renderer is not None and hasattr(renderer, "is_video_playing") and renderer.is_video_playing() is True:
-            if action in (InputAction.ADVANCE, InputAction.CONFIRM, InputAction.POINTER_CLICK, InputAction.CANCEL) and getattr(renderer, "is_video_skippable", True):
+        if (
+            renderer is not None
+            and hasattr(renderer, "is_video_playing")
+            and renderer.is_video_playing() is True
+        ):
+            if action in (
+                InputAction.ADVANCE,
+                InputAction.CONFIRM,
+                InputAction.POINTER_CLICK,
+                InputAction.CANCEL,
+            ) and getattr(renderer, "is_video_skippable", True):
                 renderer.stop_video()
             return True
         if getattr(self, "active_text_input", None) is not None:
@@ -1048,7 +1171,12 @@ class GameSession:
                 self.text_input_buffer = self.text_input_buffer[:-1]
                 return True
             text_char = payload.get("text")
-            if (action == InputAction.TEXT_CHAR or text_char is not None) and isinstance(text_char, str) and text_char and text_char.isprintable():
+            if (
+                (action == InputAction.TEXT_CHAR or text_char is not None)
+                and isinstance(text_char, str)
+                and text_char
+                and text_char.isprintable()
+            ):
                 max_len = self.active_text_input.max_length if self.active_text_input else 32
                 if len(self.text_input_buffer) < max_len:
                     self.text_input_buffer += text_char
@@ -1082,14 +1210,27 @@ class GameSession:
             InputAction.AUTO_TOGGLE: lambda: self._toggle_attr("auto_mode"),
             InputAction.QUICK_SAVE: self.quicksave,
             InputAction.QUICK_LOAD: self.quickload,
-            InputAction.GAME_MENU: lambda: self.screens.show("game_menu" if hasattr(self.screens, "screens") and "game_menu" in self.screens.screens else "save", self),
+            InputAction.GAME_MENU: lambda: self.screens.show(
+                "game_menu"
+                if hasattr(self.screens, "screens") and "game_menu" in self.screens.screens
+                else "save",
+                self,
+            ),
             InputAction.HISTORY: lambda: self.screens.show("history", self),
             InputAction.FULLSCREEN: lambda: self.request_fullscreen() or True,
             InputAction.QUIT: self.request_quit,
             InputAction.SCREENSHOT: lambda: self.take_screenshot(**payload),
-            InputAction.POINTER_RELEASE: lambda: fn(float(payload.get("x", 0.0)), float(payload.get("y", 0.0))) if callable(fn := getattr(self.screens, "handle_mouse_release", None)) else False,
-            InputAction.POINTER_CLICK: lambda: self._handle_pointer_click(payload.get("x", 0.0), payload.get("y", 0.0)),
-            InputAction.POINTER_MOVE: lambda: self._handle_pointer_move(payload.get("x", 0.0), payload.get("y", 0.0)),
+            InputAction.POINTER_RELEASE: lambda: (
+                fn(float(payload.get("x", 0.0)), float(payload.get("y", 0.0)))
+                if callable(fn := getattr(self.screens, "handle_mouse_release", None))
+                else False
+            ),
+            InputAction.POINTER_CLICK: lambda: self._handle_pointer_click(
+                payload.get("x", 0.0), payload.get("y", 0.0)
+            ),
+            InputAction.POINTER_MOVE: lambda: self._handle_pointer_move(
+                payload.get("x", 0.0), payload.get("y", 0.0)
+            ),
         }
         fn = simple.get(action)
         return fn() if fn is not None else None
@@ -1099,10 +1240,18 @@ class GameSession:
         keysym = normalize_keysym(raw_key)
         combo = f"shift+{keysym}" if is_shift else keysym
         screens = getattr(self, "screens", None)
-        if screens is not None and getattr(screens, "is_active", False) is True and screens.handle_key(combo, self) is True:
+        if (
+            screens is not None
+            and getattr(screens, "is_active", False) is True
+            and screens.handle_key(combo, self) is True
+        ):
             return True
         prompt = self.active_choice_prompt
-        if prompt is not None and keysym in "123456789" and (idx := int(keysym) - 1) < len(prompt.options):
+        if (
+            prompt is not None
+            and keysym in "123456789"
+            and (idx := int(keysym) - 1) < len(prompt.options)
+        ):
             self.handle_input(InputAction.CHOOSE, index=idx)
             return True
         keymap = getattr(self, "keymap", None)
@@ -1113,14 +1262,23 @@ class GameSession:
         return False
 
 
-def create_default_stage(virtual_width: int, virtual_height: int, audio: Any, skip_mode_cb: Any, **kwargs: Any) -> StageDirector:
+def create_default_stage(
+    virtual_width: int, virtual_height: int, audio: Any, skip_mode_cb: Any, **kwargs: Any
+) -> StageDirector:
     from eager.stage.compositor import StageCompositor
     from eager.stage.director import StageDirector
-    return StageDirector(StageCompositor(virtual_width=virtual_width, virtual_height=virtual_height), audio=audio, skip_mode_cb=skip_mode_cb, **kwargs)
+
+    return StageDirector(
+        StageCompositor(virtual_width=virtual_width, virtual_height=virtual_height),
+        audio=audio,
+        skip_mode_cb=skip_mode_cb,
+        **kwargs,
+    )
 
 
 def create_default_ui(width: int = 1280, height: int = 720) -> UIOverlay:
     from eager.ui.components import UIOverlay
+
     return UIOverlay(width=width, height=height)
 
 
@@ -1135,10 +1293,17 @@ def create_default_screens(config: Any, session: GameSession) -> ScreenManager:
         ScreenManager,
         TitleScreen,
     )
+
     w = int(getattr(getattr(session, "overlay", None), "width", 1280) or 1280)
     h = int(getattr(getattr(session, "overlay", None), "height", 720) or 720)
     mgr = ScreenManager(viewport_width=w, viewport_height=h)
-    mgr.register(TitleScreen(title=getattr(config, "title", "Eager Visual Novel"), viewport_width=w, viewport_height=h))
+    mgr.register(
+        TitleScreen(
+            title=getattr(config, "title", "Eager Visual Novel"),
+            viewport_width=w,
+            viewport_height=h,
+        )
+    )
     for cls in (GameMenuScreen, PreferencesScreen, HistoryScreen, ExtrasScreen, ConfirmModalScreen):
         mgr.register(cls(viewport_width=w, viewport_height=h))
     for mode in ("save", "load"):
@@ -1147,11 +1312,17 @@ def create_default_screens(config: Any, session: GameSession) -> ScreenManager:
 
 
 def register_scene_backgrounds(director: Any, config: Any) -> None:
-    if config is None or not getattr(config, "scene_backgrounds", None) or not hasattr(director, "register_scene_bg"):
+    if (
+        config is None
+        or not getattr(config, "scene_backgrounds", None)
+        or not hasattr(director, "register_scene_bg")
+    ):
         return
     for sc_id, bg in config.scene_backgrounds.items():
         if isinstance(bg, (tuple, list)) and len(bg) >= 3:
-            director.register_scene_bg(sc_id, str(bg[0]), transition=str(bg[1]), duration=float(bg[2]))
+            director.register_scene_bg(
+                sc_id, str(bg[0]), transition=str(bg[1]), duration=float(bg[2])
+            )
         elif isinstance(bg, (tuple, list)) and len(bg) == 1:
             director.register_scene_bg(sc_id, str(bg[0]))
         elif isinstance(bg, str):
@@ -1165,12 +1336,16 @@ def register_graph_characters(director: Any, graph: Any) -> None:
         attrs = cinfo.get("attrs", {}) if isinstance(cinfo, dict) else {}
         name = cinfo.get("name") if isinstance(cinfo, dict) else None
         director.register_character(
-            cid, name=name, asset_prefix=attrs.get("asset_prefix"),
+            cid,
+            name=name,
+            asset_prefix=attrs.get("asset_prefix"),
             default_expression=attrs.get("default_expression", "default"),
             default_position=attrs.get("default_position", "center"),
-            side_image=attrs.get("side_image"), color=attrs.get("color"),
+            side_image=attrs.get("side_image"),
+            color=attrs.get("color"),
             expressions={k: v for k, v in attrs.items() if k not in CHARACTER_KNOWN_KEYS},
         )
+
 
 import sys as _sys
 

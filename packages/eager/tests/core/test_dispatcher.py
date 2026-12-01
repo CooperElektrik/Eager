@@ -11,7 +11,9 @@ def test_dispatcher_events() -> None:
     def on_diag(evt: DialogueEvent) -> None:
         received.append(f"{evt.speaker}: {evt.text}")
 
-    dispatcher.dispatch(DialogueEvent(speaker="Alice", text="Hello world", voice=None, emotion=None, line_number=1))
+    dispatcher.dispatch(
+        DialogueEvent(speaker="Alice", text="Hello world", voice=None, emotion=None, line_number=1)
+    )
     assert received == ["Alice: Hello world"]
 
 

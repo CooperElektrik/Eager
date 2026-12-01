@@ -119,7 +119,9 @@ def test_golden_v2_save_roundtrip(tmp_path: Path) -> None:
     save_dir.mkdir()
     (save_dir / "golden_slot.json").write_text(json.dumps(_GOLDEN_SAVE), encoding="utf-8")
     (save_dir / "persistent.json").write_text(
-        json.dumps({"seen_beats": ["start:3"], "unlocked_endings": ["good"], "globals": {"runs": 2}}),
+        json.dumps(
+            {"seen_beats": ["start:3"], "unlocked_endings": ["good"], "globals": {"runs": 2}}
+        ),
         encoding="utf-8",
     )
     (save_dir / "preferences.json").write_text(
@@ -142,7 +144,9 @@ def test_golden_v2_save_roundtrip(tmp_path: Path) -> None:
     assert session.vm.get_variable("score") == 10
     assert session.vm.get_variable("flag") is False
     assert session.vm._rng.randint(1, 1000000) == expected_roll
-    assert cp.visual["layers"]["background"]["elements"]["bg_main"]["state"]["asset_id"] == "bg/forest"
+    assert (
+        cp.visual["layers"]["background"]["elements"]["bg_main"]["state"]["asset_id"] == "bg/forest"
+    )
     assert session.audio.channels["music"].current_asset == "theme"
     assert session.audio.channels["music"].volume == 0.5
     assert session.stage.ui_state.text == "Hello, world!"

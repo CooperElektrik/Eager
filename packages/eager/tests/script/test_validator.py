@@ -160,9 +160,7 @@ def test_unreachable_statements_within_scene() -> None:
     """
     result_ret = validate(parse(script_ret))
     unreachable_ret = [
-        w
-        for w in result_ret.warnings
-        if "Unreachable code: statement after return" in w.message
+        w for w in result_ret.warnings if "Unreachable code: statement after return" in w.message
     ]
     assert len(unreachable_ret) == 1
 
@@ -241,9 +239,7 @@ def test_if_branches_do_not_falsely_trigger_unreachable_or_cycle_warnings() -> N
     Alice: All done
     """
     result = validate(parse(script))
-    unreachable_warnings = [
-        w for w in result.warnings if "Unreachable code" in w.message
-    ]
+    unreachable_warnings = [w for w in result.warnings if "Unreachable code" in w.message]
     assert unreachable_warnings == []
 
     unreachable_scene_warnings = [
@@ -251,8 +247,5 @@ def test_if_branches_do_not_falsely_trigger_unreachable_or_cycle_warnings() -> N
     ]
     assert unreachable_scene_warnings == []
 
-    cycle_warnings = [
-        w for w in result.warnings if "Infinite loop detected" in w.message
-    ]
+    cycle_warnings = [w for w in result.warnings if "Infinite loop detected" in w.message]
     assert cycle_warnings == []
-

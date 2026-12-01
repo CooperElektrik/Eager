@@ -31,6 +31,7 @@ Alice: You took path B.
 # CheckpointHistory
 # ---------------------------------------------------------------------------
 
+
 def test_checkpoint_history_push_pop() -> None:
     ch = CheckpointHistory(max_history=5)
     assert not ch.can_rollback
@@ -80,6 +81,7 @@ def test_checkpoint_history_clear() -> None:
 # ---------------------------------------------------------------------------
 # SaveManager & Persistent System
 # ---------------------------------------------------------------------------
+
 
 def test_save_manager_crud(tmp_path: Path) -> None:
     manager = SaveManager(tmp_path)
@@ -204,9 +206,15 @@ def test_quicksave_circular_rotation(tmp_path: Path) -> None:
 
 def test_autosave_circular_rotation(tmp_path: Path) -> None:
     manager = SaveManager(tmp_path, max_autosaves=2)
-    cp1 = Checkpoint(story={"current_scene": "auto_scene_1"}, visual={}, audio={}, backlog_len=0, ui={})
-    cp2 = Checkpoint(story={"current_scene": "auto_scene_2"}, visual={}, audio={}, backlog_len=0, ui={})
-    cp3 = Checkpoint(story={"current_scene": "auto_scene_3"}, visual={}, audio={}, backlog_len=0, ui={})
+    cp1 = Checkpoint(
+        story={"current_scene": "auto_scene_1"}, visual={}, audio={}, backlog_len=0, ui={}
+    )
+    cp2 = Checkpoint(
+        story={"current_scene": "auto_scene_2"}, visual={}, audio={}, backlog_len=0, ui={}
+    )
+    cp3 = Checkpoint(
+        story={"current_scene": "auto_scene_3"}, visual={}, audio={}, backlog_len=0, ui={}
+    )
 
     m1 = manager.autosave(cp1)
     time.sleep(0.005)
@@ -229,20 +237,26 @@ def test_autosave_circular_rotation(tmp_path: Path) -> None:
 
 def test_legacy_unindexed_quick_and_auto_slots(tmp_path: Path) -> None:
     manager = SaveManager(tmp_path)
-    cp = Checkpoint(story={"current_scene": "legacy_quick"}, visual={}, audio={}, backlog_len=0, ui={})
+    cp = Checkpoint(
+        story={"current_scene": "legacy_quick"}, visual={}, audio={}, backlog_len=0, ui={}
+    )
     manager.save_slot("quick", cp)
     ql_legacy = manager.quickload()
     assert ql_legacy is not None
     assert ql_legacy.story["current_scene"] == "legacy_quick"
 
-    cp_auto = Checkpoint(story={"current_scene": "legacy_auto"}, visual={}, audio={}, backlog_len=0, ui={})
+    cp_auto = Checkpoint(
+        story={"current_scene": "legacy_auto"}, visual={}, audio={}, backlog_len=0, ui={}
+    )
     manager.save_slot("auto", cp_auto)
     al_legacy = manager.autoload()
     assert al_legacy is not None
     assert al_legacy.story["current_scene"] == "legacy_auto"
 
     # Quicksaving now should write to quick_1 and become the latest
-    cp_new = Checkpoint(story={"current_scene": "new_quick_1"}, visual={}, audio={}, backlog_len=0, ui={})
+    cp_new = Checkpoint(
+        story={"current_scene": "new_quick_1"}, visual={}, audio={}, backlog_len=0, ui={}
+    )
     manager.quicksave(cp_new)
     ql_new = manager.quickload()
     assert ql_new is not None
@@ -358,7 +372,10 @@ def test_list_slots_skips_corrupted_metadata_cleanly(tmp_path: Path) -> None:
     # Populate corrupted metadata slots
     corrupt_cases: list[tuple[str, str]] = [
         ("slot_broken_ver", json.dumps({"metadata": {"version": "corrupted"}, "checkpoint": {}})),
-        ("slot_broken_playtime", json.dumps({"metadata": {"playtime_seconds": "not_float"}, "checkpoint": {}})),
+        (
+            "slot_broken_playtime",
+            json.dumps({"metadata": {"playtime_seconds": "not_float"}, "checkpoint": {}}),
+        ),
         ("slot_int_meta", json.dumps({"metadata": 123, "checkpoint": {}})),
         ("slot_str_meta", json.dumps({"metadata": "not_a_dict", "checkpoint": {}})),
         ("slot_syntax_err", '{"metadata": {"incomplete'),
@@ -480,6 +497,7 @@ def test_game_session_playtime_and_screenshot(tmp_path: Path) -> None:
 # Schema Migrations
 # ---------------------------------------------------------------------------
 
+
 def test_story_snapshot_version_declaration() -> None:
     snap = StorySnapshot(
         current_scene="scene_1",
@@ -531,5 +549,3 @@ def test_save_data_version_declaration() -> None:
     restored = SaveData.from_dict(d)
     assert restored.version == 2
     assert restored.metadata.version == 2
-
-

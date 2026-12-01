@@ -97,7 +97,11 @@ def test_malformed_unclosed_and_stray_blocks():
 
     cases = [
         ("unclosed", "## S --- s\n@if score > 10\nNarrator: Win\n", "Unclosed @if block"),
-        ("nested_unclosed", "## S --- s\n@if a\n@if b\nNarrator: Deep\n@end\n", "Unclosed @if block"),
+        (
+            "nested_unclosed",
+            "## S --- s\n@if a\n@if b\nNarrator: Deep\n@end\n",
+            "Unclosed @if block",
+        ),
         ("stray_else", "## S --- s\n@else\nNarrator: Stray\n", "@else without matching @if"),
         ("stray_elif", "## S --- s\n@elif x\nNarrator: Stray\n", "@elif without matching @if"),
         ("stray_end", "## S --- s\n@end\nNarrator: Stray\n", "@end without matching @if"),
@@ -171,9 +175,11 @@ def test_did_close_untracked_document_publishes_empty_diagnostics():
 
     # Trigger on_did_close
     did_close_handler = s.protocol.fm.features[types.TEXT_DOCUMENT_DID_CLOSE]
-    did_close_handler(types.DidCloseTextDocumentParams(
-        text_document=types.TextDocumentIdentifier(uri=deleted_uri)
-    ))
+    did_close_handler(
+        types.DidCloseTextDocumentParams(
+            text_document=types.TextDocumentIdentifier(uri=deleted_uri)
+        )
+    )
 
     # Document should be removed from workspace_index
     assert deleted_uri not in s.workspace_index.documents
@@ -206,4 +212,3 @@ Narrator: Logic passed
     assert h_len is not None
     assert isinstance(h_len.contents, MarkupContent)
     assert "len" in h_len.contents.value
-

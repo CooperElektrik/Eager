@@ -22,7 +22,9 @@ class EdgeKind(str, Enum):
     CHOICE = "choice"
 
 
-def anon_scene_id(scene_id: str, line_number: int, existing_nodes: Mapping[str, SceneNode] | None = None) -> str:
+def anon_scene_id(
+    scene_id: str, line_number: int, existing_nodes: Mapping[str, SceneNode] | None = None
+) -> str:
     """Build a unique id for an anonymous scene lowered from an inline choice block."""
     base = f"{scene_id}__anon_{line_number}"
     if not existing_nodes or base not in existing_nodes:
@@ -90,7 +92,11 @@ class SceneGraph:
         return bool(self.entry) and node_id in self.reachable_from(self.entry)
 
     def dead_ends(self) -> list[str]:
-        return [nid for nid, node in self.nodes.items() if not node.is_anonymous and not self.successors(nid)]
+        return [
+            nid
+            for nid, node in self.nodes.items()
+            if not node.is_anonymous and not self.successors(nid)
+        ]
 
     def hubs(self, threshold: int = 2) -> list[str]:
         return [nid for nid in self.nodes if len(self.predecessors(nid)) >= threshold]
@@ -103,9 +109,12 @@ class SceneGraph:
 
     def terminal_scenes(self) -> list[str]:
         from eager.script.ast import ParsedReturn
+
         return [
-            nid for nid in self.nodes
-            if self.is_reachable(nid) and not self.successors(nid)
+            nid
+            for nid in self.nodes
+            if self.is_reachable(nid)
+            and not self.successors(nid)
             and not any(isinstance(item, ParsedReturn) for item in self.nodes[nid].body)
         ]
 
@@ -140,8 +149,14 @@ def _process_scene_body(
         for _, _, priors, cur in stack:
             parts = [f"not ({p})" for p in priors] + ([cur] if cur is not None else [])
             if parts:
-                levels.append(parts[0] if len(parts) == 1 else " and ".join(f"({p})" for p in parts))
-        return None if not levels else (levels[0] if len(levels) == 1 else " and ".join(f"({c})" for c in levels))
+                levels.append(
+                    parts[0] if len(parts) == 1 else " and ".join(f"({p})" for p in parts)
+                )
+        return (
+            None
+            if not levels
+            else (levels[0] if len(levels) == 1 else " and ".join(f"({c})" for c in levels))
+        )
 
     def _close_frame(frame: list[Any], end_idx: int) -> None:
         if frame[0] is not None:
@@ -152,7 +167,9 @@ def _process_scene_body(
     for item in body:
         if isinstance(item, ParsedIf):
             stack.append([len(flat), [], [], item.expr_src])
-            flat.append(ParsedCondJump(item.expr_src, 0, item.line_number, item.start_col, item.end_col))
+            flat.append(
+                ParsedCondJump(item.expr_src, 0, item.line_number, item.start_col, item.end_col)
+            )
         elif isinstance(item, (ParsedElif, ParsedElse)):
             if not stack:
                 continue
@@ -165,7 +182,9 @@ def _process_scene_body(
                 frame[2].append(frame[3])
             if isinstance(item, ParsedElif):
                 frame[0], frame[3] = len(flat), item.expr_src
-                flat.append(ParsedCondJump(item.expr_src, 0, item.line_number, item.start_col, item.end_col))
+                flat.append(
+                    ParsedCondJump(item.expr_src, 0, item.line_number, item.start_col, item.end_col)
+                )
             else:
                 frame[0], frame[3] = None, None
         elif isinstance(item, ParsedEnd):
@@ -174,24 +193,55 @@ def _process_scene_body(
         elif isinstance(item, (ParsedJump, ParsedCall)):
             flat.append(item)
             kind = EdgeKind.JUMP if isinstance(item, ParsedJump) else EdgeKind.CALL
-            edges.append(SceneEdge(scene_id, item.target, kind, None, item.line_number, condition=_active_cond()))
+            edges.append(
+                SceneEdge(
+                    scene_id, item.target, kind, None, item.line_number, condition=_active_cond()
+                )
+            )
         elif isinstance(item, ParsedChoiceSet):
             active = _active_cond()
             resolved_opts: list[Any] = []
             for opt in item.options:
-                opt_cond = (f"{active} and ({opt.condition})" if opt.condition else active) if active else opt.condition
+                opt_cond = (
+                    (f"{active} and ({opt.condition})" if opt.condition else active)
+                    if active
+                    else opt.condition
+                )
                 if opt.body:
                     anon_id = anon_scene_id(scene_id, opt.line_number, nodes)
-                    edges.append(SceneEdge(scene_id, anon_id, EdgeKind.CHOICE, opt.text, opt.line_number, condition=opt_cond))
+                    edges.append(
+                        SceneEdge(
+                            scene_id,
+                            anon_id,
+                            EdgeKind.CHOICE,
+                            opt.text,
+                            opt.line_number,
+                            condition=opt_cond,
+                        )
+                    )
                     ab, asp, ahk = _process_scene_body(list(opt.body), anon_id, nodes, edges)
                     nodes[anon_id] = SceneNode(
-                        anon_id, opt.text, opt.line_number, ab + (ParsedReturn(line_number=opt.line_number),),
-                        asp, ahk, True,
+                        anon_id,
+                        opt.text,
+                        opt.line_number,
+                        ab + (ParsedReturn(line_number=opt.line_number),),
+                        asp,
+                        ahk,
+                        True,
                     )
                     resolved_opts.append(replace(opt, target=anon_id))
                 else:
                     if opt.target is not None:
-                        edges.append(SceneEdge(scene_id, opt.target, EdgeKind.CHOICE, opt.text, opt.line_number, condition=opt_cond))
+                        edges.append(
+                            SceneEdge(
+                                scene_id,
+                                opt.target,
+                                EdgeKind.CHOICE,
+                                opt.text,
+                                opt.line_number,
+                                condition=opt_cond,
+                            )
+                        )
                     resolved_opts.append(opt)
             flat.append(replace(item, options=tuple(resolved_opts)))
         else:
@@ -226,7 +276,11 @@ def to_graph(items: Sequence[ParsedItem] | Iterable[ParsedItem]) -> SceneGraph:
                 current_body = []
             first_label = item
         elif isinstance(item, ParsedCharacter):
-            characters[item.id.lower()] = {"name": item.name, "attrs": dict(item.attrs), "line_number": item.line_number}
+            characters[item.id.lower()] = {
+                "name": item.name,
+                "attrs": dict(item.attrs),
+                "line_number": item.line_number,
+            }
             preamble.append(item)
         elif isinstance(item, ParsedDefault):
             defaults.append(item)
@@ -237,18 +291,35 @@ def to_graph(items: Sequence[ParsedItem] | Iterable[ParsedItem]) -> SceneGraph:
             current_body.append(item)
 
     if first_label is None:
-        return SceneGraph(entry=None, nodes={}, edges=(), preamble=tuple(preamble), characters=characters, defaults=tuple(defaults))
+        return SceneGraph(
+            entry=None,
+            nodes={},
+            edges=(),
+            preamble=tuple(preamble),
+            characters=characters,
+            defaults=tuple(defaults),
+        )
 
     scene_order.append((first_label, current_body))
     nodes: dict[str, SceneNode] = {}
     edges: list[SceneEdge] = []
     for label, body in scene_order:
         lowered, speakers, hooks = _process_scene_body(body, label.name, nodes, edges)
-        nodes[label.name] = SceneNode(label.name, label.display_name, label.line_number, lowered, speakers, hooks)
-    return SceneGraph(entry=scene_order[0][0].name, nodes=nodes, edges=tuple(edges), preamble=tuple(preamble), characters=characters, defaults=tuple(defaults))
+        nodes[label.name] = SceneNode(
+            label.name, label.display_name, label.line_number, lowered, speakers, hooks
+        )
+    return SceneGraph(
+        entry=scene_order[0][0].name,
+        nodes=nodes,
+        edges=tuple(edges),
+        preamble=tuple(preamble),
+        characters=characters,
+        defaults=tuple(defaults),
+    )
 
 
 def parse_graph(text: str) -> SceneGraph:
     """Parse screenplay text directly into a SceneGraph."""
     from eager.script.parser import parse
+
     return to_graph(parse(text))

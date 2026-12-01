@@ -235,7 +235,9 @@ def test_compositor_character_reshow_with_slide() -> None:
 
     # Re-show with slide_left
     # target_pos for left is x=480.0. slide_left starts at target_pos + (300, 0) = 780.0
-    comp.show_character("alice", "surprised", position="left", transition="slide_left", duration=0.5)
+    comp.show_character(
+        "alice", "surprised", position="left", transition="slide_left", duration=0.5
+    )
     comp.update(0.01)
     items_left = comp.render_list()
     alice_left = next(it for it in items_left if "alice" in it.asset_id)
@@ -365,8 +367,6 @@ def test_snapshot_serialization_with_extreme_values() -> None:
     assert restored_elem.state.scale.x == -2.0
     assert restored_elem.state.scale.y == 0.0
     assert restored_elem.state.rotation == 1440.5
-
-
 
 
 def test_compositor_overlapping_transitions_and_z_cache() -> None:

@@ -147,6 +147,7 @@ def test_audio_rollback_paused_state() -> None:
     pause_calls = [c for c in backend.calls if c[0] == "pause" and c[1] == "music"]
     assert len(pause_calls) >= 1
 
+
 def test_audio_fade_in_software_ramp() -> None:
     backend = NullAudioBackend()
     mixer = AudioMixer(backend=backend)
@@ -203,7 +204,6 @@ def test_audio_update_preserves_paused_channel() -> None:
     mixer.update(0.016)
     assert mixer.channels["music"].is_playing is True
     assert mixer.channels["music"].is_paused is False
-
 
 
 def test_audio_mixer_save_state_settles_fades(tmp_path: Path) -> None:
@@ -295,5 +295,7 @@ def test_audio_mixer_channel_aliases_and_fade_lifecycle() -> None:
     state["master_volume"] = 0.25
     calls_before_load = len(backend.calls)
     mixer.load_state(state)
-    vol_calls = [c for c in backend.calls[calls_before_load:] if c[0] == "set_volume" and c[1] == "music"]
+    vol_calls = [
+        c for c in backend.calls[calls_before_load:] if c[0] == "set_volume" and c[1] == "music"
+    ]
     assert vol_calls and vol_calls[-1][2] == pytest.approx(0.4 * 0.5 * 0.25)

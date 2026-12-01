@@ -52,7 +52,15 @@ class ParseResult:
     spans: list[TokenSpan]
 
 
-def _add(spans: list[TokenSpan], kind: str, line: int, s: int, e: int, val: str, meta: dict[str, Any] | None = None) -> None:
+def _add(
+    spans: list[TokenSpan],
+    kind: str,
+    line: int,
+    s: int,
+    e: int,
+    val: str,
+    meta: dict[str, Any] | None = None,
+) -> None:
     spans.append(TokenSpan(kind, line, s, line, e, val, meta if meta is not None else {}))
 
 
@@ -80,13 +88,22 @@ def strip_inline_comment(raw_line: str) -> tuple[str, int | None]:
             if in_quote == ch:
                 in_quote = None
             elif in_quote is None:
-                if ch == "'" and 0 < idx < line_len - 1 and raw_line[idx - 1].isalnum() and raw_line[idx + 1].isalnum():
+                if (
+                    ch == "'"
+                    and 0 < idx < line_len - 1
+                    and raw_line[idx - 1].isalnum()
+                    and raw_line[idx + 1].isalnum()
+                ):
                     continue
                 if _has_closing_quote(raw_line, idx, ch):
                     in_quote = ch
         elif (
-            ch == "#" and in_quote is None and idx > 0 and raw_line[idx - 1] in (" ", "\t")
-            and (idx < 2 or raw_line[idx - 2] != "\\") and (idx + 1 == line_len or raw_line[idx + 1] in (" ", "\t"))
+            ch == "#"
+            and in_quote is None
+            and idx > 0
+            and raw_line[idx - 1] in (" ", "\t")
+            and (idx < 2 or raw_line[idx - 2] != "\\")
+            and (idx + 1 == line_len or raw_line[idx + 1] in (" ", "\t"))
         ):
             return raw_line[:idx].rstrip(), idx
     return raw_line, None
@@ -98,7 +115,15 @@ def emit_inline_text_spans(spans: list[TokenSpan], line_idx: int, text: str, col
         path = m.group(1).strip()
         p_start = col0 + m.start(1)
         _add(spans, "voice_tag", line_idx, col0 + m.start(), col0 + m.end(), m.group(0))
-        _add(spans, "voice_path", line_idx, p_start, p_start + len(path), path, {"asset_kind": "voice"})
+        _add(
+            spans,
+            "voice_path",
+            line_idx,
+            p_start,
+            p_start + len(path),
+            path,
+            {"asset_kind": "voice"},
+        )
     for m in _BEAT_ID_TAG_PATTERN.finditer(text):
         _add(spans, "beat_id_tag", line_idx, col0 + m.start(), col0 + m.end(), m.group(1))
     for m in _COLOR_TAG_PATTERN.finditer(text):
@@ -108,7 +133,15 @@ def emit_inline_text_spans(spans: list[TokenSpan], line_idx: int, text: str, col
         if not m.group(0).startswith(("{voice:", "{id=", "{color=")):
             _add(spans, "text_tag", line_idx, col0 + m.start(), col0 + m.end(), m.group(0))
     for m in _VAR_INTERPOLATION_PATTERN.finditer(text):
-        _add(spans, "variable", line_idx, col0 + m.start(1), col0 + m.end(1), m.group(1), {"role": "read"})
+        _add(
+            spans,
+            "variable",
+            line_idx,
+            col0 + m.start(1),
+            col0 + m.end(1),
+            m.group(1),
+            {"role": "read"},
+        )
 
 
 def emit_expression_spans(spans: list[TokenSpan], line_idx: int, expr_str: str, col0: int) -> None:
@@ -125,10 +158,14 @@ def emit_expression_spans(spans: list[TokenSpan], line_idx: int, expr_str: str, 
             _add(spans, "variable", line_idx, i_start, i_end, ident, {"role": "read"})
 
 
-def emit_hook_spans(spans: list[TokenSpan], line_idx: int, content_line: str, hook_offset: int) -> None:
+def emit_hook_spans(
+    spans: list[TokenSpan], line_idx: int, content_line: str, hook_offset: int
+) -> None:
     """Emit TokenSpans for a hook invocation and its positional/keyword arguments."""
-    raw = [(m.group(1) or m.group(2) or m.group(3), hook_offset + m.start(), hook_offset + m.end())
-           for m in _TOKEN_PATTERN.finditer(content_line[hook_offset:])]
+    raw = [
+        (m.group(1) or m.group(2) or m.group(3), hook_offset + m.start(), hook_offset + m.end())
+        for m in _TOKEN_PATTERN.finditer(content_line[hook_offset:])
+    ]
     if not raw:
         return
     hook, h_s, h_e = raw[0]
@@ -136,22 +173,54 @@ def emit_hook_spans(spans: list[TokenSpan], line_idx: int, content_line: str, ho
     args = raw[1:]
 
     if hook in ("bg", "scene") and args:
-        _add(spans, "hook_arg", line_idx, args[0][1], args[0][2], args[0][0], {"asset_kind": "background"})
+        _add(
+            spans,
+            "hook_arg",
+            line_idx,
+            args[0][1],
+            args[0][2],
+            args[0][0],
+            {"asset_kind": "background"},
+        )
     elif hook == "scene_bg":
         if args:
             _add(spans, "jump_target", line_idx, args[0][1], args[0][2], args[0][0])
         if len(args) >= 2 and "=" not in args[1][0]:
-            _add(spans, "hook_arg", line_idx, args[1][1], args[1][2], args[1][0], {"asset_kind": "background"})
+            _add(
+                spans,
+                "hook_arg",
+                line_idx,
+                args[1][1],
+                args[1][2],
+                args[1][0],
+                {"asset_kind": "background"},
+            )
     elif hook == "image" and len(args) >= 2 and "=" not in args[1][0]:
-        _add(spans, "hook_arg", line_idx, args[1][1], args[1][2], args[1][0], {"asset_kind": "image"})
+        _add(
+            spans, "hook_arg", line_idx, args[1][1], args[1][2], args[1][0], {"asset_kind": "image"}
+        )
     elif hook in ("show", "hide", "move", "expr") and args:
         ch, c_s, c_e = args[0]
         _add(spans, "hook_arg", line_idx, c_s, c_e, ch, {"character": ch.lower()})
-        if len(args) > 1 and not args[1][0].startswith(("at", "with", "to")) and "=" not in args[1][0]:
-            _add(spans, "emotion", line_idx, args[1][1], args[1][2], args[1][0], {"character": ch.lower()})
+        if (
+            len(args) > 1
+            and not args[1][0].startswith(("at", "with", "to"))
+            and "=" not in args[1][0]
+        ):
+            _add(
+                spans,
+                "emotion",
+                line_idx,
+                args[1][1],
+                args[1][2],
+                args[1][0],
+                {"character": ch.lower()},
+            )
     elif hook == "play" or hook.startswith("play_"):
         _emit_audio_hook_spans(spans, line_idx, hook, args)
-    elif hook in ("stop", "pause", "resume", "volume") or hook.startswith(("stop_", "pause_", "resume_", "volume_")):
+    elif hook in ("stop", "pause", "resume", "volume") or hook.startswith(
+        ("stop_", "pause_", "resume_", "volume_")
+    ):
         for tok, t_s, t_e in args:
             if "=" not in tok:
                 _add(spans, "hook_arg", line_idx, t_s, t_e, tok)
@@ -165,10 +234,19 @@ def emit_hook_spans(spans: list[TokenSpan], line_idx: int, content_line: str, ho
             k, _, v = tok.partition("=")
             k_e = t_s + len(k)
             _add(spans, "hook_kwarg_key", line_idx, t_s, k_e, k)
-            _add(spans, "color_literal" if v.startswith("#") else "hook_kwarg_val", line_idx, k_e + 1, t_e, v)
+            _add(
+                spans,
+                "color_literal" if v.startswith("#") else "hook_kwarg_val",
+                line_idx,
+                k_e + 1,
+                t_e,
+                v,
+            )
 
 
-def _emit_audio_hook_spans(spans: list[TokenSpan], line_idx: int, hook: str, args: list[tuple[str, int, int]]) -> None:
+def _emit_audio_hook_spans(
+    spans: list[TokenSpan], line_idx: int, hook: str, args: list[tuple[str, int, int]]
+) -> None:
     is_short = hook.startswith("play_")
     chan_def = hook.removeprefix("play_") if is_short else "music"
     emitted = False
@@ -176,20 +254,58 @@ def _emit_audio_hook_spans(spans: list[TokenSpan], line_idx: int, hook: str, arg
         f_tok, f_s, f_e = args[0]
         is_chan = (not is_short) and f_tok in _AUDIO_CHANNELS
         if is_chan and len(args) > 1 and "=" not in args[1][0]:
-            _add(spans, "hook_arg", line_idx, args[1][1], args[1][2], args[1][0], {"asset_kind": "audio", "channel": f_tok})
+            _add(
+                spans,
+                "hook_arg",
+                line_idx,
+                args[1][1],
+                args[1][2],
+                args[1][0],
+                {"asset_kind": "audio", "channel": f_tok},
+            )
             emitted = True
         elif not is_chan and "=" not in f_tok:
-            _add(spans, "hook_arg", line_idx, f_s, f_e, f_tok, {"asset_kind": "audio", "channel": chan_def})
+            _add(
+                spans,
+                "hook_arg",
+                line_idx,
+                f_s,
+                f_e,
+                f_tok,
+                {"asset_kind": "audio", "channel": chan_def},
+            )
             emitted = True
     if not emitted:
-        chan_val = next((t.split("=", 1)[1].strip("\"'") or chan_def for t, _, _ in args if t.startswith("channel=")), chan_def)
+        chan_val = next(
+            (
+                t.split("=", 1)[1].strip("\"'") or chan_def
+                for t, _, _ in args
+                if t.startswith("channel=")
+            ),
+            chan_def,
+        )
         for tok, t_s, _ in args:
             if tok.startswith("track="):
                 val = tok.split("=", 1)[1].strip("\"'")
                 if val:
                     vs = t_s + 6 + (1 if tok[6:].startswith(('"', "'")) else 0)
-                    _add(spans, "hook_arg", line_idx, vs, vs + len(val), val, {"asset_kind": "audio", "channel": chan_val})
+                    _add(
+                        spans,
+                        "hook_arg",
+                        line_idx,
+                        vs,
+                        vs + len(val),
+                        val,
+                        {"asset_kind": "audio", "channel": chan_val},
+                    )
                     break
 
 
-__all__ = ["ParseResult", "TokenSpan", "emit_expression_spans", "emit_hook_spans", "emit_inline_text_spans", "strip_inline_comment"]
+__all__ = [
+    "ParseResult",
+    "TokenSpan",
+    "emit_expression_spans",
+    "emit_hook_spans",
+    "emit_inline_text_spans",
+    "strip_inline_comment",
+]

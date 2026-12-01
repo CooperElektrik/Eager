@@ -54,4 +54,3 @@ class TestHardwareAudioBackends:
         assert not backend.is_playing("music")
 
         backend.shutdown()
-

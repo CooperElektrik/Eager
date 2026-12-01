@@ -192,5 +192,3 @@ def test_timeline_flush_alias() -> None:
     timeline.flush()
     assert timeline.active_count == 0
     assert target.opacity == pytest.approx(0.75)
-
-

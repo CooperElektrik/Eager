@@ -150,6 +150,7 @@ Narrator: The dungeon ends here.
 # Linear Flow and Visited Scenes
 # ---------------------------------------------------------------------------
 
+
 def test_linear_execution_flow() -> None:
     graph = eager.script.parse_graph(LINEAR_SCRIPT)
     vm = StoryVM(graph)
@@ -226,6 +227,7 @@ def test_empty_graph_handling() -> None:
 # Branching and Choice Handling
 # ---------------------------------------------------------------------------
 
+
 def test_branching_selection_numeric() -> None:
     graph = eager.script.parse_graph(CHOICE_SCRIPT)
     vm = StoryVM(graph)
@@ -300,6 +302,7 @@ def test_choose_without_pending_choice_raises_error() -> None:
 # ---------------------------------------------------------------------------
 # Inline Choice Blocks
 # ---------------------------------------------------------------------------
+
 
 def _run_inline(script: str, choice: int = 0) -> tuple[StoryVM, list[object]]:
     graph = eager.script.parse_graph(script)
@@ -441,6 +444,7 @@ Narrator: in final scene
 # ---------------------------------------------------------------------------
 # Logic, Variables, Conditionals, and Expressions
 # ---------------------------------------------------------------------------
+
 
 def test_variable_default_and_mutation() -> None:
     script = """
@@ -609,6 +613,7 @@ Narrator: Secret is [persistent.__class__], [persistent._data], and [_private].
 # Subroutine Execution
 # ---------------------------------------------------------------------------
 
+
 def test_nested_subroutine_call_stack() -> None:
     graph = eager.script.parse_graph(SUBROUTINE_SCRIPT)
     vm = StoryVM(graph)
@@ -640,7 +645,9 @@ def test_nested_subroutine_call_stack() -> None:
     assert returns[1].target == "main"
 
     # Check dialogue beats order
-    hero_dialogues = [e.text for e in events if isinstance(e, DialogueEvent) and e.speaker == "Hero"]
+    hero_dialogues = [
+        e.text for e in events if isinstance(e, DialogueEvent) and e.speaker == "Hero"
+    ]
     assert hero_dialogues == [
         "Preparing to investigate.",
         "Investigation concluded.",
@@ -655,6 +662,7 @@ def test_nested_subroutine_call_stack() -> None:
 # ---------------------------------------------------------------------------
 # StoryVM History Architecture Invariant
 # ---------------------------------------------------------------------------
+
 
 def test_vm_has_no_legacy_history_stack() -> None:
     """StoryVM must remain lightweight and stateless without internal history stacks."""
@@ -733,8 +741,6 @@ The end.
     vm2.step()  # SceneEnterEvent
     ev_second = vm2.step()
     assert getattr(ev_second, "text", None) == "Already saw ending!"
-
-
 
 
 def test_vm_load_preserves_is_ended() -> None:

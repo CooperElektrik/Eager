@@ -69,7 +69,8 @@ def test_definition_characters_variables_and_assets():
         (root / "assets" / "bg" / "park.png").write_bytes(b"PNG")
 
         f1 = root / "script.es"
-        f1.write_text("""@character kaori "Kaori"
+        f1.write_text(
+            """@character kaori "Kaori"
 @default health = 100
 ## Scene 1 --- s1
 Kaori: Hello
@@ -78,7 +79,9 @@ $ health -= 10
 ~ bg missing_park
 UnknownSpeaker: Who am I?
 $ uninitialized_var = 5
-""", encoding="utf-8")
+""",
+            encoding="utf-8",
+        )
 
         index = WorkspaceIndex(root)
         index.initialize()
@@ -116,13 +119,16 @@ def test_references_character_and_variable_occurrences():
     """Verify Find References locates all character and variable occurrences across workspace."""
     with tempfile.TemporaryDirectory() as tmpdir:
         root = Path(tmpdir).resolve()
-        (root / "f1.es").write_text("""@character hoshiko "Hoshiko"
+        (root / "f1.es").write_text(
+            """@character hoshiko "Hoshiko"
 @default affinity = 10
 ## Scene 1 --- s1
 Hoshiko: Hi
 ~ show hoshiko smile
 $ affinity += 5
-""", encoding="utf-8")
+""",
+            encoding="utf-8",
+        )
 
         index = WorkspaceIndex(root)
         index.initialize()
@@ -182,7 +188,10 @@ def test_include_directive_definition_and_links():
 
         # Document links
         links = compute_document_links(doc, index)
-        assert any(link.target is not None and normalize_uri(link.target) == normalize_uri(f_inc.as_uri()) for link in links)
+        assert any(
+            link.target is not None and normalize_uri(link.target) == normalize_uri(f_inc.as_uri())
+            for link in links
+        )
 
 
 def test_include_and_asset_traversal_blocked():
@@ -212,5 +221,3 @@ def test_include_and_asset_traversal_blocked():
         assert compute_definition(doc, index, Position(line=0, character=12)) is None
         assert compute_document_links(doc, index) == []
         assert index.asset_index.resolve_asset_path("background", "../secret.png") is None
-
-

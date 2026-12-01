@@ -27,6 +27,6 @@ from eager.stage.director import StageDirector
 from eager.ui.player import BasePlayer
 
 # Avoid: legacy package names
-from eager_core.events import DialogueEvent       # Fails: removed in 0.9+
-from eager_runtime.session import GameSession     # Fails: removed in 0.9+
+from eager_core.events import DialogueEvent  # Fails: removed in 0.9+
+from eager_runtime.session import GameSession  # Fails: removed in 0.9+
 ```

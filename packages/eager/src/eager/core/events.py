@@ -7,31 +7,68 @@ from dataclasses import dataclass
 from typing import Any, ClassVar, TypeAlias
 
 __all__ = [
-    "AppendEvent", "ChoiceOption", "ChoicePromptEvent", "DialogueEvent", "FreshBoxEvent",
-    "HookEvent", "NarrationEvent", "SceneEnterEvent", "SceneExitEvent", "StoryEndEvent", "StoryEvent",
+    "AppendEvent",
+    "ChoiceOption",
+    "ChoicePromptEvent",
+    "DialogueEvent",
+    "FreshBoxEvent",
+    "HookEvent",
+    "NarrationEvent",
+    "SceneEnterEvent",
+    "SceneExitEvent",
+    "StoryEndEvent",
+    "StoryEvent",
 ]
+
 
 class _TypedNode:
     __slots__ = ()
     _type: ClassVar[str]
+
     @property
-    def type(self) -> str: return self._type
+    def type(self) -> str:
+        return self._type
+
 
 @dataclass(frozen=True, slots=True)
 class SceneEnterEvent(_TypedNode):
-    scene_id: str; display_name: str; line_number: int; _type: ClassVar[str] = "scene_enter"
+    scene_id: str
+    display_name: str
+    line_number: int
+    _type: ClassVar[str] = "scene_enter"
+
+
 @dataclass(frozen=True, slots=True)
 class DialogueEvent(_TypedNode):
-    speaker: str; text: str; voice: str | None; emotion: str | None; line_number: int; character_id: str | None = None; _type: ClassVar[str] = "dialogue"
+    speaker: str
+    text: str
+    voice: str | None
+    emotion: str | None
+    line_number: int
+    character_id: str | None = None
+    _type: ClassVar[str] = "dialogue"
+
+
 @dataclass(frozen=True, slots=True)
 class AppendEvent(_TypedNode):
-    text: str; line_number: int; _type: ClassVar[str] = "append"
+    text: str
+    line_number: int
+    _type: ClassVar[str] = "append"
+
+
 @dataclass(frozen=True, slots=True)
 class FreshBoxEvent(_TypedNode):
-    text: str; line_number: int; _type: ClassVar[str] = "fresh_box"
+    text: str
+    line_number: int
+    _type: ClassVar[str] = "fresh_box"
+
+
 @dataclass(frozen=True, slots=True)
 class NarrationEvent(_TypedNode):
-    text: str; line_number: int; _type: ClassVar[str] = "narration"
+    text: str
+    line_number: int
+    _type: ClassVar[str] = "narration"
+
 
 @dataclass(frozen=True, slots=True)
 class ChoiceOption:
@@ -43,39 +80,91 @@ class ChoiceOption:
     line_number: int = 0
     condition: str | None = None
     enabled: bool = True
+
     def to_dict(self) -> dict[str, object]:
-        data: dict[str, object] = {"index": self.index, "text": self.text, "target": self.target, "line_number": self.line_number, "enabled": self.enabled}
+        data: dict[str, object] = {
+            "index": self.index,
+            "text": self.text,
+            "target": self.target,
+            "line_number": self.line_number,
+            "enabled": self.enabled,
+        }
         if self.condition is not None:
             data["condition"] = self.condition
         return data
+
     @classmethod
     def from_dict(cls, data: Mapping[str, object]) -> ChoiceOption:
-        iv, lv, tv, cv = data["index"], data.get("line_number", 0), data.get("target"), data.get("condition")
-        return cls(
-            index=int(iv) if isinstance(iv, (int, str)) else 0, text=str(data["text"]),
-            target=str(tv) if tv is not None else None, line_number=int(lv) if isinstance(lv, (int, str)) else 0,
-            condition=str(cv) if cv is not None else None, enabled=bool(data.get("enabled", True)),
+        iv, lv, tv, cv = (
+            data["index"],
+            data.get("line_number", 0),
+            data.get("target"),
+            data.get("condition"),
         )
+        return cls(
+            index=int(iv) if isinstance(iv, (int, str)) else 0,
+            text=str(data["text"]),
+            target=str(tv) if tv is not None else None,
+            line_number=int(lv) if isinstance(lv, (int, str)) else 0,
+            condition=str(cv) if cv is not None else None,
+            enabled=bool(data.get("enabled", True)),
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class ChoicePromptEvent(_TypedNode):
-    options: tuple[ChoiceOption, ...]; line_number: int; timeout: float | None = None; default_index: int = 0; _type: ClassVar[str] = "choice_prompt"
+    options: tuple[ChoiceOption, ...]
+    line_number: int
+    timeout: float | None = None
+    default_index: int = 0
+    _type: ClassVar[str] = "choice_prompt"
+
+
 @dataclass(frozen=True, slots=True)
 class TextInputPromptEvent(_TypedNode):
-    var_name: str; prompt: str; default: str = ""; max_length: int = 32; line_number: int = 0; _type: ClassVar[str] = "text_input_prompt"
+    var_name: str
+    prompt: str
+    default: str = ""
+    max_length: int = 32
+    line_number: int = 0
+    _type: ClassVar[str] = "text_input_prompt"
+
+
 @dataclass(frozen=True, slots=True)
 class HookEvent(_TypedNode):
-    hook_name: str; args: str; line_number: int; _type: ClassVar[str] = "hook"
+    hook_name: str
+    args: str
+    line_number: int
+    _type: ClassVar[str] = "hook"
+
+
 @dataclass(frozen=True, slots=True)
 class SceneExitEvent(_TypedNode):
-    scene_id: str; transition_kind: str; target: str | None; line_number: int; _type: ClassVar[str] = "scene_exit"
+    scene_id: str
+    transition_kind: str
+    target: str | None
+    line_number: int
+    _type: ClassVar[str] = "scene_exit"
+
+
 @dataclass(frozen=True, slots=True)
 class StoryEndEvent(_TypedNode):
-    scene_id: str | None; reason: str; _type: ClassVar[str] = "story_end"
+    scene_id: str | None
+    reason: str
+    _type: ClassVar[str] = "story_end"
+
 
 StoryEvent: TypeAlias = (
-    SceneEnterEvent | DialogueEvent | AppendEvent | FreshBoxEvent | NarrationEvent
-    | ChoicePromptEvent | TextInputPromptEvent | HookEvent | SceneExitEvent | StoryEndEvent
+    SceneEnterEvent
+    | DialogueEvent
+    | AppendEvent
+    | FreshBoxEvent
+    | NarrationEvent
+    | ChoicePromptEvent
+    | TextInputPromptEvent
+    | HookEvent
+    | SceneExitEvent
+    | StoryEndEvent
 )
 
 
@@ -114,22 +203,29 @@ class EventDispatcher:
         def decorator(func: _Callable[..., Any]) -> _Callable[..., Any]:
             self._hook_handlers.setdefault(hook_name, []).append(func)
             return func
+
         return decorator
 
-    def on_event(self, event_type: type[StoryEvent]) -> _Callable[[_Callable[[Any], Any]], _Callable[[Any], Any]]:
+    def on_event(
+        self, event_type: type[StoryEvent]
+    ) -> _Callable[[_Callable[[Any], Any]], _Callable[[Any], Any]]:
         def decorator(func: _Callable[[Any], Any]) -> _Callable[[Any], Any]:
             self._event_handlers.setdefault(event_type, []).append(func)
             return func
+
         return decorator
 
     def on_any_hook(self, func: _Callable[[HookEvent], Any]) -> _Callable[[HookEvent], Any]:
-        self._any_hook_handlers.append(func); return func
+        self._any_hook_handlers.append(func)
+        return func
 
     def on_any_event(self, func: _Callable[[StoryEvent], Any]) -> _Callable[[StoryEvent], Any]:
-        self._any_event_handlers.append(func); return func
+        self._any_event_handlers.append(func)
+        return func
 
     def on_unhandled_hook(self, func: _Callable[[HookEvent], Any]) -> _Callable[[HookEvent], Any]:
-        self._unhandled_hook_handlers.append(func); return func
+        self._unhandled_hook_handlers.append(func)
+        return func
 
     def dispatch(self, event: StoryEvent) -> None:
         """Dispatch a single StoryEvent to all matching registered handlers."""
@@ -140,16 +236,23 @@ class EventDispatcher:
         if isinstance(event, HookEvent):
             handled = False
             for any_hook in list(self._any_hook_handlers):
-                any_hook(event); handled = True
+                any_hook(event)
+                handled = True
             for handler in list(self._hook_handlers.get(event.hook_name, ())):
-                handler(event.args); handled = True
+                handler(event.args)
+                handled = True
             if not handled:
                 for fallback in list(self._unhandled_hook_handlers):
-                    fallback(event); handled = True
+                    fallback(event)
+                    handled = True
                 if self.strict_hooks:
-                    raise UnhandledHookError(f"Unhandled hook '{event.hook_name}' at line {event.line_number}")
+                    raise UnhandledHookError(
+                        f"Unhandled hook '{event.hook_name}' at line {event.line_number}"
+                    )
                 if not handled and self.warn_unhandled_hooks:
-                    _logger.warning("Unhandled hook %r at line %d", event.hook_name, event.line_number)
+                    _logger.warning(
+                        "Unhandled hook %r at line %d", event.hook_name, event.line_number
+                    )
 
     def run_until_pause(self, vm: _StepVM) -> StoryEvent | None:
         """Step the VM and dispatch events until a ChoicePromptEvent or StoryEndEvent is encountered."""
@@ -164,6 +267,7 @@ class EventDispatcher:
 
 # ── Input actions & keymap ───────────────────────────────────────────────────
 
+
 def normalize_keysym(raw_key: str) -> str:
     """Normalize platform/backend keysym strings to canonical Eager key names."""
     k = raw_key.lower()
@@ -171,18 +275,55 @@ def normalize_keysym(raw_key: str) -> str:
         return k[1]
     if k.startswith("num_") and len(k) == 5 and k[4].isdigit():
         return k[4]
-    return {"return": "enter", "num_enter": "enter", "prior": "pageup", "next": "pagedown", "control_l": "ctrl", "control_r": "ctrl", "lctrl": "ctrl", "rctrl": "ctrl"}.get(k, k)
+    return {
+        "return": "enter",
+        "num_enter": "enter",
+        "prior": "pageup",
+        "next": "pagedown",
+        "control_l": "ctrl",
+        "control_r": "ctrl",
+        "lctrl": "ctrl",
+        "rctrl": "ctrl",
+    }.get(k, k)
 
 
 class InputAction(str, _Enum):
     """Semantic user input actions independent of concrete backend keys."""
 
     ADVANCE, ROLLBACK, ROLL_FORWARD, CHOOSE = "advance", "rollback", "roll_forward", "choose"
-    POINTER_MOVE, POINTER_CLICK, POINTER_RELEASE, SCROLL = "pointer_move", "pointer_click", "pointer_release", "scroll"
-    NAV_UP, NAV_DOWN, NAV_LEFT, NAV_RIGHT, CONFIRM, CANCEL = "nav_up", "nav_down", "nav_left", "nav_right", "confirm", "cancel"
-    SKIP_TOGGLE, SKIP_HOLD, SKIP_RELEASE, AUTO_TOGGLE = "skip_toggle", "skip_hold", "skip_release", "auto_toggle"
-    QUICK_SAVE, QUICK_LOAD, GAME_MENU, HISTORY, HIDE_UI = "quick_save", "quick_load", "game_menu", "history", "hide_ui"
-    SCREENSHOT, FULLSCREEN, TEXT_CHAR, TEXT_BACKSPACE = "screenshot", "fullscreen", "text_char", "text_backspace"
+    POINTER_MOVE, POINTER_CLICK, POINTER_RELEASE, SCROLL = (
+        "pointer_move",
+        "pointer_click",
+        "pointer_release",
+        "scroll",
+    )
+    NAV_UP, NAV_DOWN, NAV_LEFT, NAV_RIGHT, CONFIRM, CANCEL = (
+        "nav_up",
+        "nav_down",
+        "nav_left",
+        "nav_right",
+        "confirm",
+        "cancel",
+    )
+    SKIP_TOGGLE, SKIP_HOLD, SKIP_RELEASE, AUTO_TOGGLE = (
+        "skip_toggle",
+        "skip_hold",
+        "skip_release",
+        "auto_toggle",
+    )
+    QUICK_SAVE, QUICK_LOAD, GAME_MENU, HISTORY, HIDE_UI = (
+        "quick_save",
+        "quick_load",
+        "game_menu",
+        "history",
+        "hide_ui",
+    )
+    SCREENSHOT, FULLSCREEN, TEXT_CHAR, TEXT_BACKSPACE = (
+        "screenshot",
+        "fullscreen",
+        "text_char",
+        "text_backspace",
+    )
     RELOAD, DEBUG_OVERLAY, QUIT = "reload", "debug_overlay", "quit"
 
 
@@ -190,17 +331,36 @@ class Keymap:
     """Configurable mapping of backend-neutral key identifiers to semantic InputActions."""
 
     DEFAULT_BINDINGS: ClassVar[dict[str, InputAction]] = {
-        "space": InputAction.ADVANCE, "enter": InputAction.ADVANCE, "return": InputAction.ADVANCE,
-        "mouse_left": InputAction.ADVANCE, "pageup": InputAction.ROLLBACK, "backspace": InputAction.ROLLBACK,
-        "mouse_wheel_up": InputAction.ROLLBACK, "pagedown": InputAction.ROLL_FORWARD,
-        "mouse_wheel_down": InputAction.ROLL_FORWARD, "ctrl": InputAction.SKIP_HOLD,
-        "lctrl": InputAction.SKIP_HOLD, "rctrl": InputAction.SKIP_HOLD, "tab": InputAction.SKIP_TOGGLE,
-        "a": InputAction.AUTO_TOGGLE, "h": InputAction.HIDE_UI, "v": InputAction.HISTORY,
-        "escape": InputAction.GAME_MENU, "mouse_right": InputAction.GAME_MENU,
-        "f5": InputAction.QUICK_SAVE, "f9": InputAction.QUICK_LOAD, "s": InputAction.SCREENSHOT,
-        "f": InputAction.FULLSCREEN, "f11": InputAction.FULLSCREEN, "shift+r": InputAction.RELOAD,
-        "f3": InputAction.DEBUG_OVERLAY, "up": InputAction.NAV_UP, "down": InputAction.NAV_DOWN,
-        "left": InputAction.NAV_LEFT, "right": InputAction.NAV_RIGHT, "q": InputAction.QUIT,
+        "space": InputAction.ADVANCE,
+        "enter": InputAction.ADVANCE,
+        "return": InputAction.ADVANCE,
+        "mouse_left": InputAction.ADVANCE,
+        "pageup": InputAction.ROLLBACK,
+        "backspace": InputAction.ROLLBACK,
+        "mouse_wheel_up": InputAction.ROLLBACK,
+        "pagedown": InputAction.ROLL_FORWARD,
+        "mouse_wheel_down": InputAction.ROLL_FORWARD,
+        "ctrl": InputAction.SKIP_HOLD,
+        "lctrl": InputAction.SKIP_HOLD,
+        "rctrl": InputAction.SKIP_HOLD,
+        "tab": InputAction.SKIP_TOGGLE,
+        "a": InputAction.AUTO_TOGGLE,
+        "h": InputAction.HIDE_UI,
+        "v": InputAction.HISTORY,
+        "escape": InputAction.GAME_MENU,
+        "mouse_right": InputAction.GAME_MENU,
+        "f5": InputAction.QUICK_SAVE,
+        "f9": InputAction.QUICK_LOAD,
+        "s": InputAction.SCREENSHOT,
+        "f": InputAction.FULLSCREEN,
+        "f11": InputAction.FULLSCREEN,
+        "shift+r": InputAction.RELOAD,
+        "f3": InputAction.DEBUG_OVERLAY,
+        "up": InputAction.NAV_UP,
+        "down": InputAction.NAV_DOWN,
+        "left": InputAction.NAV_LEFT,
+        "right": InputAction.NAV_RIGHT,
+        "q": InputAction.QUIT,
     }
 
     def __init__(self, bindings: dict[str, InputAction] | None = None) -> None:
@@ -208,6 +368,11 @@ class Keymap:
         if bindings:
             self.bindings.update(bindings)
 
-    def map_key(self, key_name: str) -> InputAction | None: return self.bindings.get(normalize_keysym(key_name))
-    def bind(self, key_name: str, action: InputAction) -> None: self.bindings[normalize_keysym(key_name)] = action
-    def unbind(self, key_name: str) -> None: self.bindings.pop(normalize_keysym(key_name), None)
+    def map_key(self, key_name: str) -> InputAction | None:
+        return self.bindings.get(normalize_keysym(key_name))
+
+    def bind(self, key_name: str, action: InputAction) -> None:
+        self.bindings[normalize_keysym(key_name)] = action
+
+    def unbind(self, key_name: str) -> None:
+        self.bindings.pop(normalize_keysym(key_name), None)

@@ -189,18 +189,41 @@ def _uninstall_cmd(installer: str, python: str) -> list[str]:
 def _install_cmd(installer: str, python: str) -> list[str]:
     if installer == "uv":
         return [
-            "uv", "pip", "install", "--python", python, "--no-cache", "--reinstall",
-            "--no-binary", "pillow-simd", PILLOW_SIMD_REQUIREMENT,
+            "uv",
+            "pip",
+            "install",
+            "--python",
+            python,
+            "--no-cache",
+            "--reinstall",
+            "--no-binary",
+            "pillow-simd",
+            PILLOW_SIMD_REQUIREMENT,
         ]
     return [
-        python, "-m", "pip", "install", "--no-cache-dir", "--force-reinstall",
-        "--no-binary", "pillow-simd", PILLOW_SIMD_REQUIREMENT,
+        python,
+        "-m",
+        "pip",
+        "install",
+        "--no-cache-dir",
+        "--force-reinstall",
+        "--no-binary",
+        "pillow-simd",
+        PILLOW_SIMD_REQUIREMENT,
     ]
 
 
 def _restore_cmd(installer: str, python: str) -> list[str]:
     if installer == "uv":
-        return ["uv", "pip", "install", "--python", python, "--no-cache", PILLOW_REQUIREMENT]
+        return [
+            "uv",
+            "pip",
+            "install",
+            "--python",
+            python,
+            "--no-cache",
+            PILLOW_REQUIREMENT,
+        ]
     return [python, "-m", "pip", "install", "--no-cache-dir", PILLOW_REQUIREMENT]
 
 
@@ -217,9 +240,12 @@ def _run(cmd: list[str], *, env: dict[str, str] | None, dry_run: bool) -> int:
 def _pip_available(installer: str, python: str) -> bool:
     if installer == "uv":
         return shutil.which("uv") is not None
-    return subprocess.run(
-        [python, "-m", "pip", "--version"], capture_output=True, check=False
-    ).returncode == 0
+    return (
+        subprocess.run(
+            [python, "-m", "pip", "--version"], capture_output=True, check=False
+        ).returncode
+        == 0
+    )
 
 
 def _verify(python: str, *, dry_run: bool) -> int:
@@ -310,7 +336,9 @@ def main(argv: list[str] | None = None) -> int:
     if not args.skip_deps_check and not args.dry_run:
         ok, detail = _check_native_deps(target)
         if not ok:
-            print(f"error: build dependency check failed.\n{_DEP_HINT}", file=sys.stderr)
+            print(
+                f"error: build dependency check failed.\n{_DEP_HINT}", file=sys.stderr
+            )
             if detail:
                 print(f"\nprobe output:\n{detail}", file=sys.stderr)
             return 1

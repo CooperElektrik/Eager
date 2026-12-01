@@ -260,7 +260,9 @@ def test_document_scans_scene_bg_play_ambient_and_ignores_stop_volume_assets() -
     label_refs = [o.name for o in doc.occurrences if o.kind == "label_ref"]
     assert "intro" in label_refs
 
-    asset_refs = [(o.metadata.get("asset_kind"), o.name) for o in doc.occurrences if o.kind == "asset_ref"]
+    asset_refs = [
+        (o.metadata.get("asset_kind"), o.name) for o in doc.occurrences if o.kind == "asset_ref"
+    ]
     assert ("background", "bg_park") in asset_refs
     assert ("audio", "wind_loop") in asset_refs
     assert ("audio", "theme_main") in asset_refs
@@ -304,6 +306,3 @@ def test_workspace_and_features_resolve_image_hook_assets(tmp_path: Path) -> Non
 
     links = compute_document_links(doc, ws)
     assert any(lnk.target == badge.as_uri() for lnk in links)
-
-
-

@@ -44,7 +44,12 @@ from eager.script import (
 )
 from eager.script.expr import BUILTIN_EXPR_FUNCTION_NAMES, ExprError, compile_expr
 
-_MASK32, _MASK64, _MULT64, _DEFAULT_SEQ = 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 6364136223846793005, 0xDA3E39CB94B95BDB
+_MASK32, _MASK64, _MULT64, _DEFAULT_SEQ = (
+    0xFFFFFFFF,
+    0xFFFFFFFFFFFFFFFF,
+    6364136223846793005,
+    0xDA3E39CB94B95BDB,
+)
 
 
 class PCG32:
@@ -106,9 +111,15 @@ class PCG32:
         if not isinstance(state, Sequence) or isinstance(state, (str, bytes)) or len(state) != 2:
             raise ValueError("PCG32 state must be a 2-element [state, inc] sequence")
         s, inc = state[0], state[1]
-        if isinstance(s, bool) or not isinstance(s, int) or isinstance(inc, bool) or not isinstance(inc, int):
+        if (
+            isinstance(s, bool)
+            or not isinstance(s, int)
+            or isinstance(inc, bool)
+            or not isinstance(inc, int)
+        ):
             raise TypeError("PCG32 state elements must be integers")
         self._state, self._inc = s & _MASK64, (inc & _MASK64) | 1
+
 
 if TYPE_CHECKING:
     from eager.script.graph import SceneGraph
@@ -128,7 +139,11 @@ class StoryRuntimeError(EagerRuntimeError):
 _INTERPOLATION_PATTERN = re.compile(r"\[\[|\]\]|\[([a-zA-Z_][a-zA-Z0-9_\.]*)\]")
 _RESERVED_COMPUTED_NAMES: frozenset[str] = BUILTIN_EXPR_FUNCTION_NAMES | {"persistent"}
 _AUG_OPS: dict[str, Callable[[Any, Any], Any]] = {
-    "+=": operator.add, "-=": operator.sub, "*=": operator.mul, "/=": operator.truediv, "%=": operator.mod,
+    "+=": operator.add,
+    "-=": operator.sub,
+    "*=": operator.mul,
+    "/=": operator.truediv,
+    "%=": operator.mod,
 }
 
 
@@ -158,10 +173,13 @@ class StoryVM:
             self._persistent: Any = persistent
         else:
             from eager.core.storage import PersistentData
+
             self._persistent = PersistentData()
         self._visited_scenes: set[str] = set()
         self._rng = PCG32(rng_seed)
-        self._persistent_dirty = self._is_ended = self._just_entered_scene = self._preamble_done = False
+        self._persistent_dirty = self._is_ended = self._just_entered_scene = self._preamble_done = (
+            False
+        )
         self._pending_choice: ChoicePromptEvent | None = None
         self._pending_text_input: TextInputPromptEvent | None = None
         self.translate_fn: Callable[[str], str] | None = None
@@ -249,7 +267,14 @@ class StoryVM:
         env["persistent"] = self._persistent
         env.setdefault("visited", lambda sid: sid in self._visited_scenes)
         env.setdefault("seen", self._is_seen)
-        env.setdefault("random", lambda a=0, b=1: self._rng.randint(a, b) if isinstance(a, int) and isinstance(b, int) else self._rng.uniform(a, b))
+        env.setdefault(
+            "random",
+            lambda a=0, b=1: (
+                self._rng.randint(a, b)
+                if isinstance(a, int) and isinstance(b, int)
+                else self._rng.uniform(a, b)
+            ),
+        )
         env.setdefault("chance", lambda p: self._rng.random() < (p / 100.0 if p > 1 else p))
         return env
 
@@ -274,8 +299,22 @@ class StoryVM:
                 if any(p.startswith("_") for p in parts):
                     return f"[{var_name}]"
                 p0 = parts[0]
-                curr: Any = self._persistent if p0 == "persistent" else (self._computed_vars[p0]() if p0 in self._computed_vars else self._variables.get(p0) if p0 in self._variables else None)
-                if curr is None and p0 not in ("persistent", *self._computed_vars, *self._variables):
+                curr: Any = (
+                    self._persistent
+                    if p0 == "persistent"
+                    else (
+                        self._computed_vars[p0]()
+                        if p0 in self._computed_vars
+                        else self._variables.get(p0)
+                        if p0 in self._variables
+                        else None
+                    )
+                )
+                if curr is None and p0 not in (
+                    "persistent",
+                    *self._computed_vars,
+                    *self._variables,
+                ):
                     return f"[{var_name}]"
                 for p in parts[1:]:
                     if curr is not None and (isinstance(curr, dict) or hasattr(curr, "get")):
@@ -288,7 +327,9 @@ class StoryVM:
             if var_name in self._computed_vars:
                 val = self._computed_vars[var_name]()
                 return str(val) if val is not None else ""
-            return str(self._variables[var_name]) if var_name in self._variables else f"[{var_name}]"
+            return (
+                str(self._variables[var_name]) if var_name in self._variables else f"[{var_name}]"
+            )
 
         return _INTERPOLATION_PATTERN.sub(repl, text)
 
@@ -298,6 +339,7 @@ class StoryVM:
     def _set_persistent_var(self, key: str, value: Any) -> None:
         if self._persistent is None:
             from eager.core.storage import PersistentData
+
             self._persistent = PersistentData()
         p = self._persistent
         if hasattr(p, "__setitem__"):
@@ -314,7 +356,11 @@ class StoryVM:
         p = self._persistent
         if p is None:
             return default
-        return p.get(key, default) if hasattr(p, "get") and callable(p.get) else getattr(p, key, default)
+        return (
+            p.get(key, default)
+            if hasattr(p, "get") and callable(p.get)
+            else getattr(p, key, default)
+        )
 
     def bind_computed(self, name: str, getter: Callable[[], Any]) -> None:
         if not isinstance(name, str) or not name.isidentifier() or name.startswith("_"):
@@ -355,30 +401,73 @@ class StoryVM:
                 try:
                     enabled = bool(self._evaluate_expr(opt.condition))
                 except (ExprError, Exception) as exc:  # noqa: BLE001
-                    logger.warning("Error evaluating choice condition '%s' at line %d: %s", opt.condition, opt.line_number, exc)
+                    logger.warning(
+                        "Error evaluating choice condition '%s' at line %d: %s",
+                        opt.condition,
+                        opt.line_number,
+                        exc,
+                    )
                     enabled = False
-            options.append(ChoiceOption(i, self._interpolate(opt.text), opt.target, opt.line_number, opt.condition, enabled))
+            options.append(
+                ChoiceOption(
+                    i,
+                    self._interpolate(opt.text),
+                    opt.target,
+                    opt.line_number,
+                    opt.condition,
+                    enabled,
+                )
+            )
         return ChoicePromptEvent(tuple(options), item.line_number, item.timeout, item.default_index)
 
     def _make_input_prompt(self, item: ParsedInput) -> TextInputPromptEvent:
-        return TextInputPromptEvent(item.var_name, self._interpolate(item.prompt), self._interpolate(item.default), item.max_length, item.line_number)
+        return TextInputPromptEvent(
+            item.var_name,
+            self._interpolate(item.prompt),
+            self._interpolate(item.default),
+            item.max_length,
+            item.line_number,
+        )
 
     def save(self) -> StorySnapshot:
-        pending_beat = self._beat_index - 1 if (self._pending_choice is not None or self._pending_text_input is not None) and self._beat_index > 0 else None
-        vars_to_save = {k: copy.deepcopy(v) for k, v in self._variables.items() if k != "persistent" and not k.startswith("persistent.")}
+        pending_beat = (
+            self._beat_index - 1
+            if (self._pending_choice is not None or self._pending_text_input is not None)
+            and self._beat_index > 0
+            else None
+        )
+        vars_to_save = {
+            k: copy.deepcopy(v)
+            for k, v in self._variables.items()
+            if k != "persistent" and not k.startswith("persistent.")
+        }
         return StorySnapshot(
-            current_scene=self._current_scene_id, beat_index=self._beat_index, call_stack=tuple(self._call_stack),
-            variables=vars_to_save, visited_scenes=tuple(self._visited_scenes), pending_choice_beat=pending_beat,
-            next_transition_target=self._next_transition_target, just_entered_scene=self._just_entered_scene,
-            is_ended=self._is_ended, rng_state=self._rng.getstate(), preamble_index=self._preamble_index, preamble_done=self._preamble_done,
+            current_scene=self._current_scene_id,
+            beat_index=self._beat_index,
+            call_stack=tuple(self._call_stack),
+            variables=vars_to_save,
+            visited_scenes=tuple(self._visited_scenes),
+            pending_choice_beat=pending_beat,
+            next_transition_target=self._next_transition_target,
+            just_entered_scene=self._just_entered_scene,
+            is_ended=self._is_ended,
+            rng_state=self._rng.getstate(),
+            preamble_index=self._preamble_index,
+            preamble_done=self._preamble_done,
         )
 
     def load(self, snapshot: StorySnapshot) -> None:
         if snapshot.current_scene and snapshot.current_scene not in self._graph.nodes:
-            raise StoryRuntimeError(f"Cannot restore snapshot: scene '{snapshot.current_scene}' not in SceneGraph.")
+            raise StoryRuntimeError(
+                f"Cannot restore snapshot: scene '{snapshot.current_scene}' not in SceneGraph."
+            )
         self._current_scene_id, self._beat_index = snapshot.current_scene, snapshot.beat_index
         self._call_stack = list(snapshot.call_stack)
-        self._variables = {k: copy.deepcopy(v) for k, v in snapshot.variables.items() if k != "persistent" and not k.startswith("persistent.")}
+        self._variables = {
+            k: copy.deepcopy(v)
+            for k, v in snapshot.variables.items()
+            if k != "persistent" and not k.startswith("persistent.")
+        }
         self.apply_graph_defaults()
         self._visited_scenes = set(snapshot.visited_scenes)
         if snapshot.rng_state is not None:
@@ -387,8 +476,15 @@ class StoryVM:
             except (TypeError, ValueError) as exc:
                 logger.warning("Failed to restore PRNG state: %s", exc)
         self._pending_choice = self._pending_text_input = None
-        self._next_transition_target, self._just_entered_scene = snapshot.next_transition_target, snapshot.just_entered_scene
-        self._preamble_index, self._preamble_done, self._is_ended = snapshot.preamble_index, snapshot.preamble_done, snapshot.is_ended
+        self._next_transition_target, self._just_entered_scene = (
+            snapshot.next_transition_target,
+            snapshot.just_entered_scene,
+        )
+        self._preamble_index, self._preamble_done, self._is_ended = (
+            snapshot.preamble_index,
+            snapshot.preamble_done,
+            snapshot.is_ended,
+        )
         if snapshot.pending_choice_beat is not None and self._current_scene_id is not None:
             scene = self._graph.nodes.get(self._current_scene_id)
             if scene and 0 <= snapshot.pending_choice_beat < len(scene.body):
@@ -435,7 +531,9 @@ class StoryVM:
                 raise StoryRuntimeError(f"Choice index {choice} out of range (0..{len(opts) - 1})")
             opt = opts[choice]
             if not opt.enabled:
-                raise StoryRuntimeError(f"Cannot select disabled choice index {choice} ('{opt.text}')")
+                raise StoryRuntimeError(
+                    f"Cannot select disabled choice index {choice} ('{opt.text}')"
+                )
         else:
             opt = next((o for o in opts if o.target == choice or o.text == choice), None)
             if opt is None:
@@ -446,7 +544,11 @@ class StoryVM:
             raise StoryRuntimeError(f"Choice '{choice}' has no valid target scene.")
         self._pending_choice = None
         target_node = self._graph.nodes.get(opt.target)
-        if target_node is not None and target_node.is_anonymous and self._current_scene_id is not None:
+        if (
+            target_node is not None
+            and target_node.is_anonymous
+            and self._current_scene_id is not None
+        ):
             self._call_stack.append(CallFrame(self._current_scene_id, self._beat_index, "inline"))
         else:
             self._pop_inline_frames()
@@ -468,13 +570,20 @@ class StoryVM:
 
     def _make_hook_event(self, item: ParsedHook) -> HookEvent:
         parts = self._interpolate(item.hook_name).split(None, 1)
-        return HookEvent(parts[0] if parts else "", parts[1] if len(parts) > 1 else "", item.line_number)
+        return HookEvent(
+            parts[0] if parts else "", parts[1] if len(parts) > 1 else "", item.line_number
+        )
 
     def _pop_call_stack(self, scene_id: str, line_number: int, reason: str) -> StoryEvent:
         if self._call_stack:
             frame = self._call_stack.pop()
             self._current_scene_id, self._beat_index = frame.scene_id, frame.beat_index
-            return SceneExitEvent(scene_id=scene_id, transition_kind="return", target=frame.scene_id, line_number=line_number)
+            return SceneExitEvent(
+                scene_id=scene_id,
+                transition_kind="return",
+                target=frame.scene_id,
+                line_number=line_number,
+            )
         self._is_ended = True
         return StoryEndEvent(scene_id=scene_id, reason=reason)
 
@@ -485,14 +594,22 @@ class StoryVM:
         is_pers = target.startswith("persistent.")
         key = target[11:] if is_pers else target
         if is_pers and (not key or "." in key or key.startswith("_")):
-            raise StoryRuntimeError(f"Invalid persistent variable target '{target}' at line {item.line_number}")
+            raise StoryRuntimeError(
+                f"Invalid persistent variable target '{target}' at line {item.line_number}"
+            )
         if not is_pers and ("." in key or not key.isidentifier()):
-            raise StoryRuntimeError(f"Invalid variable target '{target}' at line {item.line_number}")
+            raise StoryRuntimeError(
+                f"Invalid variable target '{target}' at line {item.line_number}"
+            )
         try:
             if op == "=" or op not in _AUG_OPS:
                 new_val = val
             else:
-                cur = self._get_persistent_var(key, default_cur) if is_pers else self._variables.get(key, default_cur)
+                cur = (
+                    self._get_persistent_var(key, default_cur)
+                    if is_pers
+                    else self._variables.get(key, default_cur)
+                )
                 new_val = _AUG_OPS[op](default_cur if cur is None else cur, val)
             if is_pers:
                 self._set_persistent_var(key, new_val)
@@ -500,7 +617,9 @@ class StoryVM:
             else:
                 self._variables[key] = new_val
         except (ZeroDivisionError, TypeError, ValueError) as exc:
-            raise StoryRuntimeError(f"Error executing '{target} {op} ...' at line {item.line_number}: {exc}") from exc
+            raise StoryRuntimeError(
+                f"Error executing '{target} {op} ...' at line {item.line_number}: {exc}"
+            ) from exc
 
     def step(self) -> StoryEvent | None:
         if self._is_ended:
@@ -537,7 +656,11 @@ class StoryVM:
                 self._beat_index += 1
                 continue
             if isinstance(item, ParsedCondJump):
-                self._beat_index = self._beat_index + 1 if self._evaluate_expr(item.condition) else item.target_index
+                self._beat_index = (
+                    self._beat_index + 1
+                    if self._evaluate_expr(item.condition)
+                    else item.target_index
+                )
                 continue
             if isinstance(item, ParsedLocalJump):
                 self._beat_index = item.target_index
@@ -545,12 +668,29 @@ class StoryVM:
             self._beat_index += 1
             if isinstance(item, ParsedDialogue):
                 raw_sp = self._interpolate(item.speaker)
-                cid = resolve_character_id(raw_sp, self._graph.characters) if self._graph.characters else None
+                cid = (
+                    resolve_character_id(raw_sp, self._graph.characters)
+                    if self._graph.characters
+                    else None
+                )
                 cfg = self._graph.characters.get(cid) if cid and self._graph.characters else None
                 disp_sp = cfg.get("name", raw_sp) if isinstance(cfg, Mapping) else raw_sp
-                return DialogueEvent(disp_sp, self._interpolate(item.text), item.voice, item.emotion, item.line_number, cid or raw_sp.strip().lower())
+                return DialogueEvent(
+                    disp_sp,
+                    self._interpolate(item.text),
+                    item.voice,
+                    item.emotion,
+                    item.line_number,
+                    cid or raw_sp.strip().lower(),
+                )
             if isinstance(item, (ParsedNarration, ParsedAppend, ParsedFreshBox)):
-                ev_cls = NarrationEvent if isinstance(item, ParsedNarration) else AppendEvent if isinstance(item, ParsedAppend) else FreshBoxEvent
+                ev_cls = (
+                    NarrationEvent
+                    if isinstance(item, ParsedNarration)
+                    else AppendEvent
+                    if isinstance(item, ParsedAppend)
+                    else FreshBoxEvent
+                )
                 return ev_cls(text=self._interpolate(item.text), line_number=item.line_number)
             if isinstance(item, ParsedHook):
                 return self._make_hook_event(item)

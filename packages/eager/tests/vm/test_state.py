@@ -213,7 +213,9 @@ def test_pcg32_determinism_and_bounds() -> None:
     rng_a = PCG32(12345)
     rng_b = PCG32(12345)
     assert [rng_a.randint(1, 6) for _ in range(20)] == [rng_b.randint(1, 6) for _ in range(20)]
-    assert [rng_a.uniform(-2.5, 5.0) for _ in range(20)] == [rng_b.uniform(-2.5, 5.0) for _ in range(20)]
+    assert [rng_a.uniform(-2.5, 5.0) for _ in range(20)] == [
+        rng_b.uniform(-2.5, 5.0) for _ in range(20)
+    ]
 
     for _ in range(50):
         v = rng_a.randint(-3, 3)

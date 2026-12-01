@@ -139,7 +139,9 @@ class DialogueBoxLayout:
 class DialogueBox:
     """Bottom-docked dialogue textbox with a speaker nameplate and advance cue."""
 
-    def __init__(self, width: int = 1280, height: int = 720, *, style: TextboxStyle | None = None) -> None:
+    def __init__(
+        self, width: int = 1280, height: int = 720, *, style: TextboxStyle | None = None
+    ) -> None:
         self.style = style if style is not None else TextboxStyle()
         self.viewport_width = width
         self.viewport_height = height
@@ -177,7 +179,9 @@ class DialogueBox:
 
     def clear(self) -> None:
         """Reset to an empty, undrawn state."""
-        self.speaker = self.emotion = self.side_image = self.visible_chars = self.speaker_color = None
+        self.speaker = self.emotion = self.side_image = self.visible_chars = self.speaker_color = (
+            None
+        )
         self.text = ""
         self.show_advance_arrow = True
 
@@ -203,10 +207,21 @@ class DialogueBox:
             mid_col = style.gradient_mid
             fade_h = min(getattr(style, "fade_height", 55.0), box_h * 0.45)
             backend.draw_gradient_rect(box_x, box_y, box_w, fade_h, style.gradient_top, mid_col)
-            backend.draw_gradient_rect(box_x, box_y + fade_h, box_w, box_h - fade_h, mid_col, style.gradient_bottom or mid_col)
+            backend.draw_gradient_rect(
+                box_x,
+                box_y + fade_h,
+                box_w,
+                box_h - fade_h,
+                mid_col,
+                style.gradient_bottom or mid_col,
+            )
         else:
             backend.draw_rect(
-                box_x, box_y, box_w, box_h, style.box_fill,
+                box_x,
+                box_y,
+                box_w,
+                box_h,
+                style.box_fill,
                 border_color=style.box_border if style.box_border_width > 0 else None,
                 border_width=style.box_border_width,
             )
@@ -226,7 +241,13 @@ class DialogueBox:
         speaker_offset_y = 0.0
         if self.speaker:
             nameplate_fs = scale_font_size(style.nameplate_font_size, self.viewport_height)
-            backend.draw_text(text_start_x, content_y, self.speaker, font_size=nameplate_fs, color=self.speaker_color or style.nameplate_text)
+            backend.draw_text(
+                text_start_x,
+                content_y,
+                self.speaker,
+                font_size=nameplate_fs,
+                color=self.speaker_color or style.nameplate_text,
+            )
             speaker_offset_y = float(nameplate_fs) + 12.0
         dialogue_start_y = content_y + speaker_offset_y
 
@@ -236,9 +257,17 @@ class DialogueBox:
 
         text_fs = scale_font_size(style.text_font_size, self.viewport_height)
         line_height = text_fs * 1.35
-        lines = get_wrapped_lines(formatted.plain_text, text_max_w, backend.measure_text, font_size=text_fs)
-        visible_limit = max(0, int(self.visible_chars)) if self.visible_chars is not None else len(formatted.plain_text)
-        is_fully_revealed = self.visible_chars is None or int(self.visible_chars) >= len(formatted.plain_text)
+        lines = get_wrapped_lines(
+            formatted.plain_text, text_max_w, backend.measure_text, font_size=text_fs
+        )
+        visible_limit = (
+            max(0, int(self.visible_chars))
+            if self.visible_chars is not None
+            else len(formatted.plain_text)
+        )
+        is_fully_revealed = self.visible_chars is None or int(self.visible_chars) >= len(
+            formatted.plain_text
+        )
 
         seg_spans: list[tuple[int, int, Any]] = []
         cur_pos = 0
@@ -259,11 +288,18 @@ class DialogueBox:
                     piece = seg.text[o_start - seg_start : o_end - seg_start]
                     seg_fs = max(1, round(text_fs * seg.size_mult))
                     backend.draw_text(
-                        x_cursor, line_y, piece, font_size=seg_fs,
+                        x_cursor,
+                        line_y,
+                        piece,
+                        font_size=seg_fs,
                         color=seg.color if seg.color is not None else style.text_color,
-                        bold=seg.bold, italic=seg.italic, cache=cache_text,
+                        bold=seg.bold,
+                        italic=seg.italic,
+                        cache=cache_text,
                     )
-                    x_cursor += backend.measure_text(piece, font_size=seg_fs, bold=seg.bold, italic=seg.italic, cache=True)[0]
+                    x_cursor += backend.measure_text(
+                        piece, font_size=seg_fs, bold=seg.bold, italic=seg.italic, cache=True
+                    )[0]
 
         if layout.show_arrow and is_fully_revealed:
             backend.draw_text(
@@ -308,7 +344,9 @@ class ChoiceMenuStyle:
 class ChoiceMenu:
     """Vertically stacked, centre-aligned branch-selection buttons."""
 
-    def __init__(self, width: int = 1280, height: int = 720, *, style: ChoiceMenuStyle | None = None) -> None:
+    def __init__(
+        self, width: int = 1280, height: int = 720, *, style: ChoiceMenuStyle | None = None
+    ) -> None:
         self.style = style if style is not None else ChoiceMenuStyle()
         self.viewport_width = width
         self.viewport_height = height
@@ -343,7 +381,10 @@ class ChoiceMenu:
         total_h = len(self.options) * btn_h + (len(self.options) - 1) * spacing
         start_x = (self.viewport_width - btn_w) / 2.0
         start_y = (self.viewport_height - total_h) / 2.0
-        return tuple((start_x, start_y + i * (btn_h + spacing), btn_w, btn_h) for i in range(len(self.options)))
+        return tuple(
+            (start_x, start_y + i * (btn_h + spacing), btn_w, btn_h)
+            for i in range(len(self.options))
+        )
 
     def hit_test(self, x: float, y: float) -> int | None:
         """Return the index of the enabled option under the point, or *None*."""
@@ -369,7 +410,15 @@ class ChoiceMenu:
             else:
                 fill_col, border_col = style.button_fill, style.button_border
 
-            backend.draw_rect(bx, by, bw, bh, fill_col, border_color=border_col, border_width=style.button_border_width)
+            backend.draw_rect(
+                bx,
+                by,
+                bw,
+                bh,
+                fill_col,
+                border_color=border_col,
+                border_width=style.button_border_width,
+            )
             if is_selected:
                 backend.draw_rect(bx, by, 3.0, bh, style.accent_bar_color)
 
@@ -418,20 +467,43 @@ class EndNotice:
 
     def layout(self) -> tuple[float, float, float, float]:
         """Return the banner ``(x, y, w, h)`` rectangle."""
-        return (0.0, float(self.viewport_height) - self.banner_height - self.bottom_gap, float(self.viewport_width), self.banner_height)
+        return (
+            0.0,
+            float(self.viewport_height) - self.banner_height - self.bottom_gap,
+            float(self.viewport_width),
+            self.banner_height,
+        )
 
     def draw(self, backend: UIDrawBackend) -> None:
         """Render the end-of-story banner through *backend*."""
         bx, by, bw, bh = self.layout()
-        _draw_panel(backend, bx, by, bw, bh, self.banner_fill, None, 0.0, self.message, scale_font_size(self.font_size, self.viewport_height), self.text_color)
+        _draw_panel(
+            backend,
+            bx,
+            by,
+            bw,
+            bh,
+            self.banner_fill,
+            None,
+            0.0,
+            self.message,
+            scale_font_size(self.font_size, self.viewport_height),
+            self.text_color,
+        )
 
 
 class QuickMenu:
     """Bottom quick-access toolbar (Log, Skip, Auto, Save, Load, Q.Save, Q.Load, Prefs)."""
 
     ACTIONS = (
-        ("log", "Log"), ("skip", "Skip"), ("auto", "Auto"), ("save", "Save"),
-        ("load", "Load"), ("quicksave", "Q.Save"), ("quickload", "Q.Load"), ("prefs", "Prefs"),
+        ("log", "Log"),
+        ("skip", "Skip"),
+        ("auto", "Auto"),
+        ("save", "Save"),
+        ("load", "Load"),
+        ("quicksave", "Q.Save"),
+        ("quickload", "Q.Load"),
+        ("prefs", "Prefs"),
     )
 
     def __init__(self, viewport_width: int = 1280, viewport_height: int = 720) -> None:
@@ -449,9 +521,14 @@ class QuickMenu:
         """Return list of (action_id, label, x, y, width, height) items."""
         item_w, item_h, gap = 60.0, 22.0, 8.0
         total_w = len(self.ACTIONS) * item_w + (len(self.ACTIONS) - 1) * gap
-        start_x = float(self.viewport_width) - max(20.0, float(self.viewport_width) * 0.05) - total_w
+        start_x = (
+            float(self.viewport_width) - max(20.0, float(self.viewport_width) * 0.05) - total_w
+        )
         y = float(self.viewport_height) - item_h - 6.0
-        return [(act_id, label, start_x + i * (item_w + gap), y, item_w, item_h) for i, (act_id, label) in enumerate(self.ACTIONS)]
+        return [
+            (act_id, label, start_x + i * (item_w + gap), y, item_w, item_h)
+            for i, (act_id, label) in enumerate(self.ACTIONS)
+        ]
 
     def hit_test(self, x: float, y: float) -> str | None:
         """Return action_id under (x, y) coordinates or None."""
@@ -474,7 +551,15 @@ class QuickMenu:
                 col = hover_col
             else:
                 col = read_skip_col if (act_id == "skip" and self.is_read) else text_col
-            backend.draw_text(bx + bw / 2.0, by + bh / 2.0, label, font_size=fs, color=col, anchor_x=TextAnchor.CENTER, anchor_y=TextAnchor.MIDDLE)
+            backend.draw_text(
+                bx + bw / 2.0,
+                by + bh / 2.0,
+                label,
+                font_size=fs,
+                color=col,
+                anchor_x=TextAnchor.CENTER,
+                anchor_y=TextAnchor.MIDDLE,
+            )
 
 
 @dataclass
@@ -517,12 +602,17 @@ class UIOverlay:
             if self.toast_timer <= 0.0:
                 self.toast_text, self.toast_timer = None, 0.0
 
-    def sync(self, ui_state: UIState, choice_prompt: Any | None = None, *, is_read: bool = False) -> None:
+    def sync(
+        self, ui_state: UIState, choice_prompt: Any | None = None, *, is_read: bool = False
+    ) -> None:
         """Mirror narrative state onto the child components."""
         self._is_finished = bool(getattr(ui_state, "is_finished", False))
         self.dialogue_box.set_content(
-            ui_state.speaker, ui_state.text, ui_state.emotion,
-            side_image=ui_state.side_image, visible_chars=ui_state.visible_chars,
+            ui_state.speaker,
+            ui_state.text,
+            ui_state.emotion,
+            side_image=ui_state.side_image,
+            visible_chars=ui_state.visible_chars,
             speaker_color=getattr(ui_state, "speaker_color", None),
         )
         self.dialogue_box.is_read = self.quick_menu.is_read = is_read
@@ -571,27 +661,103 @@ class UIOverlay:
             box_w, box_h = min(float(self.width) * 0.6, 560.0), 150.0
             bx, by = (float(self.width) - box_w) / 2.0, (float(self.height) - box_h) / 2.0
             fs18 = scale_font_size(18, self.height)
-            _draw_panel(backend, bx, by, box_w, box_h, Color.from_bytes(20, 24, 34, 242), Color.from_bytes(110, 168, 255, 255), 2.0, text_input_prompt, fs18, Color.from_bytes(235, 240, 248, 255), anchor_y=TextAnchor.TOP, ty=by + 24.0)
-            _draw_panel(backend, bx + 24.0, by + 76.0, box_w - 48.0, 40.0, Color.from_bytes(12, 15, 22, 255), Color.from_bytes(80, 120, 190, 255), 1.5, f"{text_input_value}_", fs18, Color.from_bytes(255, 255, 255, 255), anchor_x=TextAnchor.LEFT, tx=bx + 36.0)
+            _draw_panel(
+                backend,
+                bx,
+                by,
+                box_w,
+                box_h,
+                Color.from_bytes(20, 24, 34, 242),
+                Color.from_bytes(110, 168, 255, 255),
+                2.0,
+                text_input_prompt,
+                fs18,
+                Color.from_bytes(235, 240, 248, 255),
+                anchor_y=TextAnchor.TOP,
+                ty=by + 24.0,
+            )
+            _draw_panel(
+                backend,
+                bx + 24.0,
+                by + 76.0,
+                box_w - 48.0,
+                40.0,
+                Color.from_bytes(12, 15, 22, 255),
+                Color.from_bytes(80, 120, 190, 255),
+                1.5,
+                f"{text_input_value}_",
+                fs18,
+                Color.from_bytes(255, 255, 255, 255),
+                anchor_x=TextAnchor.LEFT,
+                tx=bx + 36.0,
+            )
 
         if status_badge and not finished:
-            _draw_panel(backend, float(self.width) - 104.0, 20.0, 84.0, 26.0, Color(0.06, 0.08, 0.11, 0.80), Color(1.0, 1.0, 1.0, 0.12), 1.0, status_badge, scale_font_size(12, self.height), Color(0.92, 0.93, 0.95, 0.95))
+            _draw_panel(
+                backend,
+                float(self.width) - 104.0,
+                20.0,
+                84.0,
+                26.0,
+                Color(0.06, 0.08, 0.11, 0.80),
+                Color(1.0, 1.0, 1.0, 0.12),
+                1.0,
+                status_badge,
+                scale_font_size(12, self.height),
+                Color(0.92, 0.93, 0.95, 0.95),
+            )
 
         if self.toast_text:
             tw = min(float(self.width) - 40.0, 520.0)
-            _draw_panel(backend, (float(self.width) - tw) / 2.0, float(self.height) - 74.0, tw, 34.0, Color(0.05, 0.07, 0.10, 0.85), Color(1.0, 1.0, 1.0, 0.15), 1.0, self.toast_text, scale_font_size(14, self.height), Color(0.95, 0.96, 0.98, 1.0))
+            _draw_panel(
+                backend,
+                (float(self.width) - tw) / 2.0,
+                float(self.height) - 74.0,
+                tw,
+                34.0,
+                Color(0.05, 0.07, 0.10, 0.85),
+                Color(1.0, 1.0, 1.0, 0.15),
+                1.0,
+                self.toast_text,
+                scale_font_size(14, self.height),
+                Color(0.95, 0.96, 0.98, 1.0),
+            )
 
         if finished:
             self.end_notice.draw(backend)
 
-    def hit_test_choice(self, x: float, y: float) -> int | None: return self.choice_menu.hit_test(x, y)
+    def hit_test_choice(self, x: float, y: float) -> int | None:
+        return self.choice_menu.hit_test(x, y)
+
     def hit_test_quick_action(self, x: float, y: float) -> str | None:
-        return None if (self._is_finished or self.choice_menu.options or not self.dialogue_box.text) else self.quick_menu.hit_test(x, y)
-    def get_selected_choice(self) -> int | None: return self.choice_menu.selected_index
-    def set_selected_choice(self, index: int | None) -> None: self.choice_menu.selected_index = index
-    def set_choice_options(self, options: Any) -> None: self.choice_menu.set_options(options)
-    def set_dialogue_visible_chars(self, visible_chars: int | None = None, *, show_arrow: bool = True) -> None:
-        self.dialogue_box.visible_chars, self.dialogue_box.show_advance_arrow = visible_chars, show_arrow
-    def complete_dialogue_reveal(self, *, show_arrow: bool = True) -> None: self.set_dialogue_visible_chars(None, show_arrow=show_arrow)
-    def get_hovered_quick_action(self) -> str | None: return self.quick_menu.hovered_action
-    def set_hovered_quick_action(self, action: str | None) -> None: self.quick_menu.hovered_action = action
+        return (
+            None
+            if (self._is_finished or self.choice_menu.options or not self.dialogue_box.text)
+            else self.quick_menu.hit_test(x, y)
+        )
+
+    def get_selected_choice(self) -> int | None:
+        return self.choice_menu.selected_index
+
+    def set_selected_choice(self, index: int | None) -> None:
+        self.choice_menu.selected_index = index
+
+    def set_choice_options(self, options: Any) -> None:
+        self.choice_menu.set_options(options)
+
+    def set_dialogue_visible_chars(
+        self, visible_chars: int | None = None, *, show_arrow: bool = True
+    ) -> None:
+        self.dialogue_box.visible_chars, self.dialogue_box.show_advance_arrow = (
+            visible_chars,
+            show_arrow,
+        )
+
+    def complete_dialogue_reveal(self, *, show_arrow: bool = True) -> None:
+        self.set_dialogue_visible_chars(None, show_arrow=show_arrow)
+
+    def get_hovered_quick_action(self) -> str | None:
+        return self.quick_menu.hovered_action
+
+    def set_hovered_quick_action(self, action: str | None) -> None:
+        self.quick_menu.hovered_action = action

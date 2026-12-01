@@ -152,7 +152,9 @@ def test_completion_tilde_with_space():
 
 def test_server_incremental_edit_and_completion():
     s = create_server()
-    gen = s.protocol.lsp_initialize(types.InitializeParams(capabilities=types.ClientCapabilities(), root_uri="file:///tmp"))
+    gen = s.protocol.lsp_initialize(
+        types.InitializeParams(capabilities=types.ClientCapabilities(), root_uri="file:///tmp")
+    )
     try:
         func, args, kwargs = next(gen)
         gen.send(func(*args, **(kwargs or {})))
@@ -161,14 +163,16 @@ def test_server_incremental_edit_and_completion():
     s.protocol.lsp_initialized(types.InitializedParams())
 
     uri = "file:///tmp/scene.es"
-    open_gen = s.protocol.lsp_text_document__did_open(types.DidOpenTextDocumentParams(
-        text_document=types.TextDocumentItem(
-            uri=uri,
-            language_id="eager-script",
-            version=1,
-            text="## Start --- start\nNarrator: Hello\n"
+    open_gen = s.protocol.lsp_text_document__did_open(
+        types.DidOpenTextDocumentParams(
+            text_document=types.TextDocumentItem(
+                uri=uri,
+                language_id="eager-script",
+                version=1,
+                text="## Start --- start\nNarrator: Hello\n",
+            )
         )
-    ))
+    )
     try:
         for x in open_gen:
             func, a, kw = x
@@ -176,18 +180,20 @@ def test_server_incremental_edit_and_completion():
     except TypeError:
         pass
 
-    change_gen = s.protocol.lsp_text_document__did_change(types.DidChangeTextDocumentParams(
-        text_document=types.VersionedTextDocumentIdentifier(uri=uri, version=2),
-        content_changes=[
-            types.TextDocumentContentChangePartial(
-                range=types.Range(
-                    start=types.Position(line=2, character=0),
-                    end=types.Position(line=2, character=0)
-                ),
-                text="~"
-            )
-        ]
-    ))
+    change_gen = s.protocol.lsp_text_document__did_change(
+        types.DidChangeTextDocumentParams(
+            text_document=types.VersionedTextDocumentIdentifier(uri=uri, version=2),
+            content_changes=[
+                types.TextDocumentContentChangePartial(
+                    range=types.Range(
+                        start=types.Position(line=2, character=0),
+                        end=types.Position(line=2, character=0),
+                    ),
+                    text="~",
+                )
+            ],
+        )
+    )
     try:
         for x in change_gen:
             func, a, kw = x
@@ -201,10 +207,12 @@ def test_server_incremental_edit_and_completion():
     assert len(doc.lines) == 3
 
     comp_handler = s.protocol.fm.features[types.TEXT_DOCUMENT_COMPLETION]
-    comp_res = comp_handler(types.CompletionParams(
-        text_document=types.TextDocumentIdentifier(uri=uri),
-        position=types.Position(line=2, character=1)
-    ))
+    comp_res = comp_handler(
+        types.CompletionParams(
+            text_document=types.TextDocumentIdentifier(uri=uri),
+            position=types.Position(line=2, character=1),
+        )
+    )
     from eager_script_lsp.features import BUILTIN_HOOKS
 
     assert len(comp_res.items) == len(BUILTIN_HOOKS)
@@ -341,13 +349,18 @@ def test_completion_choice_inline_target():
         assert "s1" in labels
         assert "s2" in labels
 
+
 def test_completion_includes_ambient_hooks_and_include_directive() -> None:
     from eager_script_lsp.features import BUILTIN_HOOKS, DIRECTIVES
 
     hook_names = {h[0] for h in BUILTIN_HOOKS}
-    for expected in ("play_ambient", "pause_ambient", "resume_ambient", "stop_ambient", "volume_ambient"):
+    for expected in (
+        "play_ambient",
+        "pause_ambient",
+        "resume_ambient",
+        "stop_ambient",
+        "volume_ambient",
+    ):
         assert expected in hook_names
     directive_names = {d[0] for d in DIRECTIVES}
     assert "@include" in directive_names
-
-

@@ -95,8 +95,9 @@ entry_script = "story.es"
             "## Start --- start\nNarrator: Hello\n",
             encoding="utf-8",
         )
-        with patch("eager.session.GameSession") as mock_session_cls, patch(
-            "eager.ui.pyglet_player.PygletPlayer"
+        with (
+            patch("eager.session.GameSession") as mock_session_cls,
+            patch("eager.ui.pyglet_player.PygletPlayer"),
         ):
             code = main(["run", str(proj_path)])
             assert code == 0
@@ -201,7 +202,9 @@ Narrator: All good.
     assert "All referenced assets resolved successfully" in captured.out
 
 
-def test_cli_test_run_all_paths_cyclic_hub_and_random_choice(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_test_run_all_paths_cyclic_hub_and_random_choice(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     cyclic_script = """## Hub --- hub
 Narrator: Investigation hub.
 ? Inspect desk (desk)
@@ -238,7 +241,9 @@ Narrator: Safe!
     assert main(["test-run", str(rf), "--all-paths"]) == 0
 
 
-def test_cli_test_run_handles_errors_and_entry_traversal(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_test_run_handles_errors_and_entry_traversal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     bad_toml = tmp_path / "game.toml"
     bad_toml.write_text('[game]\nentry_script = "../outside.es"\n', encoding="utf-8")
     (tmp_path / "main.es").write_text("## Start --- start\nNarrator: Hi.\n", encoding="utf-8")
@@ -249,7 +254,9 @@ def test_cli_test_run_handles_errors_and_entry_traversal(tmp_path: Path, capsys:
     assert "Path traversal detected" in captured.err
 
     broken_es = tmp_path / "broken.es"
-    broken_es.write_text("@include \"missing_file.es\"\n## Start --- start\nNarrator: Hi.\n", encoding="utf-8")
+    broken_es.write_text(
+        '@include "missing_file.es"\n## Start --- start\nNarrator: Hi.\n', encoding="utf-8"
+    )
     assert main(["test-run", str(broken_es)]) == 1
 
 
@@ -274,7 +281,9 @@ def test_cli_run_scale_mode_cover_and_crop(tmp_path: Path, monkeypatch: pytest.M
     assert captured_modes == [ScaleMode.CROP, ScaleMode.FIT_WIDTH]
 
 
-def test_cli_run_passes_asset_dir_to_pyglet_player(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cli_run_passes_asset_dir_to_pyglet_player(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     asset_dir = tmp_path / "assets"
     asset_dir.mkdir()
     script = tmp_path / "main.es"

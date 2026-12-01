@@ -719,6 +719,7 @@ height = 720
 
         # Test Quit Game action calls session.handle_input(QUIT)
         from eager.core.events import InputAction
+
         quit_btn = next(b for b in menu.buttons if b.text == "Quit Game")
         assert quit_btn.action is not None
         quit_btn.action()
@@ -963,7 +964,8 @@ def test_history_screen_scroll_bounds_and_voice_button_alignment() -> None:
     for i in range(10):
         backlog.add(
             speaker="Hero",
-            text="This is a very long line of dialogue that will definitely wrap across multiple lines in the history view! " * 3,
+            text="This is a very long line of dialogue that will definitely wrap across multiple lines in the history view! "
+            * 3,
             voice=f"voice_{i}.ogg",
         )
 
@@ -1000,7 +1002,6 @@ def test_history_screen_scroll_bounds_and_voice_button_alignment() -> None:
     ys = [b.rect.y for b in voice_buttons]
     # Because entries wrap to 3 lines, step > 65.0
     assert ys[1] - ys[0] > 65.0
-
 
 
 def test_slider_drag_clamps_outside_bounds_and_width_zero_guard() -> None:

@@ -89,10 +89,7 @@ def test_parser_extracts_all_ast_nodes() -> None:
     # 5. Grouped ParsedNarration
     assert isinstance(items[4], ParsedNarration)
     assert items[4].type == "narration"
-    assert (
-        items[4].text
-        == "The wind howls through the stone. A cold chill runs down your spine."
-    )
+    assert items[4].text == "The wind howls through the stone. A cold chill runs down your spine."
 
     # 6. ParsedHook
     assert isinstance(items[5], ParsedHook)
@@ -249,8 +246,7 @@ def test_parser_escaping() -> None:
     assert isinstance(e1, ParsedNarration)
     assert e0.text == "Here is a number #1 and a colon: not a speaker."
     assert (
-        e1.text
-        == "- Not an append beat, but narration starting with hyphen. "
+        e1.text == "- Not an append beat, but narration starting with hyphen. "
         "? Not a choice option. > Not a jump."
     )
 
@@ -880,13 +876,7 @@ def test_parse_with_tokens_inline_block_and_recovery() -> None:
     """Verify parse_with_tokens() preserves exact columns in inline blocks and recovers errors."""
     from eager.script import parse_with_tokens
 
-    script = (
-        "## Start --- start\n"
-        "? Choose\n"
-        "\tAlice: Inside tab block\n"
-        "\t$ invalid %%%\n"
-        "\t> start\n"
-    )
+    script = "## Start --- start\n? Choose\n\tAlice: Inside tab block\n\t$ invalid %%%\n\t> start\n"
     result = parse_with_tokens(script, recovery=True)
     speakers = [s for s in result.spans if s.kind == "speaker"]
     assert len(speakers) == 1
@@ -899,15 +889,9 @@ def test_parse_with_tokens_inline_block_and_recovery() -> None:
     assert errors[0].line_number == 4
 
 
-
 def test_parser_choice_edge_cases_and_recovery_cascade() -> None:
     # 1. Blank lines between choice options split them into separate ParsedChoiceSet items
-    script_blanks = (
-        "## Start --- start\n"
-        "? First (a)\n"
-        "\n"
-        "? Second (b)\n"
-    )
+    script_blanks = "## Start --- start\n? First (a)\n\n? Second (b)\n"
     items_blanks = parse(script_blanks)
     choice_sets = [it for it in items_blanks if isinstance(it, ParsedChoiceSet)]
     assert len(choice_sets) == 2
@@ -927,11 +911,7 @@ def test_parser_choice_edge_cases_and_recovery_cascade() -> None:
     assert dialogues[0].text == "Next line should still parse"
 
     # 3. English 'if' inside choice prose must not be hijacked as a condition
-    script_prose = (
-        "## Start --- start\n"
-        "? Ask if she is okay\n"
-        "    Alice: I'm fine.\n"
-    )
+    script_prose = "## Start --- start\n? Ask if she is okay\n    Alice: I'm fine.\n"
     prose_items = parse(script_prose)
     prose_choices = [it for it in prose_items if isinstance(it, ParsedChoiceSet)]
     assert len(prose_choices) == 1

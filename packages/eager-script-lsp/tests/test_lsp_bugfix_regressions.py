@@ -39,8 +39,16 @@ def test_document_symbols_scene_ranges_duplicate_ids_and_var_roles(tmp_path: Pat
     assert scenes[0].range.start.line == 2
     assert scenes[0].range.end.line == 3
     # selection_range must lie inside range even for duplicate scene IDs
-    assert scenes[0].range.start.line <= scenes[0].selection_range.start.line <= scenes[0].range.end.line
-    assert scenes[1].range.start.line <= scenes[1].selection_range.start.line <= scenes[1].range.end.line
+    assert (
+        scenes[0].range.start.line
+        <= scenes[0].selection_range.start.line
+        <= scenes[0].range.end.line
+    )
+    assert (
+        scenes[1].range.start.line
+        <= scenes[1].selection_range.start.line
+        <= scenes[1].range.end.line
+    )
 
     # Scene 1 children only include written variable $hp, not read $max_hp
     s1_vars = [c.name for c in (scenes[0].children or [])]
@@ -59,7 +67,9 @@ def test_references_character_name_display_speaker_and_hook_arg(tmp_path: Path) 
     doc = ws.update_document(uri, text)
 
     # Cursor on "Alice Wonderland" in @character definition (line 0, col 19)
-    locs_name = compute_references(doc, ws, Position(line=0, character=19), include_declaration=True)
+    locs_name = compute_references(
+        doc, ws, Position(line=0, character=19), include_declaration=True
+    )
     assert len(locs_name) >= 2
 
     # Cursor on "alice" in `~ show alice happy` (line 2, col 8)

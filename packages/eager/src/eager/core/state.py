@@ -14,7 +14,15 @@ from eager.core.types import Color, ColorParseError
 if TYPE_CHECKING:
     from eager.core.audio import AudioMixerSaveState
 
-__all__ = ["Backlog", "BacklogEntry", "CallFrame", "Checkpoint", "CheckpointHistory", "StorySnapshot", "UIState"]
+__all__ = [
+    "Backlog",
+    "BacklogEntry",
+    "CallFrame",
+    "Checkpoint",
+    "CheckpointHistory",
+    "StorySnapshot",
+    "UIState",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,9 +33,12 @@ class CallFrame:
     beat_index: int
     kind: str = "call"
 
-    def to_dict(self) -> dict[str, object]: return dc_to_dict(self)
+    def to_dict(self) -> dict[str, object]:
+        return dc_to_dict(self)
+
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> CallFrame: return dc_from_dict(cls, data)
+    def from_dict(cls, data: dict[str, Any]) -> CallFrame:
+        return dc_from_dict(cls, data)
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,14 +127,25 @@ class CheckpointHistory:
         self.max_history = max_history
         self._history: collections.deque[Checkpoint] = collections.deque(maxlen=max_history)
 
-    def push(self, checkpoint: Checkpoint) -> None: self._history.append(checkpoint)
-    def pop(self) -> Checkpoint | None: return self._history.pop() if self._history else None
-    def clear(self) -> None: self._history.clear()
+    def push(self, checkpoint: Checkpoint) -> None:
+        self._history.append(checkpoint)
+
+    def pop(self) -> Checkpoint | None:
+        return self._history.pop() if self._history else None
+
+    def clear(self) -> None:
+        self._history.clear()
+
     @property
-    def can_rollback(self) -> bool: return len(self._history) > 1
+    def can_rollback(self) -> bool:
+        return len(self._history) > 1
+
     @property
-    def depth(self) -> int: return len(self._history)
-    def get_latest(self) -> Checkpoint | None: return self._history[-1] if self._history else None
+    def depth(self) -> int:
+        return len(self._history)
+
+    def get_latest(self) -> Checkpoint | None:
+        return self._history[-1] if self._history else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,10 +157,17 @@ class BacklogEntry:
     voice: str | None = None
     emotion: str | None = None
 
-    def to_dict(self) -> dict[str, Any]: return dc_to_dict(self)
+    def to_dict(self) -> dict[str, Any]:
+        return dc_to_dict(self)
+
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> BacklogEntry:
-        return cls(speaker=data.get("speaker"), text=data.get("text", ""), voice=data.get("voice"), emotion=data.get("emotion"))
+        return cls(
+            speaker=data.get("speaker"),
+            text=data.get("text", ""),
+            voice=data.get("voice"),
+            emotion=data.get("emotion"),
+        )
 
 
 class Backlog:
@@ -148,10 +177,14 @@ class Backlog:
         self.max_entries = max_entries
         self.entries: list[BacklogEntry] = []
 
-    def add(self, speaker: str | None, text: str, voice: str | None = None, emotion: str | None = None) -> None:
+    def add(
+        self, speaker: str | None, text: str, voice: str | None = None, emotion: str | None = None
+    ) -> None:
         if not (clean_text := text.strip()):
             return
-        self.entries.append(BacklogEntry(speaker=speaker, text=clean_text, voice=voice, emotion=emotion))
+        self.entries.append(
+            BacklogEntry(speaker=speaker, text=clean_text, voice=voice, emotion=emotion)
+        )
         if len(self.entries) > self.max_entries:
             self.entries.pop(0)
 
@@ -160,11 +193,18 @@ class Backlog:
             self.add(None, text)
             return
         last = self.entries[-1]
-        self.entries[-1] = BacklogEntry(last.speaker, f"{last.text} {text.strip()}".strip(), last.voice, last.emotion)
+        self.entries[-1] = BacklogEntry(
+            last.speaker, f"{last.text} {text.strip()}".strip(), last.voice, last.emotion
+        )
 
-    def clear(self) -> None: self.entries.clear()
-    def __len__(self) -> int: return len(self.entries)
-    def to_list(self) -> list[dict[str, Any]]: return [e.to_dict() for e in self.entries]
+    def clear(self) -> None:
+        self.entries.clear()
+
+    def __len__(self) -> int:
+        return len(self.entries)
+
+    def to_list(self) -> list[dict[str, Any]]:
+        return [e.to_dict() for e in self.entries]
 
     @classmethod
     def from_list(cls, data: list[dict[str, Any]], max_entries: int = 200) -> Backlog:
@@ -187,10 +227,13 @@ class UIState:
     speaker_color: Color | None = None
 
     def clear_dialogue(self) -> None:
-        self.speaker = self.emotion = self.side_image = self.visible_chars = self.speaker_color = None
+        self.speaker = self.emotion = self.side_image = self.visible_chars = self.speaker_color = (
+            None
+        )
         self.text = ""
 
-    def clear_choices(self) -> None: self.choices.clear()
+    def clear_choices(self) -> None:
+        self.choices.clear()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -201,7 +244,9 @@ class UIState:
             "is_finished": self.is_finished,
             "side_image": self.side_image,
             "visible_chars": self.visible_chars,
-            "speaker_color": self.speaker_color.to_hex() if isinstance(self.speaker_color, Color) else self.speaker_color,
+            "speaker_color": self.speaker_color.to_hex()
+            if isinstance(self.speaker_color, Color)
+            else self.speaker_color,
         }
 
     @classmethod
@@ -217,7 +262,10 @@ class UIState:
             speaker=data.get("speaker"),
             text=data.get("text", ""),
             emotion=data.get("emotion"),
-            choices=[ChoiceOption.from_dict(c) if isinstance(c, dict) else c for c in data.get("choices", [])],
+            choices=[
+                ChoiceOption.from_dict(c) if isinstance(c, dict) else c
+                for c in data.get("choices", [])
+            ],
             is_finished=bool(data.get("is_finished", False)),
             side_image=data.get("side_image"),
             visible_chars=data.get("visible_chars"),

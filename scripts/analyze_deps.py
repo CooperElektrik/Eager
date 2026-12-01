@@ -33,19 +33,21 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-_SKIP_DIRS = frozenset({
-    "__pycache__",
-    ".git",
-    ".hg",
-    ".svn",
-    ".venv",
-    "venv",
-    "build",
-    "dist",
-    "node_modules",
-    ".ruff_cache",
-    ".pytest_cache",
-})
+_SKIP_DIRS = frozenset(
+    {
+        "__pycache__",
+        ".git",
+        ".hg",
+        ".svn",
+        ".venv",
+        "venv",
+        "build",
+        "dist",
+        "node_modules",
+        ".ruff_cache",
+        ".pytest_cache",
+    }
+)
 
 
 @dataclass
@@ -84,7 +86,9 @@ class _Analyzer(ast.NodeVisitor):
 
     # -- imports ---------------------------------------------------------
     def _record(self, source: str, name: str) -> None:
-        if source == "__future__":  # ``from __future__ import annotations`` is noise here
+        if (
+            source == "__future__"
+        ):  # ``from __future__ import annotations`` is noise here
             return
         table = self.type_uses if self._type_depth else self.uses
         table.setdefault(source, set()).add(name)
@@ -166,7 +170,9 @@ def module_name_for(path: Path, root: Path) -> tuple[str, bool]:
         # No ``src/`` anchor (e.g. a bare single-file scan): fall back to
         # path-relative-to-root so the name is still stable and unique.
         try:
-            parts = list(path.resolve().relative_to(root.resolve()).with_suffix("").parts)
+            parts = list(
+                path.resolve().relative_to(root.resolve()).with_suffix("").parts
+            )
         except ValueError:
             parts = list(path.with_suffix("").parts)
     is_package = bool(parts) and parts[-1] == "__init__"
@@ -186,7 +192,9 @@ def _is_test(path: Path) -> bool:
     return path.name.startswith("test_") or path.name == "conftest.py"
 
 
-def build_reports(paths: list[str], *, collect_methods: bool, include_tests: bool) -> list[ModuleReport]:
+def build_reports(
+    paths: list[str], *, collect_methods: bool, include_tests: bool
+) -> list[ModuleReport]:
     reports: list[ModuleReport] = []
     seen: set[tuple[str, str]] = set()
     for raw_root in paths:
@@ -202,7 +210,9 @@ def build_reports(paths: list[str], *, collect_methods: bool, include_tests: boo
                 continue
             if not include_tests and _is_test(path):
                 continue
-            module, is_package = module_name_for(path, root if root.is_dir() else root.parent)
+            module, is_package = module_name_for(
+                path, root if root.is_dir() else root.parent
+            )
             key = (module, str(path))
             if key in seen:
                 continue
@@ -212,7 +222,9 @@ def build_reports(paths: list[str], *, collect_methods: bool, include_tests: boo
             except (SyntaxError, UnicodeDecodeError) as exc:
                 print(f"warning: skipped {path}: {exc}", file=sys.stderr)
                 continue
-            analyzer = _Analyzer(module, is_package=is_package, collect_methods=collect_methods)
+            analyzer = _Analyzer(
+                module, is_package=is_package, collect_methods=collect_methods
+            )
             analyzer.visit(tree)
             reports.append(
                 ModuleReport(
@@ -231,7 +243,9 @@ def _internal_roots(reports: list[ModuleReport]) -> set[str]:
     return {report.module.split(".")[0] for report in reports}
 
 
-def _filter(table: dict[str, set[str]], internal: set[str] | None) -> dict[str, list[str]]:
+def _filter(
+    table: dict[str, set[str]], internal: set[str] | None
+) -> dict[str, list[str]]:
     return {
         source: sorted(names)
         for source, names in sorted(table.items())
@@ -241,7 +255,10 @@ def _filter(table: dict[str, set[str]], internal: set[str] | None) -> dict[str, 
 
 def format_report(report: ModuleReport, internal: set[str] | None) -> str:
     contains = ", ".join(sorted(report.contains))
-    groups = [f"from {src}: [{', '.join(names)}]" for src, names in _filter(report.uses, internal).items()]
+    groups = [
+        f"from {src}: [{', '.join(names)}]"
+        for src, names in _filter(report.uses, internal).items()
+    ]
     groups += [
         f"from {src} (type-checking): [{', '.join(names)}]"
         for src, names in _filter(report.type_uses, internal).items()
@@ -250,15 +267,40 @@ def format_report(report: ModuleReport, internal: set[str] | None) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("paths", nargs="*", default=["packages"], help="files or directories to scan (default: packages)")
-    parser.add_argument("--methods", action="store_true", help="also list class methods as 'Class.method' in 'contains'")
-    parser.add_argument("--include-tests", action="store_true", help="include test modules (excluded by default)")
-    parser.add_argument("--internal-only", action="store_true", help="show only imports of workspace packages (drop stdlib/third-party)")
-    parser.add_argument("--json", action="store_true", help="emit JSON instead of the one-line report format")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        default=["packages"],
+        help="files or directories to scan (default: packages)",
+    )
+    parser.add_argument(
+        "--methods",
+        action="store_true",
+        help="also list class methods as 'Class.method' in 'contains'",
+    )
+    parser.add_argument(
+        "--include-tests",
+        action="store_true",
+        help="include test modules (excluded by default)",
+    )
+    parser.add_argument(
+        "--internal-only",
+        action="store_true",
+        help="show only imports of workspace packages (drop stdlib/third-party)",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit JSON instead of the one-line report format",
+    )
     args = parser.parse_args(argv)
 
-    reports = build_reports(args.paths, collect_methods=args.methods, include_tests=args.include_tests)
+    reports = build_reports(
+        args.paths, collect_methods=args.methods, include_tests=args.include_tests
+    )
     internal = _internal_roots(reports) if args.internal_only else None
 
     if args.json:

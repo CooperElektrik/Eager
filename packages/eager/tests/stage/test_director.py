@@ -42,7 +42,9 @@ class MockEventDispatcher:
 
         return decorator
 
-    def on_event(self, event_cls: type[_E]) -> Callable[[Callable[[_E], object]], Callable[[_E], object]]:
+    def on_event(
+        self, event_cls: type[_E]
+    ) -> Callable[[Callable[[_E], object]], Callable[[_E], object]]:
         def decorator(fn: Callable[[_E], object]) -> Callable[[_E], object]:
             self.events.setdefault(event_cls, []).append(fn)
             return fn
@@ -158,7 +160,6 @@ def test_director_dialogue_emotion_with_display_name_and_character_id_mapping() 
     # Test handle_hide with display name
     director.handle_hide("Hoshiko with cut")
     assert len(comp.render_list()) == 0
-
 
 
 def test_director_scene_bg_auto_mapping() -> None:
@@ -292,7 +293,9 @@ def test_director_ui_state_append_and_fresh_box() -> None:
     director.bind(disp)
 
     # Dialogue
-    disp.emit_event(DialogueEvent(speaker="Alice", text="One", voice=None, emotion=None, line_number=1))
+    disp.emit_event(
+        DialogueEvent(speaker="Alice", text="One", voice=None, emotion=None, line_number=1)
+    )
     assert director.ui_state.speaker == "Alice"
     assert director.ui_state.text == "One"
 
@@ -316,7 +319,9 @@ def test_director_character_color_and_name_resolution() -> None:
     director.register_character("alice", name="Alice", color="#ff77aa", side_image="side/alice.png")
 
     # Dialogue with display name "Alice" should match character_id "alice"
-    disp.emit_event(DialogueEvent(speaker="Alice", text="Hello!", voice=None, emotion=None, line_number=1))
+    disp.emit_event(
+        DialogueEvent(speaker="Alice", text="Hello!", voice=None, emotion=None, line_number=1)
+    )
     assert director.ui_state.speaker == "Alice"
     assert director.ui_state.side_image == "side/alice.png"
     assert director.ui_state.speaker_color == Color.from_hex("#ff77aa")
@@ -389,7 +394,9 @@ class TestDirectorAudioHooks:
         director.bind(dispatcher)
 
         # Trigger ~ play music title.ogg
-        dispatcher.dispatch(HookEvent(hook_name="play", args="music title.ogg fade=1.0 volume=0.9", line_number=10))
+        dispatcher.dispatch(
+            HookEvent(hook_name="play", args="music title.ogg fade=1.0 volume=0.9", line_number=10)
+        )
         assert mixer.channels["music"].is_playing
         assert backend.calls[-1][0] == "play"
         assert backend.calls[-1][1] == "music"
@@ -432,32 +439,70 @@ class TestDirectorAudioHooks:
         director.bind(dispatcher)
 
         # Dialogue with voice clip
-        dispatcher.dispatch(DialogueEvent(speaker="Alice", text="Hello!", voice="alice_01.ogg", emotion=None, line_number=1))
+        dispatcher.dispatch(
+            DialogueEvent(
+                speaker="Alice", text="Hello!", voice="alice_01.ogg", emotion=None, line_number=1
+            )
+        )
         assert mixer.channels["voice"].is_playing
         assert backend.calls[-1][0] == "play"
         assert backend.calls[-1][1] == "voice"
         assert backend.calls[-1][2] == "alice_01.ogg"
 
         # Dialogue without voice clip stops voice channel
-        dispatcher.dispatch(DialogueEvent(speaker="Alice", text="Second line without voice.", voice=None, emotion=None, line_number=2))
+        dispatcher.dispatch(
+            DialogueEvent(
+                speaker="Alice",
+                text="Second line without voice.",
+                voice=None,
+                emotion=None,
+                line_number=2,
+            )
+        )
         assert not mixer.channels["voice"].is_playing
         assert backend.calls[-1][0] == "stop"
         assert backend.calls[-1][1] == "voice"
 
         # Narration also stops voice channel
-        dispatcher.dispatch(DialogueEvent(speaker="Alice", text="Third line.", voice="alice_02.ogg", emotion=None, line_number=3))
+        dispatcher.dispatch(
+            DialogueEvent(
+                speaker="Alice",
+                text="Third line.",
+                voice="alice_02.ogg",
+                emotion=None,
+                line_number=3,
+            )
+        )
         assert mixer.channels["voice"].is_playing
         dispatcher.dispatch(NarrationEvent(text="A quiet pause.", line_number=4))
         assert not mixer.channels["voice"].is_playing
 
         # SceneExitEvent stops voice channel
-        dispatcher.dispatch(DialogueEvent(speaker="Alice", text="Fourth line.", voice="alice_03.ogg", emotion=None, line_number=5))
+        dispatcher.dispatch(
+            DialogueEvent(
+                speaker="Alice",
+                text="Fourth line.",
+                voice="alice_03.ogg",
+                emotion=None,
+                line_number=5,
+            )
+        )
         assert mixer.channels["voice"].is_playing
-        dispatcher.dispatch(SceneExitEvent(scene_id="intro", transition_kind="jump", target=None, line_number=6))
+        dispatcher.dispatch(
+            SceneExitEvent(scene_id="intro", transition_kind="jump", target=None, line_number=6)
+        )
         assert not mixer.channels["voice"].is_playing
 
         # StoryEndEvent stops voice channel
-        dispatcher.dispatch(DialogueEvent(speaker="Alice", text="Fifth line.", voice="alice_04.ogg", emotion=None, line_number=7))
+        dispatcher.dispatch(
+            DialogueEvent(
+                speaker="Alice",
+                text="Fifth line.",
+                voice="alice_04.ogg",
+                emotion=None,
+                line_number=7,
+            )
+        )
         assert mixer.channels["voice"].is_playing
         dispatcher.dispatch(StoryEndEvent(scene_id="intro", reason="completed"))
         assert not mixer.channels["voice"].is_playing
@@ -475,7 +520,11 @@ class TestDirectorAudioHooks:
         dispatcher.dispatch(HookEvent(hook_name="play", args="sound click.ogg", line_number=1))
         assert backend.calls[-1][1] == "sound"
 
-        dispatcher.dispatch(DialogueEvent(speaker="Alice", text="Voice line", voice="alice_v.ogg", emotion=None, line_number=2))
+        dispatcher.dispatch(
+            DialogueEvent(
+                speaker="Alice", text="Voice line", voice="alice_v.ogg", emotion=None, line_number=2
+            )
+        )
         assert backend.calls[-1][1] == "voice"
 
         # When skip is active, sound/voice hook and dialogue voice are dropped
@@ -484,7 +533,15 @@ class TestDirectorAudioHooks:
 
         dispatcher.dispatch(HookEvent(hook_name="play", args="sound click2.ogg", line_number=3))
         dispatcher.dispatch(HookEvent(hook_name="play", args="voice clip2.ogg", line_number=4))
-        dispatcher.dispatch(DialogueEvent(speaker="Alice", text="Voice line 2", voice="alice_v2.ogg", emotion=None, line_number=5))
+        dispatcher.dispatch(
+            DialogueEvent(
+                speaker="Alice",
+                text="Voice line 2",
+                voice="alice_v2.ogg",
+                emotion=None,
+                line_number=5,
+            )
+        )
 
         # Only the auto-stop call on voice from dialogue occurs, no play calls for sound/voice
         play_calls = [c for c in backend.calls if c[0] == "play"]
@@ -527,12 +584,16 @@ class TestDirectorAudioHooks:
         dispatcher = EventDispatcher()
         director.bind(dispatcher)
 
-        dispatcher.dispatch(HookEvent(hook_name="play", args="music theme.ogg fade=1.0 loop=True", line_number=1))
+        dispatcher.dispatch(
+            HookEvent(hook_name="play", args="music theme.ogg fade=1.0 loop=True", line_number=1)
+        )
         assert audio.channels["music"].is_playing
         assert backend.calls[-1][0] == "play"
         assert backend.calls[-1][1] == "music"
 
-        dispatcher.dispatch(HookEvent(hook_name="play", args="sound hit.ogg volume=0.7", line_number=2))
+        dispatcher.dispatch(
+            HookEvent(hook_name="play", args="sound hit.ogg volume=0.7", line_number=2)
+        )
         assert "sound" in audio.channels
         assert backend.calls[-1][0] == "play"
         assert backend.calls[-1][1] == "sound"
@@ -576,7 +637,9 @@ class TestDirectorAudioHooks:
         dispatcher.dispatch(HookEvent(hook_name="stop_bgm", args="", line_number=5))
         assert not audio.channels["music"].is_playing
 
-        dispatcher.dispatch(HookEvent(hook_name="play", args="channel=music track=theme2.ogg", line_number=6))
+        dispatcher.dispatch(
+            HookEvent(hook_name="play", args="channel=music track=theme2.ogg", line_number=6)
+        )
         assert audio.channels["music"].current_asset == "theme2.ogg"
 
         dispatcher.dispatch(HookEvent(hook_name="play_sfx", args="click.ogg", line_number=7))
@@ -591,7 +654,9 @@ class TestDirectorAudioHooks:
         dispatcher = EventDispatcher()
         director.bind(dispatcher)
 
-        dispatcher.dispatch(HookEvent(hook_name="image", args="logo ui/logo at center z=50", line_number=1))
+        dispatcher.dispatch(
+            HookEvent(hook_name="image", args="logo ui/logo at center z=50", line_number=1)
+        )
         fg = comp.stage.get_layer("foreground")
         assert fg is not None
         assert fg.get_element("logo") is not None
@@ -600,12 +665,16 @@ class TestDirectorAudioHooks:
         assert fg.get_element("logo") is None
 
         # Arbitrary layer
-        dispatcher.dispatch(HookEvent(hook_name="image", args="icon ui/icon layer=custom_layer", line_number=3))
+        dispatcher.dispatch(
+            HookEvent(hook_name="image", args="icon ui/icon layer=custom_layer", line_number=3)
+        )
         custom_layer = comp.stage.get_layer("custom_layer")
         assert custom_layer is not None
         assert custom_layer.get_element("icon") is not None
 
-        dispatcher.dispatch(HookEvent(hook_name="hide_element", args="custom_layer icon", line_number=4))
+        dispatcher.dispatch(
+            HookEvent(hook_name="hide_element", args="custom_layer icon", line_number=4)
+        )
         assert custom_layer.get_element("icon") is None
 
     def test_director_scene_bg(self) -> None:
@@ -617,7 +686,13 @@ class TestDirectorAudioHooks:
         dispatcher = EventDispatcher()
         director.bind(dispatcher)
 
-        dispatcher.dispatch(HookEvent(hook_name="scene_bg", args="intro bg/forest with dissolve duration=1.0", line_number=1))
+        dispatcher.dispatch(
+            HookEvent(
+                hook_name="scene_bg",
+                args="intro bg/forest with dissolve duration=1.0",
+                line_number=1,
+            )
+        )
         assert "intro" in director.scene_backgrounds
         assert director.scene_backgrounds["intro"] == ("bg/forest", "dissolve", 1.0)
 
@@ -641,7 +716,9 @@ class TestDirectorAudioHooks:
         director.bind(dispatcher)
 
         dispatcher.dispatch(HookEvent(hook_name="fade_out", args="color=notacolor", line_number=1))
-        dispatcher.dispatch(HookEvent(hook_name="show", args="alice at center tint=notacolor", line_number=2))
+        dispatcher.dispatch(
+            HookEvent(hook_name="show", args="alice at center tint=notacolor", line_number=2)
+        )
 
         chars = comp.stage.get_layer("characters")
         assert chars is not None
@@ -651,8 +728,3 @@ class TestDirectorAudioHooks:
 
         ui = UIState.from_dict({"text": "hi", "speaker_color": "#xyz"})
         assert ui.speaker_color is None
-
-
-
-
-

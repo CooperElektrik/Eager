@@ -79,7 +79,9 @@ def backup_corrupt_file(file_path: Path, *, overwrite: bool = True) -> None:
         pass
 
 
-def safe_resolve(base: Path, rel: str, exc_cls: type[Exception] = ValueError, label: str = "") -> Path:
+def safe_resolve(
+    base: Path, rel: str, exc_cls: type[Exception] = ValueError, label: str = ""
+) -> Path:
     """Resolve *rel* under *base*, raising *exc_cls* on path traversal."""
     base_res = base.resolve()
     target = (base_res / rel).resolve()
@@ -90,7 +92,11 @@ def safe_resolve(base: Path, rel: str, exc_cls: type[Exception] = ValueError, la
 
 def get_default_save_dir(game_name: str = "default") -> Path:
     """Return platform-standard save data directory."""
-    base = Path(xdg) if (xdg := os.environ.get("XDG_DATA_HOME")) else (Path.home() / ".local" / "share")
+    base = (
+        Path(xdg)
+        if (xdg := os.environ.get("XDG_DATA_HOME"))
+        else (Path.home() / ".local" / "share")
+    )
     eager_root = (base / "eager").resolve()
     if not game_name or game_name in (".", "..") or "/" in game_name or "\\" in game_name:
         raise StorageError(f"Invalid game_name for save directory: {game_name!r}")
@@ -126,7 +132,9 @@ def atomic_write_json(file_path: Path, data: object) -> None:
                 pass
 
 
-def safe_read_json(file_path: Path, default: object = None, *, backup_corrupt: bool = False) -> object:
+def safe_read_json(
+    file_path: Path, default: object = None, *, backup_corrupt: bool = False
+) -> object:
     """Read JSON file safely, returning default if missing or corrupted."""
     if not file_path.exists():
         logger.debug("JSON file not found: %s (returning default)", file_path)
@@ -152,7 +160,9 @@ class PersistentData(collections.abc.MutableMapping[str, Any]):
         """Load persistent data from disk."""
         if self._file_path is None:
             return
-        if isinstance(loaded := safe_read_json(self._file_path, default=None, backup_corrupt=True), dict):
+        if isinstance(
+            loaded := safe_read_json(self._file_path, default=None, backup_corrupt=True), dict
+        ):
             self._data = loaded
         else:
             if self._file_path.exists():
@@ -164,11 +174,21 @@ class PersistentData(collections.abc.MutableMapping[str, Any]):
         if self._file_path is not None:
             atomic_write_json(self._file_path, self._data)
 
-    def __getitem__(self, key: str) -> Any: return self._data[key]
-    def __setitem__(self, key: str, value: Any) -> None: self._data[key] = value
-    def __delitem__(self, key: str) -> None: del self._data[key]
-    def __iter__(self) -> collections.abc.Iterator[str]: return iter(self._data)
-    def __len__(self) -> int: return len(self._data)
+    def __getitem__(self, key: str) -> Any:
+        return self._data[key]
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        self._data[key] = value
+
+    def __delitem__(self, key: str) -> None:
+        del self._data[key]
+
+    def __iter__(self) -> collections.abc.Iterator[str]:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):
             raise AttributeError(name)
@@ -180,7 +200,8 @@ class PersistentData(collections.abc.MutableMapping[str, Any]):
         else:
             self._data[name] = value
 
-    def to_dict(self) -> dict[str, Any]: return dict(self._data)
+    def to_dict(self) -> dict[str, Any]:
+        return dict(self._data)
 
 
 @dataclass
@@ -213,7 +234,12 @@ class Preferences:
                 kwargs[f.name] = val
             elif isinstance(dv, str) and isinstance(val, str) and val.strip():
                 kwargs[f.name] = val.strip()
-            elif isinstance(dv, float) and isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
+            elif (
+                isinstance(dv, float)
+                and isinstance(val, (int, float))
+                and not isinstance(val, bool)
+                and math.isfinite(float(val))
+            ):
                 kwargs[f.name] = float(val)
         return cls(**kwargs)
 
@@ -222,7 +248,12 @@ class Preferences:
         atomic_write_json(file_path, asdict(self))
 
 
-_KEY_CGS, _KEY_TRACKS, _KEY_SCENES, _KEY_ACHIEVEMENTS = "unlocked_cgs", "unlocked_tracks", "unlocked_scenes", "achievements"
+_KEY_CGS, _KEY_TRACKS, _KEY_SCENES, _KEY_ACHIEVEMENTS = (
+    "unlocked_cgs",
+    "unlocked_tracks",
+    "unlocked_scenes",
+    "achievements",
+)
 
 
 class UnlockRegistry:
@@ -244,22 +275,45 @@ class UnlockRegistry:
         self._persistent.save()
         return True
 
-    def unlock_cg(self, cg_id: str) -> bool: return self._unlock(_KEY_CGS, cg_id)
-    def unlock_track(self, track_id: str) -> bool: return self._unlock(_KEY_TRACKS, track_id)
-    def unlock_scene(self, scene_id: str) -> bool: return self._unlock(_KEY_SCENES, scene_id)
-    def unlock_achievement(self, achievement_id: str) -> bool: return self._unlock(_KEY_ACHIEVEMENTS, achievement_id)
+    def unlock_cg(self, cg_id: str) -> bool:
+        return self._unlock(_KEY_CGS, cg_id)
+
+    def unlock_track(self, track_id: str) -> bool:
+        return self._unlock(_KEY_TRACKS, track_id)
+
+    def unlock_scene(self, scene_id: str) -> bool:
+        return self._unlock(_KEY_SCENES, scene_id)
+
+    def unlock_achievement(self, achievement_id: str) -> bool:
+        return self._unlock(_KEY_ACHIEVEMENTS, achievement_id)
+
     @property
-    def unlocked_cgs(self) -> tuple[str, ...]: return tuple(self._get_list(_KEY_CGS))
+    def unlocked_cgs(self) -> tuple[str, ...]:
+        return tuple(self._get_list(_KEY_CGS))
+
     @property
-    def unlocked_tracks(self) -> tuple[str, ...]: return tuple(self._get_list(_KEY_TRACKS))
+    def unlocked_tracks(self) -> tuple[str, ...]:
+        return tuple(self._get_list(_KEY_TRACKS))
+
     @property
-    def unlocked_scenes(self) -> tuple[str, ...]: return tuple(self._get_list(_KEY_SCENES))
+    def unlocked_scenes(self) -> tuple[str, ...]:
+        return tuple(self._get_list(_KEY_SCENES))
+
     @property
-    def achievements(self) -> tuple[str, ...]: return tuple(self._get_list(_KEY_ACHIEVEMENTS))
-    def is_cg_unlocked(self, cg_id: str) -> bool: return cg_id in self._get_list(_KEY_CGS)
-    def is_track_unlocked(self, track_id: str) -> bool: return track_id in self._get_list(_KEY_TRACKS)
-    def is_scene_unlocked(self, scene_id: str) -> bool: return scene_id in self._get_list(_KEY_SCENES)
-    def has_achievement(self, achievement_id: str) -> bool: return achievement_id in self._get_list(_KEY_ACHIEVEMENTS)
+    def achievements(self) -> tuple[str, ...]:
+        return tuple(self._get_list(_KEY_ACHIEVEMENTS))
+
+    def is_cg_unlocked(self, cg_id: str) -> bool:
+        return cg_id in self._get_list(_KEY_CGS)
+
+    def is_track_unlocked(self, track_id: str) -> bool:
+        return track_id in self._get_list(_KEY_TRACKS)
+
+    def is_scene_unlocked(self, scene_id: str) -> bool:
+        return scene_id in self._get_list(_KEY_SCENES)
+
+    def has_achievement(self, achievement_id: str) -> bool:
+        return achievement_id in self._get_list(_KEY_ACHIEVEMENTS)
 
 
 class TranslationTable:
@@ -270,10 +324,17 @@ class TranslationTable:
 
     def translate(self, text: str, *, key: str | None = None) -> str:
         """Return localized text by explicit key or source string, falling back to ``text``."""
-        return self._entries[key] if key is not None and key in self._entries else self._entries.get(text, text)
+        return (
+            self._entries[key]
+            if key is not None and key in self._entries
+            else self._entries.get(text, text)
+        )
 
-    def __len__(self) -> int: return len(self._entries)
-    def __contains__(self, key: str) -> bool: return key in self._entries
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def __contains__(self, key: str) -> bool:
+        return key in self._entries
 
 
 def load_locale_table(locales_dir: Path | None, locale: str) -> TranslationTable:
@@ -288,7 +349,12 @@ def load_locale_table(locales_dir: Path | None, locale: str) -> TranslationTable
     if not isinstance(raw, dict):
         logger.warning("Locale file %s must contain a JSON object", path)
         return TranslationTable(locale=locale)
-    return TranslationTable(locale=locale, entries={str(k): str(v) for k, v in raw.items() if isinstance(k, str) and isinstance(v, str)})
+    return TranslationTable(
+        locale=locale,
+        entries={
+            str(k): str(v) for k, v in raw.items() if isinstance(k, str) and isinstance(v, str)
+        },
+    )
 
 
 def list_available_locales(locales_dir: Path | None) -> list[str]:

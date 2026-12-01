@@ -245,4 +245,3 @@ def test_vec2_geometry_invariants() -> None:
     large1 = Vec2(1e300, 0.0)
     large2 = Vec2(-1e300, 0.0)
     assert not math.isinf(large1.distance_to(large2))
-

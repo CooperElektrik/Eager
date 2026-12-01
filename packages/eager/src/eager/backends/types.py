@@ -33,16 +33,57 @@ class RenderItem:
 class UIDrawBackend(Protocol):
     """Low-level drawing primitives used by renderer-agnostic UI components."""
 
-    def draw_rect(self, x: float, y: float, width: float, height: float, color: Color,
-                  *, border_color: Color | None = None, border_width: float = 0.0) -> None: ...
-    def draw_gradient_rect(self, x: float, y: float, width: float, height: float, top_color: Color, bottom_color: Color) -> None: ...
-    def draw_text(self, x: float, y: float, text: str, *, font_size: int = 14, color: Color = WHITE,
-                  bold: bool = False, italic: bool = False, anchor_x: str = "left", anchor_y: str = "top",
-                  cache: bool = True, font_family: str | None = None) -> None: ...
-    def draw_image(self, asset_id: str, x: float, y: float, width: float, height: float,
-                   *, tint: Color = WHITE, anchor_x: str = "left", anchor_y: str = "top") -> None: ...
-    def measure_text(self, text: str, *, font_size: int = 14, bold: bool = False, italic: bool = False,
-                     cache: bool = True, font_family: str | None = None) -> tuple[float, float]: ...
+    def draw_rect(
+        self,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        color: Color,
+        *,
+        border_color: Color | None = None,
+        border_width: float = 0.0,
+    ) -> None: ...
+    def draw_gradient_rect(
+        self, x: float, y: float, width: float, height: float, top_color: Color, bottom_color: Color
+    ) -> None: ...
+    def draw_text(
+        self,
+        x: float,
+        y: float,
+        text: str,
+        *,
+        font_size: int = 14,
+        color: Color = WHITE,
+        bold: bool = False,
+        italic: bool = False,
+        anchor_x: str = "left",
+        anchor_y: str = "top",
+        cache: bool = True,
+        font_family: str | None = None,
+    ) -> None: ...
+    def draw_image(
+        self,
+        asset_id: str,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        *,
+        tint: Color = WHITE,
+        anchor_x: str = "left",
+        anchor_y: str = "top",
+    ) -> None: ...
+    def measure_text(
+        self,
+        text: str,
+        *,
+        font_size: int = 14,
+        bold: bool = False,
+        italic: bool = False,
+        cache: bool = True,
+        font_family: str | None = None,
+    ) -> tuple[float, float]: ...
 
 
 @runtime_checkable

@@ -46,10 +46,14 @@ def test_reject_unauthorized_functions() -> None:
 
 
 def test_reject_persistent_private_or_dunder_attribute_access() -> None:
-    with pytest.raises(ExprError, match="Access to private or dunder attribute '__class__' is forbidden"):
+    with pytest.raises(
+        ExprError, match="Access to private or dunder attribute '__class__' is forbidden"
+    ):
         compile_expr("persistent.__class__")
 
-    with pytest.raises(ExprError, match="Access to private or dunder attribute '_secret' is forbidden"):
+    with pytest.raises(
+        ExprError, match="Access to private or dunder attribute '_secret' is forbidden"
+    ):
         compile_expr("persistent._secret")
 
 
@@ -217,4 +221,3 @@ def test_persistent_mapping_keys_not_shadowed_by_methods() -> None:
     assert compile_expr("persistent.items").evaluate({"persistent": p}) == 42
     assert compile_expr("persistent.save").evaluate({"persistent": p}) == "custom"
     assert compile_expr("persistent.unset_key").evaluate({"persistent": p}) is None
-

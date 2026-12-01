@@ -31,29 +31,62 @@ class Button:
 
     def hit_test(self, x: float, y: float) -> bool:
         """Return True if (x, y) coordinates fall within the button boundary."""
-        return self.rect.x <= x <= self.rect.x + self.rect.width and self.rect.y <= y <= self.rect.y + self.rect.height
+        return (
+            self.rect.x <= x <= self.rect.x + self.rect.width
+            and self.rect.y <= y <= self.rect.y + self.rect.height
+        )
 
-    def _draw_bg(self, backend: UIDrawBackend, fill_color: Color, hover_color: Color, border_color: Color) -> None:
+    def _draw_bg(
+        self, backend: UIDrawBackend, fill_color: Color, hover_color: Color, border_color: Color
+    ) -> None:
         backend.draw_rect(
-            self.rect.x, self.rect.y, self.rect.width, self.rect.height,
-            hover_color if self.hovered else fill_color, border_color=border_color, border_width=1.0,
+            self.rect.x,
+            self.rect.y,
+            self.rect.width,
+            self.rect.height,
+            hover_color if self.hovered else fill_color,
+            border_color=border_color,
+            border_width=1.0,
         )
 
     def draw(
-        self, backend: UIDrawBackend, fill_color: Color, hover_color: Color,
-        border_color: Color, text_color: Color, font_size: int = 16,
+        self,
+        backend: UIDrawBackend,
+        fill_color: Color,
+        hover_color: Color,
+        border_color: Color,
+        text_color: Color,
+        font_size: int = 16,
     ) -> None:
         """Render button rectangle and text."""
         self._draw_bg(backend, fill_color, hover_color, border_color)
         lines = self.text.split("\n")
         tx = self.rect.x + self.rect.width / 2
         if len(lines) == 1:
-            backend.draw_text(tx, self.rect.y + self.rect.height / 2, self.text, color=text_color, font_size=font_size, anchor_x=TextAnchor.CENTER, anchor_y=TextAnchor.MIDDLE)
+            backend.draw_text(
+                tx,
+                self.rect.y + self.rect.height / 2,
+                self.text,
+                color=text_color,
+                font_size=font_size,
+                anchor_x=TextAnchor.CENTER,
+                anchor_y=TextAnchor.MIDDLE,
+            )
             return
         line_spacing = font_size * 1.35
-        start_y = self.rect.y + (self.rect.height - len(lines) * line_spacing) / 2.0 + (font_size * 0.4)
+        start_y = (
+            self.rect.y + (self.rect.height - len(lines) * line_spacing) / 2.0 + (font_size * 0.4)
+        )
         for idx, line in enumerate(lines):
-            backend.draw_text(tx, start_y + idx * line_spacing, line, color=text_color, font_size=font_size, anchor_x=TextAnchor.CENTER, anchor_y=TextAnchor.MIDDLE)
+            backend.draw_text(
+                tx,
+                start_y + idx * line_spacing,
+                line,
+                color=text_color,
+                font_size=font_size,
+                anchor_x=TextAnchor.CENTER,
+                anchor_y=TextAnchor.MIDDLE,
+            )
 
 
 @dataclass
@@ -61,23 +94,49 @@ class SaveSlotButton(Button):
     """Specialized button for displaying save/load slot cards with metadata formatting."""
 
     def draw(
-        self, backend: UIDrawBackend, fill_color: Color, hover_color: Color,
-        border_color: Color, text_color: Color, font_size: int = 16,
+        self,
+        backend: UIDrawBackend,
+        fill_color: Color,
+        hover_color: Color,
+        border_color: Color,
+        text_color: Color,
+        font_size: int = 16,
     ) -> None:
         """Render save slot button rectangle and formatted metadata lines."""
         lines = self.text.split("\n")
         if len(lines) <= 1:
-            super().draw(backend, fill_color, hover_color, border_color, text_color, font_size=font_size)
+            super().draw(
+                backend, fill_color, hover_color, border_color, text_color, font_size=font_size
+            )
             return
         self._draw_bg(backend, fill_color, hover_color, border_color)
         tx = self.rect.x + max(12.0, 16.0 * (font_size / 16.0))
         line_spacing = font_size * 1.35
-        start_y = self.rect.y + (self.rect.height - len(lines) * line_spacing) / 2.0 + (font_size * 0.4)
+        start_y = (
+            self.rect.y + (self.rect.height - len(lines) * line_spacing) / 2.0 + (font_size * 0.4)
+        )
         for idx, line in enumerate(lines):
             c_scale, f_scale, min_fs = _SLOT_LINE_STYLES[min(idx, len(_SLOT_LINE_STYLES) - 1)]
-            col_i = text_color if c_scale == 1.0 else Color(text_color.r * c_scale, text_color.g * c_scale, text_color.b * c_scale, text_color.a)
+            col_i = (
+                text_color
+                if c_scale == 1.0
+                else Color(
+                    text_color.r * c_scale,
+                    text_color.g * c_scale,
+                    text_color.b * c_scale,
+                    text_color.a,
+                )
+            )
             fs_i = font_size if f_scale == 1.0 else max(min_fs, round(font_size * f_scale))
-            backend.draw_text(tx, start_y + idx * line_spacing, line, color=col_i, font_size=fs_i, anchor_x=TextAnchor.LEFT, anchor_y=TextAnchor.MIDDLE)
+            backend.draw_text(
+                tx,
+                start_y + idx * line_spacing,
+                line,
+                color=col_i,
+                font_size=fs_i,
+                anchor_x=TextAnchor.LEFT,
+                anchor_y=TextAnchor.MIDDLE,
+            )
 
 
 @dataclass
@@ -95,8 +154,13 @@ class Label:
     def draw(self, backend: UIDrawBackend) -> None:
         """Render text label using draw backend."""
         backend.draw_text(
-            self.x, self.y, self.text,
-            color=self.color, font_size=self.font_size, anchor_x=self.anchor_x, anchor_y=self.anchor_y,
+            self.x,
+            self.y,
+            self.text,
+            color=self.color,
+            font_size=self.font_size,
+            anchor_x=self.anchor_x,
+            anchor_y=self.anchor_y,
         )
 
 
@@ -110,7 +174,10 @@ class Slider:
 
     def hit_test(self, x: float, y: float) -> bool:
         """Check whether cursor point lies within slider bounding rectangle."""
-        return self.rect.x <= x <= self.rect.x + self.rect.width and self.rect.y <= y <= self.rect.y + self.rect.height
+        return (
+            self.rect.x <= x <= self.rect.x + self.rect.width
+            and self.rect.y <= y <= self.rect.y + self.rect.height
+        )
 
     def handle_click(self, x: float, y: float) -> None:
         """Process click or drag event, updating slider value and invoking callback."""
@@ -123,7 +190,9 @@ class Slider:
     def draw(self, backend: UIDrawBackend, bar_color: Color, fill_color: Color) -> None:
         """Render slider track background bar and filled value segment."""
         backend.draw_rect(self.rect.x, self.rect.y, self.rect.width, self.rect.height, bar_color)
-        backend.draw_rect(self.rect.x, self.rect.y, self.rect.width * self.value, self.rect.height, fill_color)
+        backend.draw_rect(
+            self.rect.x, self.rect.y, self.rect.width * self.value, self.rect.height, fill_color
+        )
 
 
 @dataclass
@@ -154,7 +223,6 @@ class Grid:
         return self.cell_rect(row, col)
 
 
-
 """Screen base class and screen manager for full UI displays (Title, Save/Load, Preferences, History)."""
 
 
@@ -162,7 +230,6 @@ import logging
 from typing import Any as GameSessionProtocol
 
 logger = logging.getLogger(__name__)
-
 
 
 class Screen:
@@ -186,21 +253,36 @@ class Screen:
         self._focused_slider_index: int = -1
         self._dragging_slider: Slider | None = None
 
-    def sx(self, x: float) -> float: return x * (self.viewport_width / 1280.0)
-    def sy(self, y: float) -> float: return y * (self.viewport_height / 720.0)
-    def sfont(self, size: int) -> int: return max(10, round(self.sy(size)))
-    def srect(self, x: float, y: float, w: float, h: float) -> Rect: return Rect(self.sx(x), self.sy(y), self.sx(w), self.sy(h))
+    def sx(self, x: float) -> float:
+        return x * (self.viewport_width / 1280.0)
+
+    def sy(self, y: float) -> float:
+        return y * (self.viewport_height / 720.0)
+
+    def sfont(self, size: int) -> int:
+        return max(10, round(self.sy(size)))
+
+    def srect(self, x: float, y: float, w: float, h: float) -> Rect:
+        return Rect(self.sx(x), self.sy(y), self.sx(w), self.sy(h))
 
     def draw_buttons(
-        self, backend: UIDrawBackend, fill_color: Color, hover_color: Color,
-        border_color: Color, text_color: Color, font_size: int = 16,
+        self,
+        backend: UIDrawBackend,
+        fill_color: Color,
+        hover_color: Color,
+        border_color: Color,
+        text_color: Color,
+        font_size: int = 16,
     ) -> None:
         for b in self.buttons:
             b.draw(backend, fill_color, hover_color, border_color, text_color, font_size=font_size)
 
     def _restore_focus_highlight(self) -> None:
         """Re-apply keyboard focus highlight to the focused button after layout rebuild."""
-        if 0 <= self._focused_button_index < len(self.buttons) and self.buttons[self._focused_button_index].enabled:
+        if (
+            0 <= self._focused_button_index < len(self.buttons)
+            and self.buttons[self._focused_button_index].enabled
+        ):
             for i, b in enumerate(self.buttons):
                 b.hovered = i == self._focused_button_index
         elif self._focused_button_index >= len(self.buttons):
@@ -313,12 +395,25 @@ class Screen:
         elif self._focused_button_index in enabled_buttons:
             current_focus = ("button", self._focused_button_index)
 
-        if k in ("up", "nav_up", "left", "nav_left", "shift+tab", "down", "nav_down", "right", "nav_right", "tab"):
+        if k in (
+            "up",
+            "nav_up",
+            "left",
+            "nav_left",
+            "shift+tab",
+            "down",
+            "nav_down",
+            "right",
+            "nav_right",
+            "tab",
+        ):
             if not focus_items:
                 return False
             step = -1 if k in ("up", "nav_up", "left", "nav_left", "shift+tab") else 1
             if current_focus in focus_items:
-                new_focus = focus_items[(focus_items.index(current_focus) + step) % len(focus_items)]
+                new_focus = focus_items[
+                    (focus_items.index(current_focus) + step) % len(focus_items)
+                ]
             else:
                 new_focus = focus_items[-1 if step < 0 else 0]
             _apply_focus(new_focus)
@@ -332,7 +427,10 @@ class Screen:
                     return True
             return False
 
-        for keys, attr in ((("pageup", "scroll_up"), "scroll_up"), (("pagedown", "scroll_down"), "scroll_down")):
+        for keys, attr in (
+            (("pageup", "scroll_up"), "scroll_up"),
+            (("pagedown", "scroll_down"), "scroll_down"),
+        ):
             fn = getattr(self, attr, None)
             if k in keys and callable(fn):
                 fn()
@@ -395,7 +493,10 @@ class ScreenManager:
             return
         logger.debug("Hiding screen %r", self.active_screen.name)
         self.active_screen.on_exit(session)
-        if self._history_stack and (prev := self.screens.get(self._history_stack.pop())) is not None:
+        if (
+            self._history_stack
+            and (prev := self.screens.get(self._history_stack.pop())) is not None
+        ):
             self.active_screen = prev
             self.active_screen.set_viewport(self.viewport_width, self.viewport_height)
             self.active_screen.on_enter(session)
@@ -416,7 +517,11 @@ class ScreenManager:
         return s.handle_mouse_click(x, y) if (s := self._active) else False
 
     def handle_mouse_release(self, x: float, y: float) -> bool:
-        return bool(s.handle_mouse_release(x, y)) if (s := self._active) and hasattr(s, "handle_mouse_release") else False
+        return (
+            bool(s.handle_mouse_release(x, y))
+            if (s := self._active) and hasattr(s, "handle_mouse_release")
+            else False
+        )
 
     def cancel(self, session: GameSessionProtocol | Any = None) -> bool:
         if not (s := self._active):
@@ -431,7 +536,11 @@ class ScreenManager:
     def handle_key(self, key_name: str, session: GameSessionProtocol | Any = None) -> bool:
         if not (s := self._active):
             return False
-        return self.cancel(session) if key_name.lower() in ("escape", "cancel") else s.handle_key(key_name, session)
+        return (
+            self.cancel(session)
+            if key_name.lower() in ("escape", "cancel")
+            else s.handle_key(key_name, session)
+        )
 
     def update(self, dt: float, session: GameSessionProtocol | Any = None) -> None:
         if (s := self._active) and callable(fn := getattr(s, "update", None)):
@@ -442,6 +551,7 @@ class ScreenManager:
             self.set_viewport(width, height)
         if s := self._active:
             s.draw(backend, width, height)
+
 
 """Built-in screens: TitleScreen, GameMenuScreen, SaveLoadScreen, PreferencesScreen, HistoryScreen."""
 
@@ -465,7 +575,9 @@ _TITLE_FONT_SIZE = 36
 _FONT_SIZE = 16
 
 
-def _prompt_confirm(session: GameSessionProtocol | None, message: str, on_confirm: Callable[[], None]) -> None:
+def _prompt_confirm(
+    session: GameSessionProtocol | None, message: str, on_confirm: Callable[[], None]
+) -> None:
     """Show ConfirmModalScreen if registered on ``session.screens``, else execute ``on_confirm``."""
     screens = getattr(session, "screens", None) if session is not None else None
     registered = getattr(screens, "screens", None) if screens is not None else None
@@ -508,13 +620,25 @@ def _hide_screen_cb(screen: Screen) -> Callable[[], None]:
 
 
 def _draw_std_buttons(screen: Screen, backend: UIDrawBackend) -> None:
-    screen.draw_buttons(backend, _BUTTON_FILL, _BUTTON_HOVER, _BUTTON_BORDER, _BUTTON_TEXT, font_size=screen.sfont(_FONT_SIZE))
+    screen.draw_buttons(
+        backend,
+        _BUTTON_FILL,
+        _BUTTON_HOVER,
+        _BUTTON_BORDER,
+        _BUTTON_TEXT,
+        font_size=screen.sfont(_FONT_SIZE),
+    )
 
 
 class TitleScreen(Screen):
     """Main menu screen (Start Game, Load Game, Preferences, Quit)."""
 
-    def __init__(self, title: str = "Eager Visual Novel", viewport_width: int = 1280, viewport_height: int = 720) -> None:
+    def __init__(
+        self,
+        title: str = "Eager Visual Novel",
+        viewport_width: int = 1280,
+        viewport_height: int = 720,
+    ) -> None:
         super().__init__("title", viewport_width=viewport_width, viewport_height=viewport_height)
         self.dismissible = False
         self.title: str = title
@@ -523,6 +647,7 @@ class TitleScreen(Screen):
 
     def rebuild_layout(self) -> None:
         """Recompute button dimensions and positions based on current viewport size."""
+
         def start_game() -> None:
             s = self.session
             if s is None:
@@ -531,7 +656,9 @@ class TitleScreen(Screen):
                 s.screens.hide_all(s)
             if hasattr(s, "mode"):
                 s.mode = "game"
-            if (getattr(s, "is_finished", False) or bool(getattr(s, "has_started", False))) and hasattr(s, "restart_story"):
+            if (
+                getattr(s, "is_finished", False) or bool(getattr(s, "has_started", False))
+            ) and hasattr(s, "restart_story"):
                 s.restart_story()
             elif hasattr(s, "advance"):
                 s.advance()
@@ -568,12 +695,15 @@ class GameMenuScreen(Screen):
     """In-game pause and navigation menu (Resume, Save, Load, History, Preferences, Title, Quit)."""
 
     def __init__(self, viewport_width: int = 1280, viewport_height: int = 720) -> None:
-        super().__init__("game_menu", viewport_width=viewport_width, viewport_height=viewport_height)
+        super().__init__(
+            "game_menu", viewport_width=viewport_width, viewport_height=viewport_height
+        )
         self.session: GameSessionProtocol | None = None
         self.rebuild_layout()
 
     def rebuild_layout(self) -> None:
         """Recompute button dimensions and positions based on current viewport size."""
+
         def return_to_title() -> None:
             def _do_return() -> None:
                 if self.session is not None:
@@ -582,7 +712,9 @@ class GameMenuScreen(Screen):
                     elif self.session.screens is not None:
                         self.session.screens.show("title", self.session)
 
-            _prompt_confirm(self.session, "Return to Main Menu? Unsaved progress will be lost.", _do_return)
+            _prompt_confirm(
+                self.session, "Return to Main Menu? Unsaved progress will be lost.", _do_return
+            )
 
         items: list[tuple[str, Callable[[], None]]] = [
             ("Resume", _hide_screen_cb(self)),
@@ -617,10 +749,16 @@ class GameMenuScreen(Screen):
 class SaveLoadScreen(Screen):
     """Save / Load slot picker screen."""
 
-    _TAB_SPECS: ClassVar[dict[str, tuple[str, int]]] = {"slots": ("Slot", 6), "quick": ("Quick", 5), "auto": ("Auto", 5)}
+    _TAB_SPECS: ClassVar[dict[str, tuple[str, int]]] = {
+        "slots": ("Slot", 6),
+        "quick": ("Quick", 5),
+        "auto": ("Auto", 5),
+    }
     _TABS: tuple[tuple[str, str], ...] = (("slots", "Slots"), ("quick", "Quick"), ("auto", "Auto"))
 
-    def __init__(self, mode: str = "save", viewport_width: int = 1280, viewport_height: int = 720) -> None:
+    def __init__(
+        self, mode: str = "save", viewport_width: int = 1280, viewport_height: int = 720
+    ) -> None:
         super().__init__(mode, viewport_width=viewport_width, viewport_height=viewport_height)
         self.mode: str = mode
         self.current_tab: str = "slots"
@@ -644,6 +782,7 @@ class SaveLoadScreen(Screen):
     def _make_slot_action(self, sname: str, has_data: bool) -> Callable[[], None]:
         def slot_action() -> None:
             if self.delete_mode:
+
                 def _do_delete() -> None:
                     del_fn = getattr(self.session, "delete_save_slot", None)
                     if callable(del_fn):
@@ -654,6 +793,7 @@ class SaveLoadScreen(Screen):
                 _prompt_confirm(self.session, f"Delete save '{sname}'?", _do_delete)
                 return
             if self.mode == "save":
+
                 def _do_save() -> None:
                     if self.session is not None:
                         self.session.save_game(sname)
@@ -673,7 +813,14 @@ class SaveLoadScreen(Screen):
     def rebuild_layout(self) -> None:
         """Reconstruct slot grid buttons and metadata previews for current viewport."""
         self.buttons.clear()
-        grid = Grid(self.srect(220.0, 110.0, 840.0, 380.0), rows=3, cols=2, spacing_x=self.sx(28.0), spacing_y=self.sy(22.0), padding=0.0)
+        grid = Grid(
+            self.srect(220.0, 110.0, 840.0, 380.0),
+            rows=3,
+            cols=2,
+            spacing_x=self.sx(28.0),
+            spacing_y=self.sy(22.0),
+            padding=0.0,
+        )
         save_mgr = getattr(self.session, "save_manager", None)
         prefix, count = self._TAB_SPECS.get(self.current_tab, ("Slot", 6))
         tag = self.current_tab if self.current_tab != "slots" else "slot"
@@ -681,22 +828,43 @@ class SaveLoadScreen(Screen):
         for i in range(count):
             sname = f"{tag}_{i + 1}"
             meta = save_mgr.get_slot_metadata(sname) if save_mgr else None
-            self.buttons.append(SaveSlotButton(grid.cell_rect_by_index(i), self._format_slot_label(prefix, i + 1, meta), action=self._make_slot_action(sname, meta is not None)))
+            self.buttons.append(
+                SaveSlotButton(
+                    grid.cell_rect_by_index(i),
+                    self._format_slot_label(prefix, i + 1, meta),
+                    action=self._make_slot_action(sname, meta is not None),
+                )
+            )
 
         for t_idx, (t_key, t_label) in enumerate(self._TABS):
+
             def _tab_cb(k: str = t_key) -> None:
                 self.current_tab = k
                 self.delete_mode = False
                 self.rebuild_layout()
 
-            self.buttons.append(Button(self.srect(220.0 + t_idx * 142.0, 65.0, 130.0, 32.0), f"[{t_label}]" if self.current_tab == t_key else t_label, action=_tab_cb))
+            self.buttons.append(
+                Button(
+                    self.srect(220.0 + t_idx * 142.0, 65.0, 130.0, 32.0),
+                    f"[{t_label}]" if self.current_tab == t_key else t_label,
+                    action=_tab_cb,
+                )
+            )
 
         def toggle_delete() -> None:
             self.delete_mode = not self.delete_mode
             self.rebuild_layout()
 
-        self.buttons.append(Button(self.srect(380.0, 520.0, 140.0, 40.0), "Delete: ON" if self.delete_mode else "Delete Slot", action=toggle_delete))
-        self.buttons.append(Button(self.srect(220.0, 520.0, 140.0, 40.0), "Back", action=_hide_screen_cb(self)))
+        self.buttons.append(
+            Button(
+                self.srect(380.0, 520.0, 140.0, 40.0),
+                "Delete: ON" if self.delete_mode else "Delete Slot",
+                action=toggle_delete,
+            )
+        )
+        self.buttons.append(
+            Button(self.srect(220.0, 520.0, 140.0, 40.0), "Back", action=_hide_screen_cb(self))
+        )
         self._restore_focus_highlight()
 
     def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
@@ -727,7 +895,9 @@ class PreferencesScreen(Screen):
     )
 
     def __init__(self, viewport_width: int = 1280, viewport_height: int = 720) -> None:
-        super().__init__("preferences", viewport_width=viewport_width, viewport_height=viewport_height)
+        super().__init__(
+            "preferences", viewport_width=viewport_width, viewport_height=viewport_height
+        )
         self.session: GameSessionProtocol | None = None
         self.rebuild_layout()
 
@@ -749,8 +919,16 @@ class PreferencesScreen(Screen):
 
         def _add_slider(idx: int, title: str, norm_val: float, cb: Callable[[float], None]) -> None:
             y = 110.0 + idx * 46.0
-            self.labels.append(Label(title, self.sx(100.0), self.sy(y + 2.0), color=_TEXT_COLOR, font_size=fs16))
-            self.sliders.append(Slider(self.srect(280.0, y, 300.0, 22.0), value=max(0.0, min(1.0, norm_val)), on_change=cb))
+            self.labels.append(
+                Label(title, self.sx(100.0), self.sy(y + 2.0), color=_TEXT_COLOR, font_size=fs16)
+            )
+            self.sliders.append(
+                Slider(
+                    self.srect(280.0, y, 300.0, 22.0),
+                    value=max(0.0, min(1.0, norm_val)),
+                    on_change=cb,
+                )
+            )
 
         for idx, (label_text, field, default) in enumerate(self._VOL_FIELDS):
             val = getattr(prefs, field, default) if prefs else default
@@ -763,7 +941,9 @@ class PreferencesScreen(Screen):
             _add_slider(idx, label_text, val, _vol_cb)
 
         raw_speed = getattr(prefs, "text_speed", 50.0) if prefs else 50.0
-        speed_norm = 1.0 if raw_speed <= 0.0 else ((max(20.0, min(200.0, raw_speed)) - 20.0) / 180.0) * 0.99
+        speed_norm = (
+            1.0 if raw_speed <= 0.0 else ((max(20.0, min(200.0, raw_speed)) - 20.0) / 180.0) * 0.99
+        )
 
         def _speed_cb(val: float) -> None:
             if prefs is not None:
@@ -781,8 +961,18 @@ class PreferencesScreen(Screen):
 
         _add_slider(6, "Auto Forward", (raw_auto - 1.0) / 9.0, _auto_cb)
 
-        self.buttons.append(Button(self.srect(100.0, 520.0, 140.0, 40.0), "Back", action=_hide_screen_cb(self)))
-        self.labels.append(Label("Options", self.sx(680.0), self.sy(112.0), color=_TEXT_COLOR, font_size=scale_font_size(18, self.viewport_height)))
+        self.buttons.append(
+            Button(self.srect(100.0, 520.0, 140.0, 40.0), "Back", action=_hide_screen_cb(self))
+        )
+        self.labels.append(
+            Label(
+                "Options",
+                self.sx(680.0),
+                self.sy(112.0),
+                color=_TEXT_COLOR,
+                font_size=scale_font_size(18, self.viewport_height),
+            )
+        )
 
         def _toggle_fs() -> None:
             if self.session is not None and hasattr(self.session, "request_fullscreen"):
@@ -802,13 +992,21 @@ class PreferencesScreen(Screen):
             return _cb
 
         cur_locale = str(getattr(prefs, "locale", "en")) if prefs else "en"
-        avail = list(self.session.available_locales()) if self.session is not None and hasattr(self.session, "available_locales") else []
+        avail = (
+            list(self.session.available_locales())
+            if self.session is not None and hasattr(self.session, "available_locales")
+            else []
+        )
         avail_locales = avail or ["en"]
 
         def _cycle_locale() -> None:
             if prefs is None:
                 return
-            next_loc = avail_locales[(avail_locales.index(cur_locale) + 1) % len(avail_locales)] if cur_locale in avail_locales else avail_locales[0]
+            next_loc = (
+                avail_locales[(avail_locales.index(cur_locale) + 1) % len(avail_locales)]
+                if cur_locale in avail_locales
+                else avail_locales[0]
+            )
             if self.session is not None and hasattr(self.session, "set_locale"):
                 self.session.set_locale(next_loc)
             else:
@@ -817,13 +1015,24 @@ class PreferencesScreen(Screen):
             self.rebuild_layout()
 
         toggles: list[tuple[str, Callable[[], None]]] = [
-            (f"Fullscreen: {'[ ON ]' if (prefs and getattr(prefs, 'fullscreen', False)) else '[ OFF ]'}", _toggle_fs),
-            (f"Skip Unseen: {'[ ON ]' if (prefs and getattr(prefs, 'skip_unseen', False)) else '[ OFF ]'}", _toggle_bool("skip_unseen", False)),
-            (f"Autosave: {'[ ON ]' if (getattr(prefs, 'autosave_enabled', True) if prefs else True) else '[ OFF ]'}", _toggle_bool("autosave_enabled", True)),
+            (
+                f"Fullscreen: {'[ ON ]' if (prefs and getattr(prefs, 'fullscreen', False)) else '[ OFF ]'}",
+                _toggle_fs,
+            ),
+            (
+                f"Skip Unseen: {'[ ON ]' if (prefs and getattr(prefs, 'skip_unseen', False)) else '[ OFF ]'}",
+                _toggle_bool("skip_unseen", False),
+            ),
+            (
+                f"Autosave: {'[ ON ]' if (getattr(prefs, 'autosave_enabled', True) if prefs else True) else '[ OFF ]'}",
+                _toggle_bool("autosave_enabled", True),
+            ),
             (f"Language: {cur_locale.upper()}", _cycle_locale),
         ]
         for idx, (lbl, cb) in enumerate(toggles):
-            self.buttons.append(Button(self.srect(680.0, 146.0 + idx * 46.0, 220.0, 36.0), lbl, action=cb))
+            self.buttons.append(
+                Button(self.srect(680.0, 146.0 + idx * 46.0, 220.0, 36.0), lbl, action=cb)
+            )
         self._restore_focus_highlight()
 
     def on_exit(self, session: GameSessionProtocol) -> None:
@@ -836,7 +1045,15 @@ class PreferencesScreen(Screen):
         """Render preferences screen controls, labels, and sliders."""
         super().draw(backend, width, height)
         backend.draw_rect(0, 0, width, height, _BG_COLOR)
-        backend.draw_text(self.sx(100.0), self.sy(40.0), "Preferences", color=_TEXT_COLOR, font_size=scale_font_size(28, self.viewport_height), anchor_x=TextAnchor.LEFT, anchor_y=TextAnchor.TOP)
+        backend.draw_text(
+            self.sx(100.0),
+            self.sy(40.0),
+            "Preferences",
+            color=_TEXT_COLOR,
+            font_size=scale_font_size(28, self.viewport_height),
+            anchor_x=TextAnchor.LEFT,
+            anchor_y=TextAnchor.TOP,
+        )
         for lbl in self.labels:
             lbl.draw(backend)
         for s in self.sliders:
@@ -874,7 +1091,9 @@ class HistoryScreen(Screen):
         elif hasattr(self.session, "play_audio"):
             self.session.play_audio("voice", voice)
         else:
-            audio = getattr(self.session, "audio", None) or getattr(getattr(self.session, "director", None), "audio", None)
+            audio = getattr(self.session, "audio", None) or getattr(
+                getattr(self.session, "director", None), "audio", None
+            )
             if audio is not None and hasattr(audio, "play") and callable(audio.play):
                 audio.play("voice", str(voice), loop=False)
 
@@ -899,7 +1118,14 @@ class HistoryScreen(Screen):
             voice = getattr(entry, "voice", None)
             if voice:
                 vstr = str(voice)
-                self.buttons.append(Button(self.srect(60.0, 106.0 + idx * 65.0, 32.0, 28.0), "[>]", action=lambda v=vstr: self.replay_voice(v), voice=vstr))
+                self.buttons.append(
+                    Button(
+                        self.srect(60.0, 106.0 + idx * 65.0, 32.0, 28.0),
+                        "[>]",
+                        action=lambda v=vstr: self.replay_voice(v),
+                        voice=vstr,
+                    )
+                )
         self._restore_focus_highlight()
 
     def scroll_up(self) -> None:
@@ -932,10 +1158,24 @@ class HistoryScreen(Screen):
         backend.draw_rect(0, 0, width, height, _BG_COLOR)
         title_x = self.sx(100.0)
         entry_fs = scale_font_size(14, self.viewport_height)
-        backend.draw_text(title_x, self.sy(40.0), "Dialogue History", color=_TEXT_COLOR, font_size=scale_font_size(28, self.viewport_height), anchor_x=TextAnchor.LEFT, anchor_y=TextAnchor.TOP)
+        backend.draw_text(
+            title_x,
+            self.sy(40.0),
+            "Dialogue History",
+            color=_TEXT_COLOR,
+            font_size=scale_font_size(28, self.viewport_height),
+            anchor_x=TextAnchor.LEFT,
+            anchor_y=TextAnchor.TOP,
+        )
 
         if not entries:
-            backend.draw_text(title_x, self.sy(120.0), "No dialogue recorded yet.", color=_MUTED_TEXT_COLOR, font_size=scale_font_size(16, self.viewport_height))
+            backend.draw_text(
+                title_x,
+                self.sy(120.0),
+                "No dialogue recorded yet.",
+                color=_MUTED_TEXT_COLOR,
+                font_size=scale_font_size(16, self.viewport_height),
+            )
             _draw_std_buttons(self, backend)
             return
 
@@ -948,23 +1188,41 @@ class HistoryScreen(Screen):
             if curr_y + line_h > max_y:
                 break
             if getattr(entry, "voice", None) and v_idx < len(voice_btns):
-                voice_btns[v_idx].rect = Rect(self.sx(60.0), curr_y - self.sy(4.0), self.sx(32.0), self.sy(28.0))
+                voice_btns[v_idx].rect = Rect(
+                    self.sx(60.0), curr_y - self.sy(4.0), self.sx(32.0), self.sy(28.0)
+                )
                 v_idx += 1
             plain_text = parse_text_tags(entry.text).plain_text
             text_x, text_col, avail_w = title_x, _MUTED_TEXT_COLOR, max_w
             if entry.speaker:
                 emo = getattr(entry, "emotion", None)
                 spk_text = f"{entry.speaker} ({emo})" if emo else entry.speaker
-                spk_w = backend.measure_text(spk_text, font_size=entry_fs, bold=True)[0] or len(spk_text) * 9.0 * (self.viewport_width / 1280.0)
-                col_w = backend.measure_text(": ", font_size=entry_fs)[0] or 12.0 * (self.viewport_width / 1280.0)
-                backend.draw_text(title_x, curr_y, spk_text, color=_ACCENT_COLOR, font_size=entry_fs, bold=True)
-                backend.draw_text(title_x + spk_w, curr_y, ": ", color=_ACCENT_COLOR, font_size=entry_fs)
-                text_x, text_col, avail_w = title_x + spk_w + col_w, _TEXT_COLOR, max(100.0, max_w - spk_w - col_w)
+                spk_w = backend.measure_text(spk_text, font_size=entry_fs, bold=True)[0] or len(
+                    spk_text
+                ) * 9.0 * (self.viewport_width / 1280.0)
+                col_w = backend.measure_text(": ", font_size=entry_fs)[0] or 12.0 * (
+                    self.viewport_width / 1280.0
+                )
+                backend.draw_text(
+                    title_x, curr_y, spk_text, color=_ACCENT_COLOR, font_size=entry_fs, bold=True
+                )
+                backend.draw_text(
+                    title_x + spk_w, curr_y, ": ", color=_ACCENT_COLOR, font_size=entry_fs
+                )
+                text_x, text_col, avail_w = (
+                    title_x + spk_w + col_w,
+                    _TEXT_COLOR,
+                    max(100.0, max_w - spk_w - col_w),
+                )
 
-            wrapped = get_wrapped_lines(plain_text, avail_w, backend.measure_text, font_size=entry_fs)
+            wrapped = get_wrapped_lines(
+                plain_text, avail_w, backend.measure_text, font_size=entry_fs
+            )
             lines = [w[0] if isinstance(w, tuple) else w for w in wrapped] or [plain_text]
             for line_idx, line_str in enumerate(lines[:3]):
-                backend.draw_text(text_x, curr_y + line_idx * line_h, line_str, color=text_col, font_size=entry_fs)
+                backend.draw_text(
+                    text_x, curr_y + line_idx * line_h, line_str, color=text_col, font_size=entry_fs
+                )
             curr_y += max(step_y, min(len(lines), 3) * line_h + self.sy(15.0))
 
         for unused_btn in voice_btns[v_idx:]:
@@ -1006,7 +1264,15 @@ class ConfirmModalScreen(Screen):
         super().draw(backend, width, height)
         backend.draw_rect(0, 0, width, height, Color.from_bytes(0, 0, 0, 175))
         box = self.srect(380.0, 250.0, 520.0, 220.0)
-        backend.draw_rect(box.x, box.y, box.width, box.height, Color.from_bytes(24, 28, 38, 248), border_color=_ACCENT_COLOR, border_width=2.0)
+        backend.draw_rect(
+            box.x,
+            box.y,
+            box.width,
+            box.height,
+            Color.from_bytes(24, 28, 38, 248),
+            border_color=_ACCENT_COLOR,
+            border_width=2.0,
+        )
         backend.draw_text(
             self.viewport_width / 2.0,
             box.y + self.sy(54.0),
@@ -1054,23 +1320,34 @@ class ExtrasScreen(Screen):
         self.buttons = []
         self.sliders = []
         if self.preview_cg is not None:
+
             def _close_preview() -> None:
                 self.preview_cg = None
                 self.rebuild_layout()
 
-            self.buttons.append(Button(self.srect(1120.0, 650.0, 130.0, 44.0), "Close", action=_close_preview))
+            self.buttons.append(
+                Button(self.srect(1120.0, 650.0, 130.0, 44.0), "Close", action=_close_preview)
+            )
             return
 
         for idx, (t_key, t_label) in enumerate(self.TABS):
+
             def _sel(k: str = t_key) -> None:
                 self.current_tab = k
                 self.rebuild_layout()
 
-            self.buttons.append(Button(self.srect(216.0 + idx * 216.0, 110.0, 200.0, 40.0), f"[{t_label}]" if self.current_tab == t_key else t_label, action=_sel))
+            self.buttons.append(
+                Button(
+                    self.srect(216.0 + idx * 216.0, 110.0, 200.0, 40.0),
+                    f"[{t_label}]" if self.current_tab == t_key else t_label,
+                    action=_sel,
+                )
+            )
 
         unlocks = self._get_unlocks()
         if unlocks is not None:
             if self.current_tab == "gallery":
+
                 def _view_cg(cid: str) -> Callable[[], None]:
                     def _view() -> None:
                         self.preview_cg = cid
@@ -1080,6 +1357,7 @@ class ExtrasScreen(Screen):
 
                 self._build_grid_buttons(list(unlocks.unlocked_cgs), 4, lambda c: c, _view_cg)
             elif self.current_tab == "music":
+
                 def _play_track(tid: str) -> Callable[[], None]:
                     def _play() -> None:
                         audio = getattr(self.session, "audio", None) if self.session else None
@@ -1088,14 +1366,20 @@ class ExtrasScreen(Screen):
 
                     return _play
 
-                self._build_grid_buttons(list(unlocks.unlocked_tracks), 3, lambda t: f"Play: {t}", _play_track)
+                self._build_grid_buttons(
+                    list(unlocks.unlocked_tracks), 3, lambda t: f"Play: {t}", _play_track
+                )
+
                 def _stop_music() -> None:
                     audio = getattr(self.session, "audio", None) if self.session else None
                     if audio is not None:
                         audio.stop("music")
 
-                self.buttons.append(Button(self.srect(240.0, 644.0, 160.0, 44.0), "Stop Music", action=_stop_music))
+                self.buttons.append(
+                    Button(self.srect(240.0, 644.0, 160.0, 44.0), "Stop Music", action=_stop_music)
+                )
             elif self.current_tab == "scenes":
+
                 def _replay_scene(sid: str) -> Callable[[], None]:
                     def _replay() -> None:
                         if self.session is not None and hasattr(self.session, "replay_scene"):
@@ -1103,9 +1387,13 @@ class ExtrasScreen(Screen):
 
                     return _replay
 
-                self._build_grid_buttons(list(unlocks.unlocked_scenes), 3, lambda s: s, _replay_scene)
+                self._build_grid_buttons(
+                    list(unlocks.unlocked_scenes), 3, lambda s: s, _replay_scene
+                )
 
-        self.buttons.append(Button(self.srect(80.0, 644.0, 140.0, 44.0), "Back", action=_hide_screen_cb(self)))
+        self.buttons.append(
+            Button(self.srect(80.0, 644.0, 140.0, 44.0), "Back", action=_hide_screen_cb(self))
+        )
         self._restore_focus_highlight()
 
     def on_enter(self, session: GameSessionProtocol) -> None:
@@ -1120,7 +1408,15 @@ class ExtrasScreen(Screen):
             _draw_std_buttons(self, backend)
             return
 
-        backend.draw_text(self.viewport_width / 2.0, self.sy(40.0), "Extras", color=_ACCENT_COLOR, font_size=scale_font_size(_TITLE_FONT_SIZE, self.viewport_height), anchor_x=TextAnchor.CENTER, anchor_y=TextAnchor.TOP)
+        backend.draw_text(
+            self.viewport_width / 2.0,
+            self.sy(40.0),
+            "Extras",
+            color=_ACCENT_COLOR,
+            font_size=scale_font_size(_TITLE_FONT_SIZE, self.viewport_height),
+            anchor_x=TextAnchor.CENTER,
+            anchor_y=TextAnchor.TOP,
+        )
         unlocks = self._get_unlocks()
         fs16 = scale_font_size(_FONT_SIZE, self.viewport_height)
         empty_msg: str | None = None
@@ -1130,7 +1426,13 @@ class ExtrasScreen(Screen):
                 empty_msg = "No achievements unlocked yet."
             else:
                 for i, ach_id in enumerate(achs[:12]):
-                    backend.draw_text(self.sx(140.0), self.sy(190.0 + i * 36.0), f"[Unlocked] {ach_id}", color=_TEXT_COLOR, font_size=fs16)
+                    backend.draw_text(
+                        self.sx(140.0),
+                        self.sy(190.0 + i * 36.0),
+                        f"[Unlocked] {ach_id}",
+                        color=_TEXT_COLOR,
+                        font_size=fs16,
+                    )
         elif unlocks is not None:
             tab_empty = {
                 "gallery": (unlocks.unlocked_cgs, "No CGs unlocked yet."),
@@ -1142,5 +1444,13 @@ class ExtrasScreen(Screen):
                 empty_msg = pair[1]
 
         if empty_msg is not None:
-            backend.draw_text(self.viewport_width / 2.0, self.sy(240.0), empty_msg, color=_MUTED_TEXT_COLOR, font_size=fs16, anchor_x=TextAnchor.CENTER, anchor_y=TextAnchor.TOP)
+            backend.draw_text(
+                self.viewport_width / 2.0,
+                self.sy(240.0),
+                empty_msg,
+                color=_MUTED_TEXT_COLOR,
+                font_size=fs16,
+                anchor_x=TextAnchor.CENTER,
+                anchor_y=TextAnchor.TOP,
+            )
         _draw_std_buttons(self, backend)

@@ -35,14 +35,7 @@ def test_stray_top_level_elif_else_end_do_not_truncate_scene() -> None:
 
 
 def test_inline_choice_menus_separated_by_blank_lines_do_not_merge() -> None:
-    script = (
-        "## Start --- start\n"
-        "? First A\n"
-        "    Alice: A\n"
-        "\n"
-        "? Second B\n"
-        "    Alice: B\n"
-    )
+    script = "## Start --- start\n? First A\n    Alice: A\n\n? Second B\n    Alice: B\n"
     items = parse(script)
     choice_sets = [it for it in items if isinstance(it, ParsedChoiceSet)]
     assert len(choice_sets) == 2
@@ -299,7 +292,9 @@ def test_validator_dead_if_preamble_and_set_targets() -> None:
     assert any("preamble" in e.message for e in res.errors)
     assert any("Invalid variable target" in e.message for e in res.errors)
     assert any("Unreachable code" in w.message for w in res.warnings)
-    assert any("never targeted" in w.message or "unreachable" in w.message.lower() for w in res.warnings)
+    assert any(
+        "never targeted" in w.message or "unreachable" in w.message.lower() for w in res.warnings
+    )
 
 
 def test_history_screen_removes_offscreen_voice_buttons() -> None:
