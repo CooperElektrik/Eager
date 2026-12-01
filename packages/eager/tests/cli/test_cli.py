@@ -272,3 +272,23 @@ def test_cli_run_scale_mode_cover_and_crop(tmp_path: Path, monkeypatch: pytest.M
     assert main(["run", str(script), "--backend", "pyglet", "--scale-mode", "cover"]) == 0
     assert main(["run", str(script), "--backend", "pyglet", "--scale-mode", "fit_width"]) == 0
     assert captured_modes == [ScaleMode.CROP, ScaleMode.FIT_WIDTH]
+
+
+def test_cli_run_passes_asset_dir_to_pyglet_player(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    asset_dir = tmp_path / "assets"
+    asset_dir.mkdir()
+    script = tmp_path / "main.es"
+    script.write_text("## Start --- start\nNarrator: Hi.\n", encoding="utf-8")
+
+    captured_asset_dirs: list[Any] = []
+
+    class FakePlayer:
+        def __init__(self, **kwargs: Any) -> None:
+            captured_asset_dirs.append(kwargs.get("asset_dir"))
+
+        def run(self) -> None:
+            pass
+
+    monkeypatch.setattr("eager.ui.pyglet_player.PygletPlayer", FakePlayer)
+    assert main(["run", str(script), "--backend", "pyglet"]) == 0
+    assert captured_asset_dirs == [str(asset_dir.resolve())]

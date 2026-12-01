@@ -45,7 +45,8 @@ class PygletPlayer(pyglet.window.Window):
         self.uncapped: bool = uncapped
         self._closing = self._quit_dispatched = False
         self._ui_batch = Batch()
-        self.renderer = PygletRenderer(width=width, height=height, asset_dir=asset_dir, scale_mode=scale_mode, window=self, ui_batch=self._ui_batch)
+        resolved_asset_dir = asset_dir if asset_dir is not None else getattr(session, "asset_dir", None)
+        self.renderer = PygletRenderer(width=width, height=height, asset_dir=resolved_asset_dir, scale_mode=scale_mode, window=self, ui_batch=self._ui_batch)
         if getattr(session, "overlay", None) is not None:
             session.overlay.set_viewport(width, height)
         if hasattr(session, "set_window_hooks"):
@@ -72,7 +73,7 @@ class PygletPlayer(pyglet.window.Window):
     def is_finished(self) -> bool: return self.session.is_finished
     def make_choice(self, choice_index: int) -> None: self.session.choose(choice_index)
     def rollback(self) -> bool: return bool(self.session.rollback())
-    def tick(self, dt: float) -> None: self.session.update(dt)
+    def tick(self, dt: float) -> None: self.session.update(min(dt, 0.1))
 
     def advance_story(self) -> None:
         self.session.advance()

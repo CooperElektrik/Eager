@@ -671,6 +671,61 @@ def test_pyglet_renderer_gradient_reapplied_after_hide_and_session_draw_flushes(
     assert renderer._ui_flushed is True
 
 
+def test_pyglet_asset_resolver_relative_and_symlink_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Relative and symlinked asset_dir paths must resolve indexed visual assets without doubling paths."""
+    real_assets = tmp_path / "shared_assets"
+    (real_assets / "bg").mkdir(parents=True)
+    (real_assets / "hoshiko").mkdir(parents=True)
+    bg_file = real_assets / "bg" / "classroom_day.png"
+    char_file = real_assets / "hoshiko" / "smile.png"
+    bg_file.write_bytes(b"png")
+    char_file.write_bytes(b"png")
+
+    link_assets = tmp_path / "proj" / "assets"
+    link_assets.parent.mkdir(parents=True)
+    link_assets.symlink_to(real_assets)
+
+    monkeypatch.chdir(tmp_path)
+    resolver = PygletAssetResolver(asset_dir=Path("proj/assets"))
+    assert resolver._find_asset_file("bg/classroom_day") == bg_file.resolve()
+    assert resolver._find_asset_file("hoshiko/smile") == char_file.resolve()
+    assert resolver._find_asset_file("BG/Classroom_Day") == bg_file.resolve()
+
+
+def test_pyglet_player_inherits_session_asset_dir(tmp_path: Path) -> None:
+    """PygletPlayer should fall back to session.asset_dir when asset_dir is omitted."""
+    from eager.session import GameSession
+
+    asset_dir = tmp_path / "assets"
+    (asset_dir / "bg").mkdir(parents=True)
+    (asset_dir / "bg" / "train_day.png").write_bytes(b"png")
+
+    graph = parse_graph("## Start --- start\n~ bg train_day\nNarrator: Hello.\n")
+    session = GameSession(graph, save_dir=tmp_path, asset_dir=asset_dir)
+    player = PygletPlayer(session=session, width=320, height=180, visible=False)
+    try:
+        assert player.renderer.asset_resolver.asset_dir == asset_dir
+        assert player.renderer.asset_resolver._find_asset_file("bg/train_day") == (asset_dir / "bg" / "train_day.png").resolve()
+    finally:
+        player.close()
+
+
+def test_pyglet_player_tick_clamps_dt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """PygletPlayer.tick should clamp large dt values so frame stalls do not skip transitions."""
+    from eager.session import GameSession
+
+    graph = parse_graph("## Start --- start\nNarrator: Hello.\n")
+    session = GameSession(graph, save_dir=tmp_path)
+    recorded_dts: list[float] = []
+    monkeypatch.setattr(session, "update", lambda dt: recorded_dts.append(dt))
+    player = PygletPlayer(session=session, width=320, height=180, visible=False)
+    try:
+        player.tick(2.5)
+        assert recorded_dts == [0.1]
+    finally:
+        player.close()
+
+
 
 
 

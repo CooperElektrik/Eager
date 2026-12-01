@@ -70,9 +70,13 @@ class PygletAssetResolver:
             for p in dir_path.rglob("*"):
                 if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS:
                     rel = p.relative_to(dir_path).as_posix()
+                    stem_rel = Path(rel).with_suffix("").as_posix()
                     self._asset_index[rel] = p
-                    self._asset_index.setdefault(Path(rel).with_suffix("").as_posix(), p)
+                    self._asset_index.setdefault(rel.lower(), p)
+                    self._asset_index.setdefault(stem_rel, p)
+                    self._asset_index.setdefault(stem_rel.lower(), p)
                     self._asset_index.setdefault(p.stem, p)
+                    self._asset_index.setdefault(p.stem.lower(), p)
         except OSError:
             pass
     def clear_cache(self) -> None:
@@ -96,9 +100,13 @@ class PygletAssetResolver:
         resolved_base = self.asset_dir.resolve()
         for candidate in resolve_visual_asset_candidates(asset_id):
             file_path = validate_asset_path(self.asset_dir, candidate, asset_id, error_cls=AssetSecurityError)
-            if self._asset_index and candidate in self._asset_index:
-                from eager.core.storage import safe_resolve
-                return safe_resolve(resolved_base, str(self._asset_index[candidate]), AssetSecurityError, f"asset ID {asset_id}")
+            if self._asset_index:
+                indexed = self._asset_index.get(candidate) or self._asset_index.get(candidate.lower())
+                if indexed is not None:
+                    from eager.core.storage import safe_resolve
+                    resolved_indexed = safe_resolve(resolved_base, str(indexed.resolve()), AssetSecurityError, f"asset ID {asset_id}")
+                    if resolved_indexed.is_file():
+                        return resolved_indexed
             if file_path.is_file(): return file_path
         return None
     def get_texture(self, asset_id: str, default_width: int = 400, default_height: int = 800) -> pyglet.image.AbstractImage:

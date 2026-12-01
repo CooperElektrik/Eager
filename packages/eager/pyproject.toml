@@ -28,9 +28,13 @@ keywords = ["narrative-engine", "visual-novel", "screenplay", "dsl", "eager"]
 dependencies = []
 
 [project.optional-dependencies]
-pyglet = ["pyglet>=2.0"]
+pyglet = [
+    "pyglet>=2.0",
+    "pillow>=10.0.0",
+]
 gui = [
     "pyglet>=2.0",
+    "pillow>=10.0.0",
 ]
 dev = [
     "pytest>=8.0",

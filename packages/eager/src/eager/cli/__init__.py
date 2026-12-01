@@ -111,7 +111,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     from eager.ui.pyglet_player import PygletPlayer
     raw_mode = getattr(args, "scale_mode", None) or cfg.scale_mode
     scale_mode = ScaleMode.CROP if raw_mode == "cover" else ScaleMode(raw_mode)
-    PygletPlayer(session=session, width=session.virtual_width or 1280, height=session.virtual_height or 720, title=cfg.title or "Eager Visual Novel", scale_mode=scale_mode, uncapped=getattr(args, "uncapped", False)).run()
+    PygletPlayer(session=session, width=session.virtual_width or 1280, height=session.virtual_height or 720, title=cfg.title or "Eager Visual Novel", asset_dir=asset_dir, scale_mode=scale_mode, uncapped=getattr(args, "uncapped", False)).run()
     return 0
 
 
