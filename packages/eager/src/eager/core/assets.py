@@ -383,6 +383,7 @@ def resolve_visual_asset_candidates(asset_id: str) -> list[str]:
             )
         )
         cands.extend(f"characters/{asset_id}{ext}" for ext in IMAGE_EXTENSIONS)
+        cands.extend(resolve_candidate_paths(AssetReference(AssetKind.BACKGROUND, asset_id, 0)))
     return list(dict.fromkeys(cands))
 
 
@@ -392,6 +393,7 @@ def check_assets(
     *,
     check_unused: bool = False,
     extra_characters: dict[str, dict[str, Any]] | None = None,
+    catalog: AssetCatalog | None = None,
 ) -> AssetCheckReport:
     """Validate screenplay asset references against an asset directory."""
     path_asset_dir = Path(asset_dir).resolve()
@@ -413,7 +415,14 @@ def check_assets(
         return AssetCheckReport(len(references), 0, tuple(missing), ())
     for ref in references:
         cands = resolve_candidate_paths(ref, char_configs)
-        if (found := _find_asset_file(path_asset_dir, cands)) is not None:
+        if catalog is not None:
+            try:
+                found = catalog.resolve_candidates(cands, ref.identifier, index_only=True)
+            except ValueError:
+                found = None
+        else:
+            found = _find_asset_file(path_asset_dir, cands)
+        if found is not None:
             resolved_count += 1
             used_files.add(found.resolve())
         else:
@@ -470,7 +479,12 @@ class AssetCatalog:
         return idx
 
     def resolve_candidates(
-        self, candidates: Iterable[str], asset_id: str = "", error_cls: type[Exception] = ValueError
+        self,
+        candidates: Iterable[str],
+        asset_id: str = "",
+        error_cls: type[Exception] = ValueError,
+        *,
+        index_only: bool = False,
     ) -> Path | None:
         """Return the first existing file from *candidates* under *asset_dir*, guarding against traversal."""
         if self.asset_dir is None:
@@ -482,7 +496,7 @@ class AssetCatalog:
             )
             if (hit := idx.get(cand) or idx.get(cand.lower())) is not None:
                 return hit
-            if safe_p.is_file():
+            if not index_only and safe_p.is_file():
                 return safe_p
         return None
 

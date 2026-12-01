@@ -233,8 +233,6 @@ _BASE_HOOKS: tuple[HookSpec, ...] = (
     HookSpec("stop", "Stop audio playback on channel", "`~ stop [channel] [fade=<seconds>]`"),
     HookSpec("volume", "Adjust channel volume", "`~ volume <channel|master> <level>`"),
     HookSpec("volume_master", "Set master audio volume", "`~ volume_master <level>`"),
-    HookSpec("nvl", "Switch to NVL full-screen text mode", "`~ nvl`"),
-    HookSpec("nvl_clear", "Clear NVL text overlay", "`~ nvl_clear`"),
     HookSpec(
         "input", "Prompt user for text input into variable", "`~ input <var_name> [<prompt>]`"
     ),

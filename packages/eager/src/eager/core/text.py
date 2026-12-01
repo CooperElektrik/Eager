@@ -296,7 +296,7 @@ def _get_font_family(measure: Any, font_family: str | None = None) -> str:
             try:
                 return str(b._ui_font_name())
             except Exception:
-                pass  # noqa: BLE001, S110
+                pass
         for attr in ("font_family", "font_name"):
             if hasattr(b, attr):
                 return str(getattr(b, attr))

@@ -585,10 +585,9 @@ def test_pyglet_asset_resolver_preindexing(tmp_path: Path) -> None:
     sample_file.write_bytes(b"dummy")
 
     resolver = PygletAssetResolver(asset_dir=asset_dir)
-    assert "bg/forest.png" in resolver._asset_index
-    assert "bg/forest" in resolver._asset_index
-    assert "forest" in resolver._asset_index
-    assert resolver._asset_index["bg/forest"] == sample_file
+    assert resolver._find_asset_file("bg/forest.png") == sample_file
+    assert resolver._find_asset_file("bg/forest") == sample_file
+    assert resolver._find_asset_file("forest") == sample_file
 
 
 def test_pyglet_asset_resolver_path_traversal(tmp_path: Path) -> None:
@@ -603,9 +602,9 @@ def test_pyglet_asset_resolver_path_traversal(tmp_path: Path) -> None:
 def test_pyglet_asset_resolver_path_traversal_with_index(tmp_path: Path) -> None:
     asset_dir = tmp_path / "assets"
     asset_dir.mkdir()
+    (asset_dir / "dummy.png").write_bytes(b"dummy")
     resolver = PygletAssetResolver(asset_dir=asset_dir)
-    # Populate asset index to ensure traversal check is not bypassed
-    resolver._asset_index = {"dummy": asset_dir / "dummy.png"}
+    assert resolver._find_asset_file("dummy") is not None
 
     with pytest.raises(ValueError, match="Path traversal detected"):
         resolver.get_texture("../../../secret")

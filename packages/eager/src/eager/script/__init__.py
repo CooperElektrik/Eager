@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import sys as _sys
-
-import eager.script.ast as _ast
 from eager.script.ast import (
     AstNode,
     EagerScriptError,
@@ -58,8 +55,6 @@ from eager.script.parser import (
 )
 from eager.script.tokens import ParseResult, TokenSpan
 from eager.script.validator import ValidationError, ValidationResult, validate
-
-_sys.modules.setdefault("eager.script.project", _ast)
 
 __version__ = "0.9.0"
 

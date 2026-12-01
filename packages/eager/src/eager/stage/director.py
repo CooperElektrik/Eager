@@ -138,7 +138,7 @@ class StageDirector:
             try:
                 parsed_color = Color.from_hex(color)
             except Exception:
-                parsed_color = None  # noqa: BLE001
+                parsed_color = None
         exprs = dict(expressions) if expressions is not None else {}
         exprs.update({k: v for k, v in kwargs.items() if isinstance(v, str)})
         self.characters[cid] = CharacterConfig(
@@ -479,7 +479,7 @@ class StageDirector:
         try:
             return bool(self.skip_mode_cb())
         except Exception:
-            return False  # noqa: BLE001
+            return False
 
     def handle_play(self, args: str, channel: str | None = None) -> None:
         if self.audio is None:

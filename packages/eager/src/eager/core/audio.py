@@ -10,10 +10,8 @@ from typing import Any, ClassVar, Protocol, TypedDict
 
 from eager.core.assets import (
     AUDIO_CHANNEL_ALIASES,
-    AssetKind,
-    AssetReference,
+    AssetCatalog,
     normalize_audio_channel,
-    resolve_candidate_paths,
     validate_asset_path,
 )
 from eager.core.types import AudioError
@@ -177,6 +175,7 @@ class AudioMixer:
     ) -> None:
         self.backend: AudioBackend = backend if backend is not None else NullAudioBackend()
         self.asset_dir: Path | None = Path(asset_dir) if asset_dir is not None else None
+        self._asset_catalog = AssetCatalog(self.asset_dir)
         if backend is None:
             logger.debug("AudioMixer initialized with NullAudioBackend (headless mode)")
         self.channels: dict[str, ChannelState] = {
@@ -200,14 +199,14 @@ class AudioMixer:
             ):
                 raise AudioError(f"Path traversal detected in audio asset path: {asset_path}")
             return asset_path
+        resolved_dir = self.asset_dir.resolve()
+        if self._asset_catalog.asset_dir != resolved_dir:
+            self._asset_catalog = AssetCatalog(resolved_dir)
         raw_cand = validate_asset_path(self.asset_dir, asset_path, asset_path, AudioError)
-        kind = AssetKind.VOICE if channel == "voice" else AssetKind.AUDIO
-        for rel in resolve_candidate_paths(
-            AssetReference(kind=kind, identifier=asset_path, channel=channel, line_number=0)
-        ):
-            if (cand := validate_asset_path(self.asset_dir, rel, asset_path, AudioError)).is_file():
-                return cand
-        return raw_cand
+        found = self._asset_catalog.resolve_audio(
+            asset_path, channel=channel or "audio", error_cls=AudioError
+        )
+        return found if found is not None else raw_cand
 
     def _effective_volume(self, channel: str) -> float:
         chan = self.channels.get(channel)

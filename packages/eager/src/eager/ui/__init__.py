@@ -67,10 +67,3 @@ _LAZY = {
 
 
 __getattr__ = make_lazy_getattr(__name__, _LAZY, globals())
-
-import sys as _sys
-
-import eager.ui.screens as _screens
-
-for _a in ("eager.ui.screens.screen", "eager.ui.screens.builtin", "eager.ui.screens.widgets"):
-    _sys.modules.setdefault(_a, _screens)

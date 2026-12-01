@@ -10,23 +10,20 @@ from typing import Any
 from lsprotocol import types
 from pygls.lsp.server import LanguageServer
 
-from eager_script_lsp.workspace import ScriptDocument
-from eager_script_lsp.features import compute_completions
-from eager_script_lsp.features import compute_diagnostics
-from eager_script_lsp.features import compute_hover
-from eager_script_lsp.features import (
-    compute_definition,
-    compute_document_symbols,
-    compute_references,
-    compute_workspace_symbols,
-)
 from eager_script_lsp.features import (
     LEGEND,
+    compute_completions,
+    compute_definition,
+    compute_diagnostics,
     compute_document_links,
+    compute_document_symbols,
     compute_folding_ranges,
+    compute_hover,
+    compute_references,
     compute_semantic_tokens,
+    compute_workspace_symbols,
 )
-from eager_script_lsp.workspace import WorkspaceIndex, uri_to_path
+from eager_script_lsp.workspace import ScriptDocument, WorkspaceIndex, uri_to_path
 
 try:
     _SERVER_VERSION: str = importlib.metadata.version("eager-script-lsp")
@@ -109,7 +106,12 @@ def create_server() -> EagerLanguageServer:
 
     @server.feature(types.TEXT_DOCUMENT_DID_OPEN)
     def on_did_open(params: types.DidOpenTextDocumentParams) -> None:
-        _sync_and_validate(params.text_document.uri, params.text_document.text)
+        uri = params.text_document.uri
+        existing = server.workspace_index.get_document(uri)
+        if existing is not None and existing.text == params.text_document.text:
+            _validate_and_publish(uri)
+            return
+        _sync_and_validate(uri, params.text_document.text)
 
     @server.feature(types.TEXT_DOCUMENT_DID_CHANGE)
     def on_did_change(params: types.DidChangeTextDocumentParams) -> None:

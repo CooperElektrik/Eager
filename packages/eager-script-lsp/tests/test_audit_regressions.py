@@ -9,8 +9,7 @@ from eager.script.hooks import BUILTIN_HOOK_NAMES
 from eager.script.tokens import _BUILTIN_FUNCS
 from eager.vm.runtime import _RESERVED_COMPUTED_NAMES
 
-from eager_script_lsp.features import BUILTIN_EXPR_FUNCS
-from eager_script_lsp.features import FUNCTION_DOCS, HOOK_DOCS
+from eager_script_lsp.features import BUILTIN_EXPR_FUNCS, FUNCTION_DOCS, HOOK_DOCS
 from eager_script_lsp.workspace import AssetIndex
 
 

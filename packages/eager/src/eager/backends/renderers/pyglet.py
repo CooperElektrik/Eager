@@ -22,7 +22,7 @@ except ImportError as err:
     raise ImportError(msg) from err
 
 from eager.backends.types import RenderBackend, RenderItem
-from eager.core.assets import IMAGE_EXTENSIONS, resolve_visual_asset_candidates, validate_asset_path
+from eager.core.assets import AssetCatalog, validate_asset_path
 from eager.core.layout import LayoutResolver, ViewportTransform
 from eager.core.storage import EMPTY_PNG_1X1
 from eager.core.types import BLACK, WHITE, Anchor, AssetSecurityError, Color, RenderError, ScaleMode
@@ -74,30 +74,13 @@ class PygletAssetResolver:
     def __init__(self, asset_dir: str | Path | None = None) -> None:
         self.asset_dir = Path(asset_dir) if asset_dir is not None else None
         self._cache: dict[str, pyglet.image.AbstractImage] = {}
-        self._asset_index: dict[str, Path] = {}
-        if self.asset_dir is not None and self.asset_dir.is_dir():
-            self._index_asset_dir(self.asset_dir)
-
-    def _index_asset_dir(self, dir_path: Path) -> None:
-        try:
-            for p in dir_path.rglob("*"):
-                if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS:
-                    rel = p.relative_to(dir_path).as_posix()
-                    stem_rel = Path(rel).with_suffix("").as_posix()
-                    self._asset_index[rel] = p
-                    self._asset_index.setdefault(rel.lower(), p)
-                    self._asset_index.setdefault(stem_rel, p)
-                    self._asset_index.setdefault(stem_rel.lower(), p)
-                    self._asset_index.setdefault(p.stem, p)
-                    self._asset_index.setdefault(p.stem.lower(), p)
-        except OSError:
-            pass
+        self._catalog = AssetCatalog(self.asset_dir)
+        self._cache_generation: int = 0
 
     def clear_cache(self) -> None:
         self._cache.clear()
-        self._asset_index.clear()
-        if self.asset_dir is not None and self.asset_dir.is_dir():
-            self._index_asset_dir(self.asset_dir)
+        self._catalog.invalidate()
+        self._cache_generation += 1
 
     @staticmethod
     def _clamp_texture(tex: pyglet.image.AbstractImage) -> pyglet.image.AbstractImage:
@@ -113,31 +96,7 @@ class PygletAssetResolver:
         return tex
 
     def _find_asset_file(self, asset_id: str) -> Path | None:
-        if self.asset_dir is None:
-            return None
-        resolved_base = self.asset_dir.resolve()
-        for candidate in resolve_visual_asset_candidates(asset_id):
-            file_path = validate_asset_path(
-                self.asset_dir, candidate, asset_id, error_cls=AssetSecurityError
-            )
-            if self._asset_index:
-                indexed = self._asset_index.get(candidate) or self._asset_index.get(
-                    candidate.lower()
-                )
-                if indexed is not None:
-                    from eager.core.storage import safe_resolve
-
-                    resolved_indexed = safe_resolve(
-                        resolved_base,
-                        str(indexed.resolve()),
-                        AssetSecurityError,
-                        f"asset ID {asset_id}",
-                    )
-                    if resolved_indexed.is_file():
-                        return resolved_indexed
-            if file_path.is_file():
-                return file_path
-        return None
+        return self._catalog.resolve_visual(asset_id, error_cls=AssetSecurityError)
 
     def get_texture(
         self, asset_id: str, default_width: int = 400, default_height: int = 800
@@ -218,6 +177,7 @@ class PygletRenderer(RenderBackend):
         self._stage_groups: dict[int, Group] = {}
         self._ui_groups: dict[int, Group] = {}
         self._region_cache: dict[tuple[str, Anchor], pyglet.image.TextureRegion] = {}
+        self._region_cache_generation: int = 0
 
         self._stage_pool: _ObjectPool[pyglet.sprite.Sprite] = _ObjectPool()
         self._pooled_stage_sprites = self._stage_pool.items
@@ -277,7 +237,7 @@ class PygletRenderer(RenderBackend):
             try:
                 self.window.set_fullscreen(not self.window.fullscreen)
             except Exception:
-                pass  # noqa: BLE001, S110
+                pass
 
     def on_resize(self, width: int, height: int) -> None:
         self.width, self.height = width, height
@@ -385,6 +345,11 @@ class PygletRenderer(RenderBackend):
         draw_h = texture.height * abs(item.scale_y) * transform.scale_y
         anchor_s_x, anchor_s_y = transform.to_screen(item.x, item.y)
         px, py = anchor_s_x, win_h - anchor_s_y
+
+        gen = getattr(self.asset_resolver, "_cache_generation", 0)
+        if gen != self._region_cache_generation:
+            self._region_cache.clear()
+            self._region_cache_generation = gen
 
         region_key = (item.asset_id, item.anchor)
         if (region := self._region_cache.get(region_key)) is None:
@@ -517,7 +482,7 @@ class PygletRenderer(RenderBackend):
                 self._video_player.pause()
                 self._video_player.delete()
             except Exception as exc:
-                logger.debug("Ignoring error stopping video player: %s", exc)  # noqa: BLE001
+                logger.debug("Ignoring error stopping video player: %s", exc)
             self._video_player = None
 
     def is_video_playing(self) -> bool:

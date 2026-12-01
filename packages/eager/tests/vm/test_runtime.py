@@ -326,7 +326,7 @@ def test_inline_block_executes_then_resumes_scene() -> None:
     assert vm.get_variable("gold") == 7
 
     entered = [e.scene_id for e in events if isinstance(e, SceneEnterEvent)]
-    assert "tavern__anon_6" in entered
+    assert "tavern__anon_1" in entered
 
     returns = [e for e in events if isinstance(e, SceneExitEvent) and e.transition_kind == "return"]
     assert any(r.target == "tavern" for r in returns)

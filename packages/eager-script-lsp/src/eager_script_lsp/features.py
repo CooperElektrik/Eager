@@ -11,7 +11,6 @@ from eager.core.hooks import BUILTIN_HOOK_NAMES, BUILTIN_HOOK_USAGE, BUILTIN_HOO
 from eager.core.layout import LayoutResolver
 from eager.core.types import TransitionKind, resolve_character_id
 from eager.script.expr import BUILTIN_EXPR_FUNCTIONS
-from eager.script.parser import slugify
 from lsprotocol.types import (
     CompletionItem,
     CompletionItemKind,
@@ -471,7 +470,10 @@ def compute_diagnostics(
             if sym.is_defined
         }
         for issue in check_assets(
-            doc.scene_graph or doc.ast_items, workspace.asset_dir, extra_characters=extra_chars
+            doc.scene_graph or doc.ast_items,
+            workspace.asset_dir,
+            extra_characters=extra_chars,
+            catalog=workspace.asset_index.catalog,
         ).missing:
             ref = issue.reference
             diagnostics.append(
@@ -846,7 +848,7 @@ def compute_folding_ranges(doc: ScriptDocument) -> list[FoldingRange]:
                 ranges.append(
                     FoldingRange(start_line=s_line, end_line=i, kind=FoldingRangeKind.Region)
                 )
-        elif st.startswith("* "):
+        elif st.startswith("? "):
             indent = len(raw) - len(raw.lstrip())
             j = i + 1
             while j < len(doc.lines) and (

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from eager_script_lsp.workspace import ScriptDocument
 from eager_script_lsp.features import (
     compute_folding_ranges,
     compute_semantic_tokens,
 )
+from eager_script_lsp.workspace import ScriptDocument
 
 
 def test_semantic_tokens():

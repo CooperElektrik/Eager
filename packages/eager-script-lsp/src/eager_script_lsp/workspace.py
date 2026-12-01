@@ -132,12 +132,14 @@ def _search_item(items: Any, target_line_1: int, col_0: int | None = None) -> Pa
 
 
 def _find_anon_scene(items: Any, parent_scene: str, target_line_1: int) -> str | None:
+    anon_counter = 0
     for it in items:
         if isinstance(it, ParsedChoiceSet):
             for opt in it.options:
                 if not opt.body:
                     continue
-                anon_id = anon_scene_id(parent_scene, opt.line_number)
+                anon_counter += 1
+                anon_id = anon_scene_id(parent_scene, anon_counter)
                 if any(getattr(sub, "line_number", None) == target_line_1 for sub in opt.body):
                     return anon_id
                 if nested := _find_anon_scene(opt.body, anon_id, target_line_1):
@@ -323,6 +325,7 @@ class AssetIndex:
     def scan_assets(self, asset_dir: Path) -> None:
         self.clear()
         self.catalog = AssetCatalog(asset_dir)
+        self.catalog._ensure_index()
         if not asset_dir.is_dir():
             return
         img_exts, aud_exts = set(IMAGE_EXTENSIONS) - {""}, set(AUDIO_EXTENSIONS) - {""}
@@ -393,6 +396,105 @@ class AssetIndex:
         return None
 
 
+@dataclass
+class _DocSymbols:
+    labels: dict[str, SceneSymbol] = field(default_factory=dict)
+    characters: dict[str, CharacterSymbol] = field(default_factory=dict)
+    variables: dict[str, VariableSymbol] = field(default_factory=dict)
+    references: dict[str, list[tuple[str, Range]]] = field(default_factory=lambda: defaultdict(list))
+
+
+def _extract_doc_symbols(uri: str, doc: ScriptDocument) -> _DocSymbols:
+    ds = _DocSymbols()
+    for item in doc.ast_items:
+        if getattr(item, "type", None) == "character":
+            cid = item.id.lower()  # type: ignore[union-attr]
+            cs = ds.characters.setdefault(cid, CharacterSymbol(cid, item.name or cid))  # type: ignore[union-attr]
+            for k, v in item.attrs:  # type: ignore[union-attr]
+                cs.attrs[k] = v
+        elif getattr(item, "type", None) == "default":
+            vs = ds.variables.setdefault(item.name, VariableSymbol(item.name))  # type: ignore[union-attr]
+            vs.default_val = item.expr_src  # type: ignore[union-attr]
+            if vs.uri is None:
+                ln = max(0, item.line_number - 1)
+                vs.uri, vs.range = (
+                    uri,
+                    Range(
+                        start=Position(line=ln, character=item.start_col),
+                        end=Position(line=ln, character=item.end_col),
+                    ),
+                )
+    for span in doc.spans:
+        if span.kind == "label_id":
+            doc_lines = []
+            li = span.start_line - 1
+            while (
+                li >= 0
+                and doc.lines[li].lstrip().startswith("#")
+                and not doc.lines[li].lstrip().startswith("##")
+            ):
+                doc_lines.append(doc.lines[li].lstrip()[1:].strip())
+                li -= 1
+            ds.labels[span.value] = SceneSymbol(
+                span.value,
+                span.metadata.get("display_name", span.value),
+                uri,
+                span.range,
+                docstring="\n".join(reversed(doc_lines)),
+            )
+            ds.references[span.value].append((uri, span.range))
+        elif span.kind in _LABEL_REF_KINDS:
+            ds.references[span.metadata.get("scene_id", span.value)].append((uri, span.range))
+        elif span.kind == "character_id":
+            cid = span.value.lower()
+            cs = ds.characters.setdefault(
+                cid, CharacterSymbol(cid, span.metadata.get("name", cid))
+            )
+            cs.is_defined, cs.uri, cs.range = True, uri, span.range
+            if span.metadata.get("name"):
+                cs.name = span.metadata["name"]
+            for k, v in span.metadata.get("attrs", {}).items():
+                cs.attrs[k] = v
+        elif span.kind == "speaker" or (
+            span.kind == "hook_arg" and span.metadata.get("character")
+        ):
+            cid = (span.metadata.get("character") or span.value).lower()
+            cs = ds.characters.setdefault(cid, CharacterSymbol(cid, cid.title()))
+            if span.kind == "speaker":
+                cs.dialogue_lines += 1
+            if expr := span.metadata.get("expression"):
+                cs.expressions.add(expr)
+        elif span.kind == "variable":
+            vs = ds.variables.setdefault(span.value, VariableSymbol(span.value))
+            role = span.metadata.get("role", "read")
+            if role == "default":
+                vs.uri, vs.range, vs.default_val = (
+                    uri,
+                    span.range,
+                    span.metadata.get("default"),
+                )
+            elif role == "mutation":
+                vs.mutations.append((uri, span.range))
+            else:
+                vs.reads.append((uri, span.range))
+
+    if doc.scene_graph:
+        for nid, node in doc.scene_graph.nodes.items():
+            if sym := ds.labels.get(nid):
+                for item in node.body:
+                    if (
+                        getattr(item, "type", None) in ("dialogue", "narration")
+                        and len(sym.first_lines) < 3
+                    ):
+                        sym.first_lines.append(
+                            item.text[:60] + ("..." if len(item.text) > 60 else "")
+                        )  # type: ignore[union-attr]
+        for edge in doc.scene_graph.edges:
+            if src := ds.labels.get(edge.source):
+                src.successors.add(edge.target)
+    return ds
+
+
 class WorkspaceIndex:
     """Global index of scenes, characters, variables, and assets across all scripts."""
 
@@ -400,6 +502,7 @@ class WorkspaceIndex:
         self.root_path = root_path
         self.config: ProjectConfig = ProjectConfig()
         self.documents: dict[str, ScriptDocument] = {}
+        self._doc_symbols: dict[str, _DocSymbols] = {}
         self.labels: dict[str, SceneSymbol] = {}
         self.characters: dict[str, CharacterSymbol] = {}
         self.variables: dict[str, VariableSymbol] = {}
@@ -453,12 +556,15 @@ class WorkspaceIndex:
         norm = normalize_uri(uri)
         doc = ScriptDocument(norm, text)
         self.documents[norm] = doc
+        self._doc_symbols[norm] = _extract_doc_symbols(norm, doc)
         if rebuild:
             self._rebuild_index()
         return doc
 
     def remove_document(self, uri: str) -> None:
-        self.documents.pop(normalize_uri(uri), None)
+        norm = normalize_uri(uri)
+        self.documents.pop(norm, None)
+        self._doc_symbols.pop(norm, None)
         self._rebuild_index()
 
     def get_document(self, uri: str) -> ScriptDocument | None:
@@ -470,96 +576,42 @@ class WorkspaceIndex:
         self.variables.clear()
         self.references.clear()
         for uri, doc in self.documents.items():
-            for item in doc.ast_items:
-                if getattr(item, "type", None) == "character":
-                    cid = item.id.lower()  # type: ignore[union-attr]
-                    cs = self.characters.setdefault(cid, CharacterSymbol(cid, item.name or cid))  # type: ignore[union-attr]
-                    for k, v in item.attrs:  # type: ignore[union-attr]
-                        cs.attrs[k] = v
-                elif getattr(item, "type", None) == "default":
-                    vs = self.variables.setdefault(item.name, VariableSymbol(item.name))  # type: ignore[union-attr]
-                    vs.default_val = item.expr_src  # type: ignore[union-attr]
-                    if vs.uri is None:
-                        ln = max(0, item.line_number - 1)
-                        vs.uri, vs.range = (
-                            uri,
-                            Range(
-                                start=Position(line=ln, character=item.start_col),
-                                end=Position(line=ln, character=item.end_col),
-                            ),
-                        )
-            for span in doc.spans:
-                if span.kind == "label_id":
-                    doc_lines = []
-                    li = span.start_line - 1
-                    while (
-                        li >= 0
-                        and doc.lines[li].lstrip().startswith("#")
-                        and not doc.lines[li].lstrip().startswith("##")
-                    ):
-                        doc_lines.append(doc.lines[li].lstrip()[1:].strip())
-                        li -= 1
-                    self.labels[span.value] = SceneSymbol(
-                        span.value,
-                        span.metadata.get("display_name", span.value),
-                        uri,
-                        span.range,
-                        docstring="\n".join(reversed(doc_lines)),
-                    )
-                    self.references[span.value].append((uri, span.range))
-                elif span.kind in _LABEL_REF_KINDS:
-                    self.references[span.metadata.get("scene_id", span.value)].append(
-                        (uri, span.range)
-                    )
-                elif span.kind == "character_id":
-                    cid = span.value.lower()
-                    cs = self.characters.setdefault(
-                        cid, CharacterSymbol(cid, span.metadata.get("name", cid))
-                    )
-                    cs.is_defined, cs.uri, cs.range = True, uri, span.range
-                    if span.metadata.get("name"):
-                        cs.name = span.metadata["name"]
-                    for k, v in span.metadata.get("attrs", {}).items():
-                        cs.attrs[k] = v
-                elif span.kind == "speaker" or (
-                    span.kind == "hook_arg" and span.metadata.get("character")
-                ):
-                    cid = (span.metadata.get("character") or span.value).lower()
-                    cs = self.characters.setdefault(cid, CharacterSymbol(cid, cid.title()))
-                    if span.kind == "speaker":
-                        cs.dialogue_lines += 1
-                    if expr := span.metadata.get("expression"):
-                        cs.expressions.add(expr)
-                elif span.kind == "variable":
-                    vs = self.variables.setdefault(span.value, VariableSymbol(span.value))
-                    role = span.metadata.get("role", "read")
-                    if role == "default":
-                        vs.uri, vs.range, vs.default_val = (
-                            uri,
-                            span.range,
-                            span.metadata.get("default"),
-                        )
-                    elif role == "mutation":
-                        vs.mutations.append((uri, span.range))
-                    else:
-                        vs.reads.append((uri, span.range))
-
-            if doc.scene_graph:
-                for nid, node in doc.scene_graph.nodes.items():
-                    if sym := self.labels.get(nid):
-                        for item in node.body:
-                            if (
-                                getattr(item, "type", None) in ("dialogue", "narration")
-                                and len(sym.first_lines) < 3
-                            ):
-                                sym.first_lines.append(
-                                    item.text[:60] + ("..." if len(item.text) > 60 else "")
-                                )  # type: ignore[union-attr]
-                for edge in doc.scene_graph.edges:
-                    if src := self.labels.get(edge.source):
-                        src.successors.add(edge.target)
-                    if dst := self.labels.get(edge.target):
-                        dst.predecessors.add(edge.source)
+            if (ds := self._doc_symbols.get(uri)) is None:
+                ds = _extract_doc_symbols(uri, doc)
+                self._doc_symbols[uri] = ds
+            for lid, lsym in ds.labels.items():
+                self.labels[lid] = SceneSymbol(
+                    lsym.id,
+                    lsym.display_name,
+                    lsym.uri,
+                    lsym.range,
+                    docstring=lsym.docstring,
+                    first_lines=list(lsym.first_lines),
+                    successors=set(lsym.successors),
+                )
+            for ref_id, ref_list in ds.references.items():
+                self.references[ref_id].extend(ref_list)
+            for cid, dcs in ds.characters.items():
+                cs = self.characters.setdefault(cid, CharacterSymbol(cid, dcs.name))
+                if dcs.is_defined:
+                    cs.is_defined, cs.uri, cs.range = True, dcs.uri, dcs.range
+                if dcs.name and dcs.name != cid.title():
+                    cs.name = dcs.name
+                cs.attrs.update(dcs.attrs)
+                cs.dialogue_lines += dcs.dialogue_lines
+                cs.expressions.update(dcs.expressions)
+            for vid, dvs in ds.variables.items():
+                vs = self.variables.setdefault(vid, VariableSymbol(vid))
+                if dvs.default_val is not None:
+                    vs.default_val = dvs.default_val
+                if vs.uri is None and dvs.uri is not None:
+                    vs.uri, vs.range = dvs.uri, dvs.range
+                vs.mutations.extend(dvs.mutations)
+                vs.reads.extend(dvs.reads)
+        for lid, lsym in self.labels.items():
+            for tgt in lsym.successors:
+                if dst := self.labels.get(tgt):
+                    dst.predecessors.add(lid)
 
     def get_scene(self, scene_id: str) -> SceneSymbol | None:
         return self.labels.get(scene_id)

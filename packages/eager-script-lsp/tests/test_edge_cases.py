@@ -8,13 +8,15 @@ from pathlib import Path
 from lsprotocol import types
 from lsprotocol.types import DiagnosticSeverity, MarkupContent, Position
 
-from eager_script_lsp.workspace import ScriptDocument
-from eager_script_lsp.features import compute_completions
-from eager_script_lsp.features import compute_diagnostics
-from eager_script_lsp.features import compute_hover
-from eager_script_lsp.features import compute_definition, compute_references
+from eager_script_lsp.features import (
+    compute_completions,
+    compute_definition,
+    compute_diagnostics,
+    compute_hover,
+    compute_references,
+)
 from eager_script_lsp.server import create_server
-from eager_script_lsp.workspace import WorkspaceIndex
+from eager_script_lsp.workspace import ScriptDocument, WorkspaceIndex
 
 
 def test_empty_and_whitespace_documents():

@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import sys as _sys
 from typing import TYPE_CHECKING
 
-import eager.core.types as _core_types
 from eager.backends.renderers.null import NullRenderBackend, NullRenderer
 from eager.backends.types import RenderBackend, Renderer, RenderItem, UIDrawBackend
 from eager.core.audio import NullAudioBackend
 from eager.core.types import make_lazy_getattr
-
-_sys.modules.setdefault("eager.backends.exceptions", _core_types)
 
 __all__ = [
     "NullAudioBackend",

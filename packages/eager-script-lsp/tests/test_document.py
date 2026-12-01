@@ -205,7 +205,7 @@ def test_inline_choice_ast_lookup_and_scene_resolution():
     assert item is not None
     assert getattr(item, "speaker", None) == "Alice"
     scene = doc.get_scene_at_line(2)
-    assert scene == "s1__anon_2"
+    assert scene == "s1__anon_1"
 
 
 def test_scan_append_and_fresh_box_variants():
@@ -273,9 +273,7 @@ def test_document_scans_scene_bg_play_ambient_and_ignores_stop_volume_assets() -
 def test_workspace_and_features_resolve_image_hook_assets(tmp_path: Path) -> None:
     from lsprotocol.types import Location, MarkupContent, Position
 
-    from eager_script_lsp.features import compute_hover
-    from eager_script_lsp.features import compute_definition
-    from eager_script_lsp.features import compute_document_links
+    from eager_script_lsp.features import compute_definition, compute_document_links, compute_hover
     from eager_script_lsp.workspace import WorkspaceIndex
 
     assets_dir = tmp_path / "assets"

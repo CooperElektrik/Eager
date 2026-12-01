@@ -23,10 +23,10 @@ class EdgeKind(str, Enum):
 
 
 def anon_scene_id(
-    scene_id: str, line_number: int, existing_nodes: Mapping[str, SceneNode] | None = None
+    scene_id: str, index: int, existing_nodes: Mapping[str, SceneNode] | None = None
 ) -> str:
     """Build a unique id for an anonymous scene lowered from an inline choice block."""
-    base = f"{scene_id}__anon_{line_number}"
+    base = f"{scene_id}__anon_{index}"
     if not existing_nodes or base not in existing_nodes:
         return base
     counter = 2
@@ -141,6 +141,7 @@ def _process_scene_body(
     flat: list[ParsedItem] = []
     speakers: list[str] = []
     hooks: list[str] = []
+    anon_counter = 0
     # Each frame: [cond_patch_idx | None, end_patches, priors, current_cond | None]
     stack: list[list[Any]] = []
 
@@ -208,7 +209,8 @@ def _process_scene_body(
                     else opt.condition
                 )
                 if opt.body:
-                    anon_id = anon_scene_id(scene_id, opt.line_number, nodes)
+                    anon_counter += 1
+                    anon_id = anon_scene_id(scene_id, anon_counter, nodes)
                     edges.append(
                         SceneEdge(
                             scene_id,

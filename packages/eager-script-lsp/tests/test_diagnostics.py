@@ -7,9 +7,8 @@ from pathlib import Path
 
 from lsprotocol.types import DiagnosticSeverity, DiagnosticTag
 
-from eager_script_lsp.workspace import ScriptDocument
 from eager_script_lsp.features import compute_diagnostics
-from eager_script_lsp.workspace import WorkspaceIndex
+from eager_script_lsp.workspace import ScriptDocument, WorkspaceIndex
 
 
 def test_diagnostics_broken_links_and_syntax():

@@ -42,7 +42,7 @@ eager.core ──▶ eager.script ──▶ eager.vm ──▶ eager.stage ─�
 ```
 
 ### Invariants
-- **Script lowering:** Flatten `@if` blocks into local-jump nodes. Lower inline choices into anonymous scenes formatted as `<scene_id>__anon_<line>` with `SceneNode.is_anonymous = True`. `StoryVM.choose` pushes an `inline` `CallFrame`; jumping out of an anonymous scene discards this frame instead of returning.
+- **Script lowering:** Flatten `@if` blocks into local-jump nodes. Lower inline choices into anonymous scenes formatted as `<scene_id>__anon_<index>` with `SceneNode.is_anonymous = True`. `StoryVM.choose` pushes an `inline` `CallFrame`; jumping out of an anonymous scene discards this frame instead of returning.
 - **State and persistence:** Rollback must restore story and UI/choice states together. `PersistentData` tracks global unlock/read states across runs and is never rolled back with normal checkpoints.
 - **Graphics layers:** Stage elements render in virtual coordinates; UI elements draw in window pixels. Keep `pil`, `pyglet`, and `miniaudio` backends as optional lazy imports. Pillow-SIMD and regular Pillow are mutually exclusive; install the former via `scripts/install_pillow_simd.py`.
 

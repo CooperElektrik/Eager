@@ -7,11 +7,8 @@ from pathlib import Path
 from eager.script.ast import ProjectConfig
 from lsprotocol.types import DiagnosticSeverity, MarkupContent, Position
 
-from eager_script_lsp.workspace import ScriptDocument
-from eager_script_lsp.features import compute_completions
-from eager_script_lsp.features import compute_diagnostics
-from eager_script_lsp.features import compute_hover
-from eager_script_lsp.workspace import WorkspaceIndex, path_to_uri
+from eager_script_lsp.features import compute_completions, compute_diagnostics, compute_hover
+from eager_script_lsp.workspace import ScriptDocument, WorkspaceIndex, path_to_uri
 
 
 def test_lsp_extensions_completion_hover_and_diagnostics(tmp_path: Path) -> None:

@@ -211,9 +211,9 @@ Narrator: The night deepens.
 
 def test_lowered_nodes_and_edges() -> None:
     graph = parse_graph(INLINE_CHOICE_GRAPH_SCRIPT)
-    assert graph.anonymous_scenes() == ["tavern__anon_3", "tavern__anon_6"]
+    assert graph.anonymous_scenes() == ["tavern__anon_1", "tavern__anon_2"]
 
-    anon = graph.nodes["tavern__anon_3"]
+    anon = graph.nodes["tavern__anon_1"]
     assert anon.is_anonymous
     assert anon.display_name == "Order an ale"
     assert anon.speakers == ("Bartender",)
@@ -223,21 +223,21 @@ def test_lowered_nodes_and_edges() -> None:
     choice_set = next(
         item for item in graph.nodes["tavern"].body if isinstance(item, ParsedChoiceSet)
     )
-    assert choice_set.options[0].target == "tavern__anon_3"
-    assert choice_set.options[1].target == "tavern__anon_6"
+    assert choice_set.options[0].target == "tavern__anon_1"
+    assert choice_set.options[1].target == "tavern__anon_2"
 
     choice_edges = [e for e in graph.edges if e.kind == "choice"]
     assert len(choice_edges) == 2
-    assert choice_edges[0].target == "tavern__anon_3"
+    assert choice_edges[0].target == "tavern__anon_1"
     assert choice_edges[0].label == "Order an ale"
 
 
 def test_successors_and_terminals() -> None:
     graph = parse_graph(INLINE_CHOICE_GRAPH_SCRIPT)
-    assert "tavern__anon_3" in graph.successors("tavern")
+    assert "tavern__anon_1" in graph.successors("tavern")
     # Anonymous scenes return to the menu, so they are not terminal scenes or dead ends.
-    assert "tavern__anon_3" not in graph.terminal_scenes()
-    assert "tavern__anon_3" not in graph.dead_ends()
+    assert "tavern__anon_1" not in graph.terminal_scenes()
+    assert "tavern__anon_1" not in graph.dead_ends()
     assert "nightfall" in graph.terminal_scenes()
 
 
@@ -267,8 +267,29 @@ def test_nested_inline_blocks_lower_recursively() -> None:
     Alice: back
 """
     graph = parse_graph(script)
-    assert sorted(graph.anonymous_scenes()) == ["outer__anon_2", "outer__anon_2__anon_4"]
-    assert graph.nodes["outer__anon_2__anon_4"].is_anonymous
+    assert sorted(graph.anonymous_scenes()) == ["outer__anon_1", "outer__anon_1__anon_1"]
+    assert graph.nodes["outer__anon_1__anon_1"].is_anonymous
+
+
+def test_inline_choice_anon_ids_stable_across_line_edits() -> None:
+    base = """\
+## Intro | intro
+? "Go left"
+    Narrator: Left.
+? "Go right"
+    Narrator: Right.
+"""
+    edited = """\
+## Intro | intro
+# Added comment
+
+# Another blank line above
+? "Go left"
+    Narrator: Left.
+? "Go right"
+    Narrator: Right.
+"""
+    assert parse_graph(base).anonymous_scenes() == parse_graph(edited).anonymous_scenes()
 
 
 def test_empty_graph_unaffected() -> None:

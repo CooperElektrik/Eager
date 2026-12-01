@@ -7,13 +7,12 @@ from pathlib import Path
 
 from lsprotocol.types import Position
 
-from eager_script_lsp.workspace import ScriptDocument
 from eager_script_lsp.features import (
     compute_definition,
     compute_document_symbols,
     compute_references,
 )
-from eager_script_lsp.workspace import WorkspaceIndex, normalize_uri
+from eager_script_lsp.workspace import ScriptDocument, WorkspaceIndex, normalize_uri
 
 
 def test_go_to_definition_and_references():

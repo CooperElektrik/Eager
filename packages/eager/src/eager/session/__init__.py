@@ -23,7 +23,6 @@ from eager.core.events import (
     StoryEndEvent,
     StoryEvent,
     TextInputPromptEvent,
-    normalize_keysym,
 )
 from eager.core.saves import SaveManager
 from eager.core.state import Checkpoint, CheckpointHistory, StorySnapshot
@@ -38,6 +37,8 @@ from eager.core.storage import (
     load_locale_table,
 )
 from eager.core.types import CHARACTER_KNOWN_KEYS
+from eager.session.input_router import InputRouter
+from eager.session.pacing import PlaybackPacer
 
 if TYPE_CHECKING:
     from eager.script.graph import SceneGraph
@@ -154,10 +155,12 @@ class GameSession:
         )
         self.persistent = PersistentData(resolved_save_dir / "persistent.json")
         raw_seen = self.persistent.get("seen_beats")
-        self._seen_beats_set: set[str] = (
+        seen_beats_set: set[str] = (
             {str(item) for item in raw_seen} if isinstance(raw_seen, (list, set, tuple)) else set()
         )
         self._persistent_dirty = False
+        self.pacer = PlaybackPacer(seen_beats=seen_beats_set)
+        self.input_router = InputRouter(self)
         self.preferences = Preferences.load(resolved_save_dir / "preferences.json")
         self.save_manager = SaveManager(resolved_save_dir)
         self.unlocks = UnlockRegistry(self.persistent)
@@ -176,8 +179,6 @@ class GameSession:
         )
         self.active_text_input: TextInputPromptEvent | None = None
         self.text_input_buffer: str = ""
-        self._choice_timeout_remaining: float | None = None
-        self._choice_timeout_total: float | None = None
         self._suspended = False
         self._suspend_reason: str | None = None
         self._pending_hook_result_var: str | None = None
@@ -231,15 +232,98 @@ class GameSession:
         )
         self.backlog = Backlog(max_entries=200)
         self.mode: str = "game"
-        self.skip_mode = self.auto_mode = self.ui_hidden = self.is_finished = False
-        self._skip_timer = self.auto_timer = 0.0
-        self.skip_interval: float = 0.03
+        self.ui_hidden = self.is_finished = False
         self.active_choice_prompt: ChoicePromptEvent | None = None
-        self.text_reveal: Any | None = None
         self._last_event: StoryEvent | None = None
-        self._last_beat_key: str | None = None
-        self._current_beat_previously_seen = False
         self._on_quit = self._on_fullscreen = None
+
+    @property
+    def skip_mode(self) -> bool:
+        return self.pacer.skip_mode
+
+    @skip_mode.setter
+    def skip_mode(self, value: bool) -> None:
+        self.pacer.skip_mode = value
+
+    @property
+    def auto_mode(self) -> bool:
+        return self.pacer.auto_mode
+
+    @auto_mode.setter
+    def auto_mode(self, value: bool) -> None:
+        self.pacer.auto_mode = value
+
+    @property
+    def _skip_timer(self) -> float:
+        return self.pacer._skip_timer
+
+    @_skip_timer.setter
+    def _skip_timer(self, value: float) -> None:
+        self.pacer._skip_timer = value
+
+    @property
+    def auto_timer(self) -> float:
+        return self.pacer.auto_timer
+
+    @auto_timer.setter
+    def auto_timer(self, value: float) -> None:
+        self.pacer.auto_timer = value
+
+    @property
+    def skip_interval(self) -> float:
+        return self.pacer.skip_interval
+
+    @skip_interval.setter
+    def skip_interval(self, value: float) -> None:
+        self.pacer.skip_interval = value
+
+    @property
+    def text_reveal(self) -> Any | None:
+        return self.pacer.text_reveal
+
+    @text_reveal.setter
+    def text_reveal(self, value: Any | None) -> None:
+        self.pacer.text_reveal = value
+
+    @property
+    def _choice_timeout_remaining(self) -> float | None:
+        return self.pacer._choice_timeout_remaining
+
+    @_choice_timeout_remaining.setter
+    def _choice_timeout_remaining(self, value: float | None) -> None:
+        self.pacer._choice_timeout_remaining = value
+
+    @property
+    def _choice_timeout_total(self) -> float | None:
+        return self.pacer._choice_timeout_total
+
+    @_choice_timeout_total.setter
+    def _choice_timeout_total(self, value: float | None) -> None:
+        self.pacer._choice_timeout_total = value
+
+    @property
+    def _seen_beats_set(self) -> set[str]:
+        return self.pacer._seen_beats_set
+
+    @_seen_beats_set.setter
+    def _seen_beats_set(self, value: set[str]) -> None:
+        self.pacer._seen_beats_set = value
+
+    @property
+    def _last_beat_key(self) -> str | None:
+        return self.pacer._last_beat_key
+
+    @_last_beat_key.setter
+    def _last_beat_key(self, value: str | None) -> None:
+        self.pacer._last_beat_key = value
+
+    @property
+    def _current_beat_previously_seen(self) -> bool:
+        return self.pacer._current_beat_previously_seen
+
+    @_current_beat_previously_seen.setter
+    def _current_beat_previously_seen(self, value: bool) -> None:
+        self.pacer._current_beat_previously_seen = value
 
     def set_window_hooks(self, *, on_quit: Any = None, on_fullscreen: Any = None) -> None:
         """Register host window callbacks for quit and fullscreen requests."""
@@ -824,95 +908,7 @@ class GameSession:
             self._playtime += safe_dt
 
         self.director.step(safe_dt)
-
-        if self.active_choice_prompt is not None and self._choice_timeout_remaining is not None:
-            self._choice_timeout_remaining -= safe_dt
-            if self._choice_timeout_remaining <= 0.0:
-                opts = self.active_choice_prompt.options
-                def_idx = self.active_choice_prompt.default_index
-                chosen = None
-                if 0 <= def_idx < len(opts) and opts[def_idx].enabled:
-                    chosen = def_idx
-                else:
-                    for i, opt in enumerate(opts):
-                        if opt.enabled:
-                            chosen = i
-                            break
-                if chosen is not None:
-                    self.choose(chosen)
-                return
-
-        if self.text_reveal is not None and not self.text_reveal.is_complete:
-            self.text_reveal.update(safe_dt)
-            if self.text_reveal.is_complete:
-                self.director.ui_state.visible_chars = None
-            else:
-                self.director.ui_state.visible_chars = int(self.text_reveal.visible_chars)
-
-        if hasattr(self.overlay, "update_toast"):
-            self.overlay.update_toast(safe_dt)
-
-        if self.skip_mode and not self.is_finished:
-            if self.text_reveal is not None:
-                self.text_reveal.complete_immediately()
-                self.director.ui_state.visible_chars = None
-            if self.active_choice_prompt is not None:
-                self.skip_mode = False
-            else:
-                self._skip_timer += safe_dt
-                step_interval = getattr(self, "skip_interval", 0.03)
-                if step_interval <= 0.0:
-                    step_interval = 0.001
-                max_skip_per_frame = 32
-                advances = 0
-                while (
-                    self.skip_mode
-                    and not self._suspended
-                    and not self.is_finished
-                    and self.active_choice_prompt is None
-                    and self.active_text_input is None
-                    and self._skip_timer >= step_interval
-                    and advances < max_skip_per_frame
-                ):
-                    self._skip_timer -= step_interval
-                    advances += 1
-                    if (
-                        not getattr(self.preferences, "skip_unseen", False)
-                        and not self._current_beat_previously_seen
-                    ):
-                        self.skip_mode = False
-                        break
-
-                    self.advance()
-                    if (
-                        not getattr(self.preferences, "skip_unseen", False)
-                        and not self._current_beat_previously_seen
-                    ):
-                        self.skip_mode = False
-                        break
-                if advances >= max_skip_per_frame and self._skip_timer >= step_interval:
-                    self._skip_timer = step_interval * 0.5
-        elif (
-            self.auto_mode
-            and not self._suspended
-            and not self.is_finished
-            and self.active_choice_prompt is None
-            and self.active_text_input is None
-        ):
-            reveal_done = self.text_reveal is None or self.text_reveal.is_complete
-            voice_playing = self.audio.is_playing("voice")
-            if reveal_done and not voice_playing:
-                self.auto_timer += safe_dt
-                base_time = float(getattr(self.preferences, "auto_forward_time", 3.0))
-                cur_text = self.director.ui_state.text or ""
-                extra_pause = min(2.0, len(cur_text) * 0.02)
-                threshold = base_time + extra_pause
-                if self.auto_timer >= threshold:
-                    self.auto_timer = 0.0
-                    if self.text_reveal is not None:
-                        self.text_reveal.complete_immediately()
-                        self.director.ui_state.visible_chars = None
-                    self.advance()
+        self.pacer.update_timers(safe_dt, self)
 
     def draw(
         self,
@@ -998,268 +994,33 @@ class GameSession:
         return val
 
     def _handle_quick_action(self, action_name: str) -> Any:
-        dispatch: dict[str, Callable[[], Any]] = {
-            "log": lambda: self.screens.show("history", self),
-            "skip": lambda: self._toggle_attr("skip_mode"),
-            "auto": lambda: self._toggle_attr("auto_mode"),
-            "save": lambda: self.screens.show("save", self),
-            "load": lambda: self.screens.show("load", self),
-            "quicksave": self.quicksave,
-            "quickload": self.quickload,
-            "prefs": lambda: self.screens.show("preferences", self),
-        }
-        fn = dispatch.get(action_name)
-        return fn() if fn is not None else None
+        return self.input_router._handle_quick_action(action_name)
 
     def _complete_text_reveal(self) -> bool:
-        if self.text_reveal is None or self.text_reveal.is_complete:
-            return False
-        self.text_reveal.complete_immediately()
-        self.director.ui_state.visible_chars = None
-        if hasattr(self.overlay, "complete_dialogue_reveal"):
-            self.overlay.complete_dialogue_reveal(show_arrow=(self.active_choice_prompt is None))
-        return True
+        return self.pacer.complete_text_reveal(self.director)
 
     def _handle_screen_input(self, action: InputAction, payload: dict[str, Any]) -> Any:
-        if action == InputAction.QUIT:
-            return self.request_quit()
-        if action == InputAction.SKIP_RELEASE:
-            self.skip_mode = False
-            return True
-        if action in (InputAction.GAME_MENU, InputAction.CANCEL):
-            if hasattr(self.screens, "cancel"):
-                return self.screens.cancel(self)
-            self.screens.hide(self)
-            return True
-        active = self.screens.active_screen
-        if action == InputAction.SCROLL:
-            dy = float(payload.get("dy", 0.0))
-            fn = getattr(active, "scroll_up" if dy > 0 else "scroll_down", None)
-            if dy != 0 and callable(fn):
-                fn()
-                return True
-        if action in (InputAction.ROLLBACK, InputAction.NAV_UP):
-            if callable(fn := getattr(active, "scroll_up", None)):
-                fn()
-                return True
-            if hasattr(self.screens, "handle_key"):
-                return self.screens.handle_key("nav_up", self)
-        if action == InputAction.NAV_DOWN:
-            if callable(fn := getattr(active, "scroll_down", None)):
-                fn()
-                return True
-            if hasattr(self.screens, "handle_key"):
-                return self.screens.handle_key("nav_down", self)
-        nav_key = {
-            InputAction.NAV_LEFT: "left",
-            InputAction.NAV_RIGHT: "right",
-            InputAction.CONFIRM: "confirm",
-        }.get(action)
-        if nav_key and hasattr(self.screens, "handle_key"):
-            return self.screens.handle_key(nav_key, self)
-        if action == InputAction.POINTER_RELEASE:
-            fn = getattr(self.screens, "handle_mouse_release", None)
-            return (
-                fn(float(payload.get("x", 0.0)), float(payload.get("y", 0.0)))
-                if callable(fn)
-                else False
-            )
-        if action == InputAction.POINTER_CLICK:
-            return self.screens.handle_mouse_click(payload.get("x", 0.0), payload.get("y", 0.0))
-        if action == InputAction.POINTER_MOVE:
-            return bool(
-                self.screens.handle_mouse_move(payload.get("x", 0.0), payload.get("y", 0.0))
-            )
-        if action == InputAction.SCREENSHOT:
-            return self.take_screenshot(**payload)
-        if hasattr(self.screens, "handle_key"):
-            return self.screens.handle_key(payload.get("key") or str(action.value), self)
-        return None
+        return self.input_router._handle_screen_input(action, payload)
 
     def _handle_choice_nav_input(self, action: InputAction) -> tuple[bool, Any]:
-        if self.active_choice_prompt is None:
-            return False, None
-        opts = self.active_choice_prompt.options
-        enabled = [i for i, opt in enumerate(opts) if opt.enabled]
-        cur = (
-            self.overlay.get_selected_choice()
-            if hasattr(self.overlay, "get_selected_choice")
-            else None
-        )
-        if action in (InputAction.NAV_UP, InputAction.NAV_DOWN) and enabled:
-            step = -1 if action == InputAction.NAV_UP else 1
-            new_idx = (
-                enabled[(enabled.index(cur) + step) % len(enabled)]
-                if cur in enabled
-                else enabled[-1 if step < 0 else 0]
-            )
-            if hasattr(self.overlay, "set_selected_choice"):
-                self.overlay.set_selected_choice(new_idx)
-            return True, True
-        if action in (InputAction.ADVANCE, InputAction.CONFIRM) and cur is not None:
-            if hasattr(self.overlay, "set_selected_choice"):
-                self.overlay.set_selected_choice(None)
-            return True, (self.choose(cur) if 0 <= cur < len(opts) and opts[cur].enabled else False)
-        return False, None
+        return self.input_router._handle_choice_nav_input(action)
 
     def _handle_pointer_click(self, x: float, y: float) -> Any:
-        if self.ui_hidden:
-            self.ui_hidden = False
-            return True
-        if qa := self.overlay.hit_test_quick_action(x, y):
-            return self._handle_quick_action(qa)
-        if self.active_choice_prompt is not None:
-            idx = self.overlay.hit_test_choice(x, y)
-            return self.choose(idx) if idx is not None else None
-        if self._complete_text_reveal():
-            return True
-        if self.is_finished:
-            return self.return_to_title()
-        if not getattr(self, "is_suspended", False) and self.active_choice_prompt is None:
-            return self.advance()
-        return None
+        return self.input_router._handle_pointer_click(x, y)
 
     def _handle_pointer_move(self, x: float, y: float) -> bool:
-        if self.ui_hidden:
-            return False
-        changed = False
-        if self.active_choice_prompt is not None:
-            idx = self.overlay.hit_test_choice(x, y)
-            cur = (
-                self.overlay.get_selected_choice()
-                if hasattr(self.overlay, "get_selected_choice")
-                else None
-            )
-            if cur != idx:
-                if hasattr(self.overlay, "set_selected_choice"):
-                    self.overlay.set_selected_choice(idx)
-                changed = True
-        qa = self.overlay.hit_test_quick_action(x, y)
-        cur_qa = (
-            self.overlay.get_hovered_quick_action()
-            if hasattr(self.overlay, "get_hovered_quick_action")
-            else None
-        )
-        if cur_qa != qa:
-            if hasattr(self.overlay, "set_hovered_quick_action"):
-                self.overlay.set_hovered_quick_action(qa)
-            changed = True
-        return changed
+        return self.input_router._handle_pointer_move(x, y)
 
     def handle_input(self, action: InputAction, **payload: Any) -> Any:
-        """Process semantic InputAction events."""
-        if self.screens.is_active:
-            return self._handle_screen_input(action, payload)
-        renderer = self.renderer or getattr(self, "_last_renderer", None)
-        if (
-            renderer is not None
-            and hasattr(renderer, "is_video_playing")
-            and renderer.is_video_playing() is True
-        ):
-            if action in (
-                InputAction.ADVANCE,
-                InputAction.CONFIRM,
-                InputAction.POINTER_CLICK,
-                InputAction.CANCEL,
-            ) and getattr(renderer, "is_video_skippable", True):
-                renderer.stop_video()
-            return True
-        if getattr(self, "active_text_input", None) is not None:
-            if action == InputAction.CONFIRM:
-                return self.submit_text_input()
-            if action == InputAction.TEXT_BACKSPACE or str(payload.get("key", "")) == "backspace":
-                self.text_input_buffer = self.text_input_buffer[:-1]
-                return True
-            text_char = payload.get("text")
-            if (
-                (action == InputAction.TEXT_CHAR or text_char is not None)
-                and isinstance(text_char, str)
-                and text_char
-                and text_char.isprintable()
-            ):
-                max_len = self.active_text_input.max_length if self.active_text_input else 32
-                if len(self.text_input_buffer) < max_len:
-                    self.text_input_buffer += text_char
-                return True
-            if action not in (InputAction.QUIT, InputAction.GAME_MENU):
-                return True
-        if action == InputAction.SCROLL:
-            return self.rollback() if float(payload.get("dy", 0.0)) > 0 else None
-        if self.active_choice_prompt is not None and self.active_choice_prompt.options:
-            handled, result = self._handle_choice_nav_input(action)
-            if handled:
-                return result
-        if action in (InputAction.ADVANCE, InputAction.CONFIRM):
-            if self._complete_text_reveal():
-                return True
-            if self.is_finished:
-                return self.return_to_title()
-            if not getattr(self, "is_suspended", False) and self.active_choice_prompt is None:
-                return self.advance()
-            return None
-        if action in (InputAction.ROLLBACK, InputAction.NAV_LEFT):
-            return self.rollback()
-        if action == InputAction.CHOOSE:
-            idx = payload.get("index")
-            return self.choose(idx) if idx is not None else None
-        simple: dict[InputAction, Callable[[], Any]] = {
-            InputAction.HIDE_UI: lambda: self._toggle_attr("ui_hidden"),
-            InputAction.SKIP_TOGGLE: lambda: self._toggle_attr("skip_mode"),
-            InputAction.SKIP_HOLD: lambda: setattr(self, "skip_mode", True) or True,
-            InputAction.SKIP_RELEASE: lambda: setattr(self, "skip_mode", False) or True,
-            InputAction.AUTO_TOGGLE: lambda: self._toggle_attr("auto_mode"),
-            InputAction.QUICK_SAVE: self.quicksave,
-            InputAction.QUICK_LOAD: self.quickload,
-            InputAction.GAME_MENU: lambda: self.screens.show(
-                "game_menu"
-                if hasattr(self.screens, "screens") and "game_menu" in self.screens.screens
-                else "save",
-                self,
-            ),
-            InputAction.HISTORY: lambda: self.screens.show("history", self),
-            InputAction.FULLSCREEN: lambda: self.request_fullscreen() or True,
-            InputAction.QUIT: self.request_quit,
-            InputAction.SCREENSHOT: lambda: self.take_screenshot(**payload),
-            InputAction.POINTER_RELEASE: lambda: (
-                fn(float(payload.get("x", 0.0)), float(payload.get("y", 0.0)))
-                if callable(fn := getattr(self.screens, "handle_mouse_release", None))
-                else False
-            ),
-            InputAction.POINTER_CLICK: lambda: self._handle_pointer_click(
-                payload.get("x", 0.0), payload.get("y", 0.0)
-            ),
-            InputAction.POINTER_MOVE: lambda: self._handle_pointer_move(
-                payload.get("x", 0.0), payload.get("y", 0.0)
-            ),
-        }
-        fn = simple.get(action)
-        return fn() if fn is not None else None
+        """Process a canonical InputAction routed from a player frontend or test harness."""
+        return self.input_router.handle_input(action, **payload)
 
     def handle_key_press(self, raw_key: str, *, is_shift: bool = False) -> bool:
-        """Normalize and route a raw key press."""
-        keysym = normalize_keysym(raw_key)
-        combo = f"shift+{keysym}" if is_shift else keysym
-        screens = getattr(self, "screens", None)
-        if (
-            screens is not None
-            and getattr(screens, "is_active", False) is True
-            and screens.handle_key(combo, self) is True
-        ):
-            return True
-        prompt = self.active_choice_prompt
-        if (
-            prompt is not None
-            and keysym in "123456789"
-            and (idx := int(keysym) - 1) < len(prompt.options)
-        ):
-            self.handle_input(InputAction.CHOOSE, index=idx)
-            return True
-        keymap = getattr(self, "keymap", None)
-        action = (keymap.map_key(combo) or keymap.map_key(keysym)) if keymap is not None else None
-        if action:
-            self.handle_input(action)
-            return True
-        return False
+        """Resolve a raw key string through the session Keymap and handle the action."""
+        router = getattr(self, "input_router", None)
+        if not isinstance(router, InputRouter):
+            router = InputRouter(self)
+        return router.handle_key_press(raw_key, is_shift=is_shift)
 
 
 def create_default_stage(
@@ -1347,6 +1108,3 @@ def register_graph_characters(director: Any, graph: Any) -> None:
         )
 
 
-import sys as _sys
-
-_sys.modules.setdefault("eager.session.session", _sys.modules[__name__])

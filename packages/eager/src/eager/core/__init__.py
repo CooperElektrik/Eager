@@ -2,13 +2,6 @@
 
 from __future__ import annotations
 
-import sys as _sys
-
-import eager.core.events as _events
-import eager.core.layout as _layout
-import eager.core.state as _state
-import eager.core.storage as _storage
-import eager.core.types as _types
 from eager.core.assets import (
     AUDIO_EXTENSIONS,
     IMAGE_EXTENSIONS,
@@ -103,23 +96,6 @@ from eager.core.types import (
     TransitionKind,
     Vec2,
 )
-
-for _alias, _target in {
-    "eager.core.backlog": _state,
-    "eager.core.ui_state": _state,
-    "eager.core.persistent": _storage,
-    "eager.core.preferences": _storage,
-    "eager.core.unlocks": _storage,
-    "eager.core.i18n": _storage,
-    "eager.core.exceptions": _types,
-    "eager.core.characters": _types,
-    "eager.core._lazy": _types,
-    "eager.core.dispatcher": _events,
-    "eager.core.input": _events,
-    "eager.core.easing": _layout,
-    "eager.core.timeline": _layout,
-}.items():
-    _sys.modules.setdefault(_alias, _target)
 
 __version__ = "0.9.0"
 
