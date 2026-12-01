@@ -7,7 +7,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from eager.core.types import WHITE, Anchor, Color
 
-__all__ = ["RenderBackend", "RenderItem", "Renderer", "UIDrawBackend"]
+__all__ = ["RenderItem", "Renderer", "UIDrawBackend"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +96,3 @@ class Renderer(UIDrawBackend, Protocol):
     def end_frame(self) -> None: ...
     def render_compositor(self, compositor: Any, window_width: int, window_height: int) -> None: ...
     def flush_ui(self) -> None: ...
-
-
-RenderBackend = Renderer

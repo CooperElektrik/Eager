@@ -18,6 +18,7 @@ from eager.core.events import (
     SceneExitEvent,
     StoryEndEvent,
 )
+from eager.core.hooks import HookArgs, parse_hook_args
 from eager.core.state import UIState
 from eager.core.types import (
     BLACK,
@@ -27,7 +28,6 @@ from eager.core.types import (
     ColorParseError,
     resolve_character_id,
 )
-from eager.script.hooks import HookArgs, parse_hook_args
 from eager.stage.compositor import StageCompositor
 
 logger = logging.getLogger(__name__)
@@ -137,7 +137,7 @@ class StageDirector:
         if isinstance(color, str):
             try:
                 parsed_color = Color.from_hex(color)
-            except Exception:
+            except (ColorParseError, ValueError, TypeError):
                 parsed_color = None
         exprs = dict(expressions) if expressions is not None else {}
         exprs.update({k: v for k, v in kwargs.items() if isinstance(v, str)})
@@ -478,7 +478,7 @@ class StageDirector:
             return False
         try:
             return bool(self.skip_mode_cb())
-        except Exception:
+        except (RuntimeError, AttributeError, TypeError):
             return False
 
     def handle_play(self, args: str, channel: str | None = None) -> None:
@@ -500,11 +500,7 @@ class StageDirector:
             raw_ch = channel.strip().lower()
             track = track_arg or (parsed.positional[0].strip() if parsed.positional else "")
 
-        target_ch = (
-            self.audio.normalize_channel(raw_ch)
-            if hasattr(self.audio, "normalize_channel")
-            else {"bgm": "music", "sfx": "sound"}.get(raw_ch, raw_ch)
-        )
+        target_ch = self.audio.normalize_channel(raw_ch)
         if not track:
             return
         if self._is_skip_active() and (
@@ -567,8 +563,7 @@ class StageDirector:
         try:
             vol = float(raw_vol)
             if target_ch == "master":
-                if hasattr(self.audio, "set_master_volume"):
-                    self.audio.set_master_volume(vol)
+                self.audio.set_master_volume(vol)
             else:
                 self.audio.set_volume(target_ch, vol)
         except ValueError:
@@ -580,11 +575,7 @@ class StageDirector:
         target = self._resolve_audio_channel(parse_hook_args(args), channel, "all")
         all_fn, one_fn = ("resume_all", "resume") if resume else ("pause_all", "pause")
         if target == "all":
-            if hasattr(self.audio, all_fn):
-                getattr(self.audio, all_fn)()
-            else:
-                for c in list(self.audio.channels):
-                    getattr(self.audio, one_fn)(c)
+            getattr(self.audio, all_fn)()
         else:
             getattr(self.audio, one_fn)(target)
 

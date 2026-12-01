@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Any
 
 import eager.script
-from eager.core.assets import check_assets
 from eager.core.hooks import BUILTIN_HOOK_NAMES
+from eager.script.assets import check_assets
 from eager.script.ast import ProjectConfig, resolve_project_entry
 from eager.script.graph import to_graph
 from eager.script.includes import parse_file
@@ -153,9 +153,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
         config=cfg,
     )
     if args.backend == "null":
-        from eager.backends.renderers.null import NullRenderBackend
+        from eager.backends.renderers.null import NullRenderer
 
-        renderer = NullRenderBackend()
+        renderer = NullRenderer()
         steps = 0
         while not session.is_finished and steps < args.max_steps:
             if session.active_choice_prompt is not None:

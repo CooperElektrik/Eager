@@ -1,13 +1,20 @@
-"""Unit tests for resilient document scanner and column span tracking."""
+"""Unit tests for resilient document scanner, empty/comment edge cases, and column span tracking."""
 
 from __future__ import annotations
 
-from pathlib import Path
+from lsprotocol.types import Position
 
-from eager_script_lsp.workspace import ScriptDocument
+from eager_script_lsp.features import (
+    compute_completions,
+    compute_definition,
+    compute_diagnostics,
+    compute_hover,
+    compute_references,
+)
+from eager_script_lsp.workspace import ScriptDocument, WorkspaceIndex
 
 
-def test_scan_valid_document():
+def test_scan_valid_document() -> None:
     text = """## Prologue --- prologue
 Narrator: Hello world!
 ~ bg classroom_day with crossfade duration=1.0
@@ -22,48 +29,45 @@ Hoshiko (smile): Are you ready, [player_name]?
     assert doc.scene_graph is not None
     assert "prologue" in doc.scene_graph.nodes
 
-    # Check label spans
     tok = doc.get_token_at(0, 5)
-    assert tok is not None
-    assert tok.kind == "label_title"
-    assert tok.value == "Prologue"
+    assert tok is not None and tok.kind == "label_title" and tok.value == "Prologue"
 
     label_id_tok = doc.get_token_at(0, 18)
-    assert label_id_tok is not None
-    assert label_id_tok.kind == "label_id"
-    assert label_id_tok.value == "prologue"
+    assert (
+        label_id_tok is not None
+        and label_id_tok.kind == "label_id"
+        and label_id_tok.value == "prologue"
+    )
 
-    # Check hook spans
     hook_name_tok = doc.get_token_at(2, 3)
-    assert hook_name_tok is not None
-    assert hook_name_tok.kind == "hook_name"
-    assert hook_name_tok.value == "bg"
+    assert (
+        hook_name_tok is not None
+        and hook_name_tok.kind == "hook_name"
+        and hook_name_tok.value == "bg"
+    )
 
-    # Check speaker and emotion spans
     speaker_tok = doc.get_token_at(4, 2)
-    assert speaker_tok is not None
-    assert speaker_tok.kind == "speaker"
-    assert speaker_tok.value == "Hoshiko"
+    assert (
+        speaker_tok is not None and speaker_tok.kind == "speaker" and speaker_tok.value == "Hoshiko"
+    )
 
     emotion_tok = doc.get_token_at(4, 10)
-    assert emotion_tok is not None
-    assert emotion_tok.kind == "emotion"
-    assert emotion_tok.value == "smile"
+    assert (
+        emotion_tok is not None and emotion_tok.kind == "emotion" and emotion_tok.value == "smile"
+    )
 
-    # Check variable interpolation
     var_tok = doc.get_token_at(4, 35)
-    assert var_tok is not None
-    assert var_tok.kind == "variable"
-    assert var_tok.value == "player_name"
+    assert var_tok is not None and var_tok.kind == "variable" and var_tok.value == "player_name"
 
-    # Check choice target
     target_tok = doc.get_token_at(5, 20)
-    assert target_tok is not None
-    assert target_tok.kind == "choice_target"
-    assert target_tok.value == "journey_start"
+    assert (
+        target_tok is not None
+        and target_tok.kind == "choice_target"
+        and target_tok.value == "journey_start"
+    )
 
 
-def test_scan_resilient_to_incomplete_lines():
+def test_scan_resilient_to_incomplete_lines() -> None:
     text = """## Prologue --- prologue
 Narrator: Hello
 > 
@@ -73,33 +77,66 @@ Hoshiko: Mid typing choice below
 Narrator: After errors
 """
     doc = ScriptDocument("file:///broken.es", text)
-    # Should catch errors on incomplete lines
     error_lines = [err.line for err in doc.syntax_errors]
-    assert 2 in error_lines  # '> '
-    assert 4 in error_lines  # '? '
-    assert 5 in error_lines  # '@if '
+    assert 2 in error_lines
+    assert 4 in error_lines
+    assert 5 in error_lines
 
-    # Despite errors, the file still extracts AST items for other lines
     assert len(doc.ast_items) > 0
     assert any(getattr(item, "text", "") == "Hello" for item in doc.ast_items)
     assert any(getattr(item, "text", "") == "After errors" for item in doc.ast_items)
 
 
-def test_scan_inline_choice_blocks():
-    text = """## Decision --- decision
-? Option A
-    Narrator: You chose A
-    > scene_a
-? Option B
-    Narrator: You chose B
-    > scene_b
-"""
-    doc = ScriptDocument("file:///inline.es", text)
-    assert len(doc.syntax_errors) == 0
-    assert len(doc.ast_items) > 0
+def test_malformed_syntax_resilience() -> None:
+    """Syntax issues in expressions, empty jumps, and directives are flagged without crashing."""
+    cases = [
+        ("empty_jump", "## S --- s\n> \n", "Empty jump target"),
+        ("empty_call", "## S --- s\n>> \n", "Empty call target"),
+        ("empty_if", "## S --- s\n@if \n", "Empty @if expression"),
+        ("empty_elif", "## S --- s\n@if x\nNarrator: 1\n@elif \n@end\n", "Empty @elif expression"),
+        ("invalid_set", "## S --- s\n$ \n", "Invalid variable syntax"),
+        ("invalid_char", "@character\n## S --- s\n", "Invalid @character definition"),
+        ("invalid_default", "@default\n## S --- s\n", "Invalid @default syntax"),
+    ]
+
+    for name, script, expected_msg in cases:
+        doc = ScriptDocument(f"file:///{name}.es", script)
+        assert len(doc.syntax_errors) > 0
+        assert any(expected_msg in err.message for err in doc.syntax_errors)
 
 
-def test_implicit_label_slug():
+def test_excessive_syntax_errors_recovery_limit() -> None:
+    """Scripts with many parse errors cap recovery cleanly without crashing."""
+    index = WorkspaceIndex()
+    broken_script = "\n".join(["? Option without block"] * 35)
+    doc = ScriptDocument("file:///many_errors.es", broken_script)
+    assert 0 < len(doc.syntax_errors) <= 30
+    diags = compute_diagnostics(doc, index)
+    assert len(diags) == len(doc.syntax_errors)
+
+
+def test_empty_and_whitespace_documents() -> None:
+    """Empty and whitespace-only documents do not crash any LSP provider."""
+    index = WorkspaceIndex()
+
+    for label, text in [("empty", ""), ("whitespace", "   \n\t  \n  "), ("newlines", "\n\n\n")]:
+        doc = ScriptDocument(f"file:///{label}.es", text)
+        assert len(doc.syntax_errors) == 0
+        assert len(compute_diagnostics(doc, index)) == 0
+
+        pos = Position(line=0, character=0)
+        assert compute_hover(doc, index, pos) is None
+        assert compute_definition(doc, index, pos) is None
+        assert compute_references(doc, index, pos) == []
+
+        comp = compute_completions(doc, index, pos)
+        if label == "empty":
+            assert len(comp.items) == 0
+        else:
+            assert any(item.label == "Narrator" for item in comp.items)
+
+
+def test_implicit_label_slug() -> None:
     text = """## The Ancient Forest
 Narrator: Birds sing in the trees.
 """
@@ -112,7 +149,7 @@ Narrator: Birds sing in the trees.
     assert tok.metadata["display_name"] == "The Ancient Forest"
 
 
-def test_expression_string_literal_not_parsed_as_variable():
+def test_expression_string_literal_not_parsed_as_variable() -> None:
     text = """## Start --- start
 @if player_class == "warrior" and visited('forest_path')
 Narrator: Welcome warrior!
@@ -125,52 +162,53 @@ Narrator: Welcome warrior!
     assert "forest_path" not in var_reads
 
 
-def test_inline_comment_inside_quotes():
+def test_inline_comment_inside_quotes() -> None:
+    """Verify inline comments, hashes inside quotes, escaped hashes, and standalone comments."""
     text = """## Start --- start
-Narrator: "Hello #world" # Blue comment
+Narrator: "Hello #world" # Real comment
+Narrator: Escaped \\#hash is dialogue # Another comment
+# Standalone comment
 """
     doc = ScriptDocument("file:///comment_test.es", text)
     comments = [s.value for s in doc.spans if s.kind == "comment"]
-    assert len(comments) == 1
-    assert "# Blue comment" in comments[0]
+    assert len(comments) == 3
+    assert "# Real comment" in comments[0]
+    assert "# Another comment" in comments[1]
+    assert "# Standalone comment" in comments[2]
     dialogue_spans = [s.value for s in doc.spans if s.kind == "dialogue_text"]
     assert any("#world" in d for d in dialogue_spans)
 
 
-def test_exact_regex_offsets_substring_edge_cases():
+def test_exact_regex_offsets_substring_edge_cases() -> None:
     text = """@character a "a" color=#112233
 $ x = x == 1
 """
     doc = ScriptDocument("file:///substring_test.es", text)
-    # Check variable 'x' on line 1
     var_mut = next(occ for occ in doc.occurrences if occ.kind == "variable_mutation")
     assert var_mut.span.start_col == 2
     assert var_mut.span.end_col == 3
 
-    # Check color on line 0
     color_span = next(s for s in doc.spans if s.kind == "color_literal")
     assert color_span.start_col == 23
     assert color_span.end_col == 30
 
 
-def test_dotted_persistent_variable_in_expression():
+def test_dotted_persistent_variable_in_expression() -> None:
     text = """$ persistent.ending_a = true
 @if persistent.ending_a
     Alice: Unlocked!
 @end
 """
     doc = ScriptDocument("file:///persistent_test.es", text)
-    # Mutation on line 0
     mutations = [occ for occ in doc.occurrences if occ.kind == "variable_mutation"]
     assert len(mutations) == 1
     assert mutations[0].name == "persistent.ending_a"
 
-    # Read on line 1 inside @if
     reads = [occ for occ in doc.occurrences if occ.kind == "variable_read"]
     assert any(occ.name == "persistent.ending_a" for occ in reads)
 
 
-def test_choice_text_scans_inline_tags_and_variables():
+def test_choice_text_scans_inline_tags_and_variables() -> None:
     text = """## Start --- start
 ? Pay [gold] coins {color=#ffd700} (buy) if gold >= 10
 """
@@ -181,7 +219,7 @@ def test_choice_text_scans_inline_tags_and_variables():
     assert any(s.value == "#ffd700" for s in colors)
 
 
-def test_include_directive_syntax_and_masking():
+def test_include_directive_syntax_and_masking() -> None:
     text = '@include "other.es"\n## Start --- start\nNarrator: Hi\n'
     doc = ScriptDocument("file:///main.es", text)
     assert len(doc.syntax_errors) == 0
@@ -195,7 +233,7 @@ def test_include_directive_syntax_and_masking():
     assert "Invalid @include syntax" in bad_doc.syntax_errors[0].message
 
 
-def test_inline_choice_ast_lookup_and_scene_resolution():
+def test_inline_choice_ast_lookup_and_scene_resolution() -> None:
     text = """## Scene 1 --- s1
 ? Choice A
     Alice: Inside choice!
@@ -204,11 +242,10 @@ def test_inline_choice_ast_lookup_and_scene_resolution():
     item = doc.get_item_at_line(2)
     assert item is not None
     assert getattr(item, "speaker", None) == "Alice"
-    scene = doc.get_scene_at_line(2)
-    assert scene == "s1__anon_1"
+    assert doc.get_scene_at_line(2) == "s1__anon_1"
 
 
-def test_scan_append_and_fresh_box_variants():
+def test_scan_append_and_fresh_box_variants() -> None:
     text = """## Start --- start
 -text
 -\ttabbed
@@ -223,13 +260,12 @@ def test_scan_append_and_fresh_box_variants():
     assert len(fresh) == 2
 
 
-def test_get_item_at_position_and_enriched_syntax_errors():
+def test_get_item_at_position_and_enriched_syntax_errors() -> None:
     text = """## Start --- start
     Alice: Hello there!
 ? Option 1 (start)
 """
     doc = ScriptDocument("file:///pos.es", text)
-    # Line 1: "    Alice: Hello there!" (start_col=4, end_col=23)
     assert doc.get_item_at_position(1, 0) is None
     item = doc.get_item_at_position(1, 4)
     assert item is not None
@@ -237,7 +273,6 @@ def test_get_item_at_position_and_enriched_syntax_errors():
     assert doc.get_item_at_position(1, 15) is not None
     assert doc.get_item_at_position(1, 30) is None
 
-    # Enriched syntax issue range from AST parser
     bad_text = "    @unknown_directive bar\n"
     bad_doc = ScriptDocument("file:///bad_dir.es", bad_text)
     assert len(bad_doc.syntax_errors) >= 1
@@ -266,41 +301,4 @@ def test_document_scans_scene_bg_play_ambient_and_ignores_stop_volume_assets() -
     assert ("background", "bg_park") in asset_refs
     assert ("audio", "wind_loop") in asset_refs
     assert ("audio", "theme_main") in asset_refs
-    # stop / volume must NOT emit asset_ref occurrences
     assert not any(name in ("music", "0.5") for _, name in asset_refs)
-
-
-def test_workspace_and_features_resolve_image_hook_assets(tmp_path: Path) -> None:
-    from lsprotocol.types import Location, MarkupContent, Position
-
-    from eager_script_lsp.features import compute_definition, compute_document_links, compute_hover
-    from eager_script_lsp.workspace import WorkspaceIndex
-
-    assets_dir = tmp_path / "assets"
-    images_dir = assets_dir / "images"
-    images_dir.mkdir(parents=True)
-    badge = images_dir / "badge.png"
-    badge.write_bytes(b"\x89PNG\r\n\x1a\n")
-
-    script_file = tmp_path / "main.es"
-    text = "## Intro --- intro\n~ image ui_badge badge\n<<\n"
-    script_file.write_text(text, encoding="utf-8")
-
-    ws = WorkspaceIndex(tmp_path)
-    ws.asset_index.scan_assets(assets_dir)
-    doc = ScriptDocument(script_file.as_uri(), text)
-    ws.documents[doc.uri] = doc
-
-    assert "badge" in ws.asset_index.images
-    assert ws.asset_index.resolve_asset_path("image", "badge") == badge
-
-    pos = Position(line=1, character=18)
-    defn = compute_definition(doc, ws, pos)
-    assert isinstance(defn, Location) and defn.uri == badge.as_uri()
-
-    hov = compute_hover(doc, ws, pos)
-    assert hov is not None and isinstance(hov.contents, MarkupContent)
-    assert "badge.png" in hov.contents.value
-
-    links = compute_document_links(doc, ws)
-    assert any(lnk.target == badge.as_uri() for lnk in links)

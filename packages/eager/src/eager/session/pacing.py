@@ -37,20 +37,19 @@ class PlaybackPacer:
         initial_visible_chars: int = 0,
     ) -> None:
         """Initialize or immediately complete typewriter reveal for *text*."""
-        if text_speed <= 0.0:
+        if self.skip_mode or not text or text_speed <= 0.0:
             self.text_reveal = None
             director.ui_state.visible_chars = None
             return
-        self.text_reveal = TextReveal(parse_text_tags(text), chars_per_second=text_speed)
-        if initial_visible_chars > 0:
-            self.text_reveal.visible_chars = float(initial_visible_chars)
-        if self.skip_mode:
-            self.text_reveal.complete_immediately()
+        self.text_reveal = TextReveal(
+            parse_text_tags(text),
+            chars_per_second=text_speed,
+            initial_visible_chars=initial_visible_chars,
+        )
+        if self.text_reveal.is_complete:
             director.ui_state.visible_chars = None
         else:
-            director.ui_state.visible_chars = (
-                None if self.text_reveal.is_complete else int(self.text_reveal.visible_chars)
-            )
+            director.ui_state.visible_chars = int(self.text_reveal.visible_chars)
 
     def complete_text_reveal(self, director: Any) -> bool:
         """Finish any active typewriter reveal immediately; return True if it was still running."""
@@ -70,14 +69,24 @@ class PlaybackPacer:
             return True
         return False
 
-    def reset_transient(self, director: Any, *, preserve_skip: bool = False) -> None:
-        """Reset transient playback timers and active text reveal."""
-        self.auto_timer = self._skip_timer = 0.0
-        if not preserve_skip:
-            self.skip_mode = False
+    def sync_beat_seen(self, beat_key: str | None) -> bool:
+        """Sync seen-beat tracking for *beat_key* without mutating the seen set."""
+        self._last_beat_key = beat_key
+        self._current_beat_previously_seen = (
+            beat_key in self._seen_beats_set if beat_key is not None else False
+        )
+        return self._current_beat_previously_seen
+
+    def reset_transient(self, *, clear_playback: bool = False) -> None:
+        """Reset transient choice timeouts, text reveal, and optionally playback flags."""
+        self._choice_timeout_remaining = None
+        self._choice_timeout_total = None
         self.text_reveal = None
-        if hasattr(director, "ui_state"):
-            director.ui_state.visible_chars = None
+        if clear_playback:
+            self.skip_mode = False
+            self._skip_timer = 0.0
+            self.auto_mode = False
+            self.auto_timer = 0.0
 
     def update_timers(self, safe_dt: float, session: GameSession) -> None:
         """Advance choice timeouts, typewriter reveal, skip mode, and auto-forward timers."""
@@ -105,7 +114,7 @@ class PlaybackPacer:
             else:
                 session.director.ui_state.visible_chars = int(self.text_reveal.visible_chars)
 
-        if hasattr(session.overlay, "update_toast"):
+        if session.overlay is not None:
             session.overlay.update_toast(safe_dt)
 
         if self.skip_mode and not session.is_finished:

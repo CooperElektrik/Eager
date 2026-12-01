@@ -1,11 +1,11 @@
 """Tests for StageDirector event and hook dispatching."""
 
-from collections.abc import Callable
-from typing import Any, TypeVar
+from __future__ import annotations
+
+from typing import Any
 
 import pytest
 
-from eager.backends.renderers.null import NullRenderer
 from eager.core.audio import AudioMixer, NullAudioBackend
 from eager.core.events import (
     AppendEvent,
@@ -20,66 +20,28 @@ from eager.core.events import (
     SceneExitEvent,
     StoryEndEvent,
 )
-from eager.core.types import Color
+from eager.core.state import UIState
+from eager.core.types import WHITE, Color
+from eager.script import BUILTIN_HOOK_NAMES, parse_graph
 from eager.stage.compositor import StageCompositor
 from eager.stage.director import StageDirector
-
-_E = TypeVar("_E")
-
-
-class MockEventDispatcher:
-    """Mock dispatcher matching Eager's EventDispatcher interface."""
-
-    def __init__(self) -> None:
-        self.hooks: dict[str, list[Callable[[str], object]]] = {}
-        self.events: dict[type, list[Callable[[Any], object]]] = {}
-        self.any_listeners: list[Callable[[object], object]] = []
-
-    def on_hook(self, name: str) -> Callable[[Callable[[str], object]], Callable[[str], object]]:
-        def decorator(fn: Callable[[str], object]) -> Callable[[str], object]:
-            self.hooks.setdefault(name, []).append(fn)
-            return fn
-
-        return decorator
-
-    def on_event(
-        self, event_cls: type[_E]
-    ) -> Callable[[Callable[[_E], object]], Callable[[_E], object]]:
-        def decorator(fn: Callable[[_E], object]) -> Callable[[_E], object]:
-            self.events.setdefault(event_cls, []).append(fn)
-            return fn
-
-        return decorator
-
-    def on_any_event(self, fn):
-        self.any_listeners.append(fn)
-        return fn
-
-    def emit_hook(self, name: str, args: str) -> None:
-        for fn in self.hooks.get(name, []):
-            fn(args)
-
-    def emit_event(self, event: object) -> None:
-        for fn in self.events.get(type(event), []):
-            fn(event)
-        for fn in self.any_listeners:
-            fn(event)
+from eager.vm.runtime import StoryVM
 
 
 def test_director_hook_dispatch() -> None:
     comp = StageCompositor(1920, 1080)
     director = StageDirector(comp)
-    disp = MockEventDispatcher()
+    disp = EventDispatcher()
     director.bind(disp)
 
     # Test ~ bg
-    disp.emit_hook("bg", "castle_gate with cut")
+    disp.dispatch(HookEvent(hook_name="bg", args="castle_gate with cut", line_number=1))
     items = comp.render_list()
     assert len(items) == 1
     assert items[0].asset_id == "bg/castle_gate"
 
     # Test ~ show
-    disp.emit_hook("show", "alice happy at left with cut")
+    disp.dispatch(HookEvent(hook_name="show", args="alice happy at left with cut", line_number=2))
     items = comp.render_list()
     assert len(items) == 2
     alice = next(it for it in items if it.layer == "characters")
@@ -87,17 +49,17 @@ def test_director_hook_dispatch() -> None:
     assert alice.x == 480.0
 
     # Test ~ move
-    disp.emit_hook("move", "alice to right duration=0.0")
+    disp.dispatch(HookEvent(hook_name="move", args="alice to right duration=0.0", line_number=3))
     alice_moved = next(it for it in comp.render_list() if it.layer == "characters")
     assert alice_moved.x == 1440.0
 
     # Test ~ expr
-    disp.emit_hook("expr", "alice stern")
+    disp.dispatch(HookEvent(hook_name="expr", args="alice stern", line_number=4))
     alice_expr = next(it for it in comp.render_list() if it.layer == "characters")
     assert alice_expr.asset_id == "alice/stern"
 
     # Test ~ hide
-    disp.emit_hook("hide", "alice with cut")
+    disp.dispatch(HookEvent(hook_name="hide", args="alice with cut", line_number=5))
     chars = [it for it in comp.render_list() if it.layer == "characters"]
     assert len(chars) == 0
 
@@ -105,7 +67,7 @@ def test_director_hook_dispatch() -> None:
 def test_director_dialogue_emotion_auto_sync() -> None:
     comp = StageCompositor(1920, 1080)
     director = StageDirector(comp)
-    disp = MockEventDispatcher()
+    disp = EventDispatcher()
     director.bind(disp)
 
     # Mount Alice with default expression
@@ -121,7 +83,7 @@ def test_director_dialogue_emotion_auto_sync() -> None:
         line_number=10,
     )
 
-    disp.emit_event(dlg)
+    disp.dispatch(dlg)
     # The character expression should be automatically updated!
     assert comp.render_list()[0].asset_id == "alice/furious"
 
@@ -129,7 +91,7 @@ def test_director_dialogue_emotion_auto_sync() -> None:
 def test_director_dialogue_emotion_with_display_name_and_character_id_mapping() -> None:
     comp = StageCompositor(1920, 1080)
     director = StageDirector(comp)
-    disp = MockEventDispatcher()
+    disp = EventDispatcher()
     director.bind(disp)
 
     # Register character h as Hoshiko
@@ -147,7 +109,7 @@ def test_director_dialogue_emotion_with_display_name_and_character_id_mapping() 
         emotion="happy",
         line_number=5,
     )
-    disp.emit_event(dlg)
+    disp.dispatch(dlg)
     assert comp.render_list()[0].asset_id == "h/happy"
 
     # Test handle_expr with display name
@@ -156,36 +118,57 @@ def test_director_dialogue_emotion_with_display_name_and_character_id_mapping() 
 
     # Test handle_move with display name
     director.handle_move("Hoshiko to left")
+    comp.step(0.6)
+    assert comp.render_list()[0].x == pytest.approx(480.0)
 
     # Test handle_hide with display name
     director.handle_hide("Hoshiko with cut")
     assert len(comp.render_list()) == 0
 
 
-def test_director_scene_bg_auto_mapping() -> None:
+def test_director_scene_bg_auto_mapping_and_hook() -> None:
     comp = StageCompositor(1920, 1080)
     director = StageDirector(comp)
-    disp = MockEventDispatcher()
+    disp = EventDispatcher()
     director.bind(disp)
 
+    # Programmatic registration
     director.register_scene_bg("forest_clearing", "bg/forest", transition="cut")
-
-    enter_event = SceneEnterEvent(
-        scene_id="forest_clearing",
-        display_name="Forest Clearing",
-        line_number=1,
+    disp.dispatch(
+        SceneEnterEvent(
+            scene_id="forest_clearing",
+            display_name="Forest Clearing",
+            line_number=1,
+        )
     )
-
-    disp.emit_event(enter_event)
     items = comp.render_list()
     assert len(items) == 1
     assert items[0].asset_id == "bg/forest"
+
+    # ~ scene_bg hook registration
+    disp.dispatch(
+        HookEvent(
+            hook_name="scene_bg",
+            args="intro bg/town with dissolve duration=1.0",
+            line_number=2,
+        )
+    )
+    assert "intro" in director.scene_backgrounds
+    assert director.scene_backgrounds["intro"] == ("bg/town", "dissolve", 1.0)
+
+    disp.dispatch(SceneEnterEvent(scene_id="intro", display_name="Intro", line_number=3))
+    comp.step(1.0)
+    bg_layer = comp.stage.get_layer("background")
+    assert bg_layer is not None
+    bg_elem = bg_layer.get_element("bg_main")
+    assert bg_elem is not None
+    assert bg_elem.asset_id == "bg/town"
 
 
 def test_director_ui_state_tracks_dialogue() -> None:
     comp = StageCompositor(1920, 1080)
     director = StageDirector(comp)
-    disp = MockEventDispatcher()
+    disp = EventDispatcher()
     director.bind(disp)
 
     dlg = DialogueEvent(
@@ -196,7 +179,7 @@ def test_director_ui_state_tracks_dialogue() -> None:
         line_number=5,
     )
 
-    disp.emit_event(dlg)
+    disp.dispatch(dlg)
     assert director.ui_state.speaker == "Alice"
     assert director.ui_state.text == "Hello there!"
     assert director.ui_state.emotion == "happy"
@@ -207,7 +190,7 @@ def test_director_ui_state_tracks_dialogue() -> None:
 def test_director_ui_state_tracks_narration() -> None:
     comp = StageCompositor(1920, 1080)
     director = StageDirector(comp)
-    disp = MockEventDispatcher()
+    disp = EventDispatcher()
     director.bind(disp)
 
     # First put some dialogue
@@ -216,7 +199,7 @@ def test_director_ui_state_tracks_narration() -> None:
 
     narr = NarrationEvent(text="The sun began to set.", line_number=12)
 
-    disp.emit_event(narr)
+    disp.dispatch(narr)
     assert director.ui_state.speaker is None
     assert director.ui_state.text == "The sun began to set."
     assert director.ui_state.emotion is None
@@ -226,7 +209,7 @@ def test_director_ui_state_tracks_narration() -> None:
 def test_director_ui_state_tracks_choices() -> None:
     comp = StageCompositor(1920, 1080)
     director = StageDirector(comp)
-    disp = MockEventDispatcher()
+    disp = EventDispatcher()
     director.bind(disp)
 
     choices_event = ChoicePromptEvent(
@@ -237,7 +220,7 @@ def test_director_ui_state_tracks_choices() -> None:
         line_number=10,
     )
 
-    disp.emit_event(choices_event)
+    disp.dispatch(choices_event)
     assert len(director.ui_state.choices) == 2
     assert director.ui_state.choices[0].index == 0
     assert director.ui_state.choices[0].text == "Go left"
@@ -250,7 +233,7 @@ def test_director_ui_state_tracks_choices() -> None:
 def test_director_ui_state_scene_exit_clears() -> None:
     comp = StageCompositor(1920, 1080)
     director = StageDirector(comp)
-    disp = MockEventDispatcher()
+    disp = EventDispatcher()
     director.bind(disp)
 
     director.ui_state.speaker = "Alice"
@@ -265,7 +248,7 @@ def test_director_ui_state_scene_exit_clears() -> None:
         line_number=20,
     )
 
-    disp.emit_event(exit_evt)
+    disp.dispatch(exit_evt)
     assert director.ui_state.speaker is None
     assert director.ui_state.text == ""
     assert director.ui_state.emotion is None
@@ -275,37 +258,37 @@ def test_director_ui_state_scene_exit_clears() -> None:
 def test_director_ui_state_story_end() -> None:
     comp = StageCompositor(1920, 1080)
     director = StageDirector(comp)
-    disp = MockEventDispatcher()
+    disp = EventDispatcher()
     director.bind(disp)
 
     assert not director.ui_state.is_finished
 
     end_evt = StoryEndEvent(scene_id="ending", reason="completed")
 
-    disp.emit_event(end_evt)
+    disp.dispatch(end_evt)
     assert director.ui_state.is_finished
 
 
 def test_director_ui_state_append_and_fresh_box() -> None:
     comp = StageCompositor(1920, 1080)
     director = StageDirector(comp)
-    disp = MockEventDispatcher()
+    disp = EventDispatcher()
     director.bind(disp)
 
     # Dialogue
-    disp.emit_event(
+    disp.dispatch(
         DialogueEvent(speaker="Alice", text="One", voice=None, emotion=None, line_number=1)
     )
     assert director.ui_state.speaker == "Alice"
     assert director.ui_state.text == "One"
 
     # Append
-    disp.emit_event(AppendEvent(text="two", line_number=2))
+    disp.dispatch(AppendEvent(text="two", line_number=2))
     assert director.ui_state.speaker == "Alice"
     assert director.ui_state.text == "One two"
 
     # Fresh box
-    disp.emit_event(FreshBoxEvent(text="three", line_number=3))
+    disp.dispatch(FreshBoxEvent(text="three", line_number=3))
     assert director.ui_state.speaker == "Alice"
     assert director.ui_state.text == "three"
 
@@ -313,13 +296,13 @@ def test_director_ui_state_append_and_fresh_box() -> None:
 def test_director_character_color_and_name_resolution() -> None:
     comp = StageCompositor()
     director = StageDirector(comp)
-    disp = MockEventDispatcher()
+    disp = EventDispatcher()
     director.bind(disp)
 
     director.register_character("alice", name="Alice", color="#ff77aa", side_image="side/alice.png")
 
     # Dialogue with display name "Alice" should match character_id "alice"
-    disp.emit_event(
+    disp.dispatch(
         DialogueEvent(speaker="Alice", text="Hello!", voice=None, emotion=None, line_number=1)
     )
     assert director.ui_state.speaker == "Alice"
@@ -328,13 +311,15 @@ def test_director_character_color_and_name_resolution() -> None:
 
 
 # ---------------------------------------------------------------------- #
-# Scene, Image, Side Image Director Hooks
+# Scene, Image, Side Image & Overlay Director Hooks
 # ---------------------------------------------------------------------- #
 
 
-def test_scene_and_image_hooks():
+def test_scene_image_and_hide_element_hooks() -> None:
     compositor = StageCompositor()
     director = StageDirector(compositor)
+    dispatcher = EventDispatcher()
+    director.bind(dispatcher)
 
     # Put a character sprite on the stage
     compositor.show_character("alice", "happy", position="center", transition="cut")
@@ -352,15 +337,34 @@ def test_scene_and_image_hooks():
     assert "bg_main" in bg_layer.elements
     assert bg_layer.elements["bg_main"].asset_id == "bg/forest"
 
-    # ~ image displays arbitrary foreground element
-    director.handle_image("item_sword props/sword at center z=50")
+    # ~ image displays arbitrary foreground element and ~ hide_image removes it
+    dispatcher.dispatch(
+        HookEvent(hook_name="image", args="item_sword props/sword at center z=50", line_number=1)
+    )
     fg_layer = compositor.stage.get_layer("foreground")
     assert fg_layer is not None
-    assert "item_sword" in fg_layer.elements
-    assert fg_layer.elements["item_sword"].asset_id == "props/sword"
+    elem = fg_layer.get_element("item_sword")
+    assert elem is not None
+    assert elem.asset_id == "props/sword"
+
+    dispatcher.dispatch(HookEvent(hook_name="hide_image", args="item_sword", line_number=2))
+    assert fg_layer.get_element("item_sword") is None
+
+    # Arbitrary layer via ~ image and removal via ~ hide_element
+    dispatcher.dispatch(
+        HookEvent(hook_name="image", args="icon ui/icon layer=custom_layer", line_number=3)
+    )
+    custom_layer = compositor.stage.get_layer("custom_layer")
+    assert custom_layer is not None
+    assert custom_layer.get_element("icon") is not None
+
+    dispatcher.dispatch(
+        HookEvent(hook_name="hide_element", args="custom_layer icon", line_number=4)
+    )
+    assert custom_layer.get_element("icon") is None
 
 
-def test_side_image_resolution():
+def test_side_image_resolution() -> None:
     compositor = StageCompositor()
     director = StageDirector(compositor)
 
@@ -379,6 +383,185 @@ def test_side_image_resolution():
     assert director.resolve_side_image("unknown", None) is None
 
 
+def test_director_fade_in_hook_parses_color() -> None:
+    """StageDirector.handle_fade_in parses optional duration and color arguments."""
+    director = StageDirector(StageCompositor(1920, 1080))
+    director.handle_fade_in("duration=0.5 color=#ff0000")
+
+    items = director.compositor.render_list()
+    assert len(items) == 1
+    assert items[0].asset_id == "__builtin_color_rect__"
+    assert items[0].tint.r == pytest.approx(1.0)
+    assert items[0].tint.g == pytest.approx(0.0)
+    assert items[0].tint.b == pytest.approx(0.0)
+
+
+def test_director_invalid_colors_do_not_crash() -> None:
+    """Verify invalid color hex strings in hooks and UIState.from_dict fall back safely."""
+    comp = StageCompositor()
+    director = StageDirector(comp)
+    dispatcher = EventDispatcher()
+    director.bind(dispatcher)
+
+    dispatcher.dispatch(HookEvent(hook_name="fade_out", args="color=notacolor", line_number=1))
+    dispatcher.dispatch(
+        HookEvent(hook_name="show", args="alice at center tint=notacolor", line_number=2)
+    )
+
+    chars = comp.stage.get_layer("characters")
+    assert chars is not None
+    elem = chars.get_element("alice")
+    assert elem is not None
+    assert elem.state.tint == WHITE
+
+    ui = UIState.from_dict({"text": "hi", "speaker_color": "#xyz"})
+    assert ui.speaker_color is None
+
+
+def test_director_show_case_and_move_invalid_easing() -> None:
+    comp = StageCompositor(1280, 720)
+    director = StageDirector(comp)
+    director.handle_show("alice Happy at center with cut")
+    char_layer = comp.stage.get_layer("characters")
+    assert char_layer is not None
+    elem = char_layer.elements.get("alice")
+    assert elem is not None
+    assert elem.asset_id == "alice/happy"
+
+    # Should not raise ValueError on unknown easing, falling back to default easing
+    director.handle_move("alice to left duration=0.5 easing=bogus_easing")
+    comp.step(0.6)
+    assert elem.state.position.x == pytest.approx(320.0)
+
+
+def test_director_save_load_visual_state_roundtrip() -> None:
+    comp = StageCompositor(1920, 1080)
+    director = StageDirector(comp)
+
+    director.handle_scene_bg("intro bg_intro with cut duration=0.2")
+    comp.set_background("bg/castle", transition="cut")
+    comp.show_character("bob", "stern", position="left", transition="cut")
+    director.ui_state.speaker = "Bob"
+    director.ui_state.text = "State check"
+
+    saved = director.save_visual_state()
+    assert "compositor" in saved
+    assert "ui_state" in saved
+    assert "scene_backgrounds" in saved
+    ui_saved = director.save_ui_state()
+
+    # Modify state further
+    comp.show_character("alice", "happy", position="right", transition="cut")
+    director.ui_state.speaker = "Alice"
+    assert len(comp.render_list()) == 3
+
+    # Restore state via load_visual_state and restore_ui_state
+    director.load_visual_state(saved)
+    assert len(comp.render_list()) == 2
+    assert director.ui_state.speaker == "Bob"
+    assert director.ui_state.text == "State check"
+
+    director.restore_ui_state(ui_saved)
+    assert len(comp.render_list()) == 2
+    assert director.ui_state.speaker == "Bob"
+    assert director.ui_state.text == "State check"
+
+    # Restoring into a compositor with different dimensions restores virtual size & scene_backgrounds
+    comp2 = StageCompositor(800, 600)
+    director2 = StageDirector(comp2)
+    director2.load_visual_state(saved)
+    assert "intro" in director2.scene_backgrounds
+    assert comp2.virtual_width == 1920
+    assert comp2.layout.virtual_width == 1920
+    assert comp2.layout.virtual_height == 1080
+
+
+def test_builtin_hook_names_covers_stage_director_bind() -> None:
+    bound: set[str] = set()
+
+    class _Recorder:
+        def on_hook(self, hook_name: str, /) -> Any:
+            bound.add(hook_name)
+            return lambda fn: fn
+
+        def on_event(self, event_type: type[Any], /) -> Any:
+            return lambda fn: fn
+
+    director = StageDirector(StageCompositor(1920, 1080))
+    director.bind(_Recorder())
+    assert bound <= BUILTIN_HOOK_NAMES
+
+
+def test_e2e_screenplay_execution_and_stage_state() -> None:
+    screenplay = """
+    ## Courtyard --- courtyard
+    ~ bg castle_courtyard with cut
+    ~ show alice cheerful at left with cut
+    Alice (excited): Look over there!
+    ~ show guard stern at right with cut
+    Guard: Halt! Who goes there?
+    Alice (serious): We are travelers.
+    ~ move alice to center duration=0.0
+    ~ hide guard with cut
+    ? Step forward into the hall (hall)
+    ? Flee into the woods (woods)
+
+    ## Great Hall --- hall
+    ~ bg hall_interior with cut
+    Narrator: You entered the hall.
+
+    ## Dark Woods --- woods
+    ~ bg dark_woods with cut
+    Narrator: You fled into the woods.
+    """
+    graph = parse_graph(screenplay)
+    vm = StoryVM(graph)
+    dispatcher = EventDispatcher()
+
+    compositor = StageCompositor(1920, 1080)
+    director = StageDirector(compositor)
+    director.bind(dispatcher)
+
+    choice_event = dispatcher.run_until_pause(vm)
+    assert choice_event is not None
+    assert choice_event.type == "choice_prompt"
+
+    items = compositor.render_list()
+    assert len(items) == 2
+
+    bg_item = next(it for it in items if it.layer == "background")
+    assert bg_item.asset_id == "bg/castle_courtyard"
+
+    alice_item = next(it for it in items if it.layer == "characters")
+    assert alice_item.asset_id == "alice/serious"
+    assert alice_item.x == 960.0
+
+    guard_items = [it for it in items if "guard" in it.asset_id]
+    assert len(guard_items) == 0
+
+    story_save = vm.save()
+    visual_save = compositor.save_state()
+
+    vm.choose(0)
+    _ = dispatcher.run_until_pause(vm)
+    assert vm.is_ended
+
+    hall_items = compositor.render_list()
+    hall_bg = next(it for it in hall_items if it.layer == "background")
+    assert hall_bg.asset_id == "bg/hall_interior"
+
+    vm.load(story_save)
+    compositor.load_state(visual_save)
+
+    restored_items = compositor.render_list()
+    assert len(restored_items) == 2
+    restored_bg = next(it for it in restored_items if it.layer == "background")
+    assert restored_bg.asset_id == "bg/castle_courtyard"
+    restored_alice = next(it for it in restored_items if it.layer == "characters")
+    assert restored_alice.asset_id == "alice/serious"
+    assert restored_alice.x == 960.0
+
+
 # ---------------------------------------------------------------------- #
 # Audio Hooks & Voice Integration
 # ---------------------------------------------------------------------- #
@@ -393,20 +576,39 @@ class TestDirectorAudioHooks:
         dispatcher = EventDispatcher()
         director.bind(dispatcher)
 
-        # Trigger ~ play music title.ogg
         dispatcher.dispatch(
-            HookEvent(hook_name="play", args="music title.ogg fade=1.0 volume=0.9", line_number=10)
+            HookEvent(
+                hook_name="play", args="music title.ogg fade=1.0 volume=0.9 loop=True", line_number=1
+            )
         )
         assert mixer.channels["music"].is_playing
         assert backend.calls[-1][0] == "play"
         assert backend.calls[-1][1] == "music"
 
-        # Trigger ~ volume music 0.5
-        dispatcher.dispatch(HookEvent(hook_name="volume", args="music 0.5", line_number=11))
+        dispatcher.dispatch(
+            HookEvent(hook_name="play", args="sound hit.ogg volume=0.7", line_number=2)
+        )
+        assert "sound" in mixer.channels
+        assert backend.calls[-1][0] == "play"
+        assert backend.calls[-1][1] == "sound"
+
+        dispatcher.dispatch(
+            HookEvent(hook_name="play", args="voice voice_line.ogg", line_number=3)
+        )
+        assert mixer.channels["voice"].is_playing
+        assert backend.calls[-1][0] == "play"
+        assert backend.calls[-1][1] == "voice"
+
+        dispatcher.dispatch(HookEvent(hook_name="volume", args="music 0.5", line_number=4))
         assert mixer.channels["music"].volume == pytest.approx(0.5)
 
-        # Trigger ~ stop music fade=0.5
-        dispatcher.dispatch(HookEvent(hook_name="stop", args="music fade=0.5", line_number=12))
+        dispatcher.dispatch(HookEvent(hook_name="pause", args="music", line_number=5))
+        assert mixer.channels["music"].is_paused is True
+
+        dispatcher.dispatch(HookEvent(hook_name="resume", args="music", line_number=6))
+        assert mixer.channels["music"].is_paused is False
+
+        dispatcher.dispatch(HookEvent(hook_name="stop", args="music fade=0.5", line_number=7))
         assert mixer.channels["music"].fade_duration == 0.5
 
     def test_stage_director_audio_loop_points(self) -> None:
@@ -552,66 +754,6 @@ class TestDirectorAudioHooks:
         assert backend.calls[-1][0] == "play"
         assert backend.calls[-1][1] == "music"
 
-    def test_ui_choice_menu_zero_and_many_options(self) -> None:
-        from eager.ui.components import ChoiceMenu
-
-        # 1. Zero options (empty choice box)
-        menu_empty = ChoiceMenu(1280, 720)
-        menu_empty.set_options([])
-        backend = NullRenderer()
-        menu_empty.draw(backend)
-        assert len(backend.ui_calls) == 0
-
-        # 2. Large choice list (15 choices)
-        many_choices = [
-            ChoiceOption(index=i, text=f"Option {i}", target=f"target_{i}", enabled=True)
-            for i in range(15)
-        ]
-        menu_many = ChoiceMenu(1280, 720)
-        menu_many.set_options(many_choices)
-        menu_many.draw(backend)
-        assert len(backend.ui_calls) > 0
-        # Boundary click tests
-        assert menu_many.hit_test(-100, -100) is None
-        assert menu_many.hit_test(2000, 2000) is None
-
-    def test_stage_director_audio_generic_hooks(self) -> None:
-        """Verify ~ play, ~ stop, ~ pause, ~ resume hooks route correctly."""
-        backend = NullAudioBackend()
-        audio = AudioMixer(backend=backend)
-        comp = StageCompositor(1920, 1080)
-        director = StageDirector(comp, audio=audio)
-        dispatcher = EventDispatcher()
-        director.bind(dispatcher)
-
-        dispatcher.dispatch(
-            HookEvent(hook_name="play", args="music theme.ogg fade=1.0 loop=True", line_number=1)
-        )
-        assert audio.channels["music"].is_playing
-        assert backend.calls[-1][0] == "play"
-        assert backend.calls[-1][1] == "music"
-
-        dispatcher.dispatch(
-            HookEvent(hook_name="play", args="sound hit.ogg volume=0.7", line_number=2)
-        )
-        assert "sound" in audio.channels
-        assert backend.calls[-1][0] == "play"
-        assert backend.calls[-1][1] == "sound"
-
-        dispatcher.dispatch(HookEvent(hook_name="play", args="voice voice_line.ogg", line_number=3))
-        assert audio.channels["voice"].is_playing
-        assert backend.calls[-1][0] == "play"
-        assert backend.calls[-1][1] == "voice"
-
-        dispatcher.dispatch(HookEvent(hook_name="pause", args="music", line_number=4))
-        assert audio.channels["music"].is_paused is True
-
-        dispatcher.dispatch(HookEvent(hook_name="resume", args="music", line_number=5))
-        assert audio.channels["music"].is_paused is False
-
-        dispatcher.dispatch(HookEvent(hook_name="stop", args="music fade=0.5", line_number=6))
-        assert audio.channels["music"].fade_duration == 0.5
-
     def test_stage_director_shorthand_audio_hooks_and_aliases(self) -> None:
         """Verify ~ play_bgm, ~ play_sfx, ~ stop_bgm, ~ volume_bgm, and channel= kwargs."""
         backend = NullAudioBackend()
@@ -644,87 +786,3 @@ class TestDirectorAudioHooks:
 
         dispatcher.dispatch(HookEvent(hook_name="play_sfx", args="click.ogg", line_number=7))
         assert audio.channels["sound"].is_playing
-
-    def test_director_hide_image_and_hide_element(self) -> None:
-        """Verify ~ image, ~ hide_image, and ~ hide_element hooks."""
-        from eager.core.events import EventDispatcher, HookEvent
-
-        comp = StageCompositor()
-        director = StageDirector(comp)
-        dispatcher = EventDispatcher()
-        director.bind(dispatcher)
-
-        dispatcher.dispatch(
-            HookEvent(hook_name="image", args="logo ui/logo at center z=50", line_number=1)
-        )
-        fg = comp.stage.get_layer("foreground")
-        assert fg is not None
-        assert fg.get_element("logo") is not None
-
-        dispatcher.dispatch(HookEvent(hook_name="hide_image", args="logo", line_number=2))
-        assert fg.get_element("logo") is None
-
-        # Arbitrary layer
-        dispatcher.dispatch(
-            HookEvent(hook_name="image", args="icon ui/icon layer=custom_layer", line_number=3)
-        )
-        custom_layer = comp.stage.get_layer("custom_layer")
-        assert custom_layer is not None
-        assert custom_layer.get_element("icon") is not None
-
-        dispatcher.dispatch(
-            HookEvent(hook_name="hide_element", args="custom_layer icon", line_number=4)
-        )
-        assert custom_layer.get_element("icon") is None
-
-    def test_director_scene_bg(self) -> None:
-        """Verify ~ scene_bg hook."""
-        from eager.core.events import EventDispatcher, HookEvent, SceneEnterEvent
-
-        comp = StageCompositor()
-        director = StageDirector(comp)
-        dispatcher = EventDispatcher()
-        director.bind(dispatcher)
-
-        dispatcher.dispatch(
-            HookEvent(
-                hook_name="scene_bg",
-                args="intro bg/forest with dissolve duration=1.0",
-                line_number=1,
-            )
-        )
-        assert "intro" in director.scene_backgrounds
-        assert director.scene_backgrounds["intro"] == ("bg/forest", "dissolve", 1.0)
-
-        dispatcher.dispatch(SceneEnterEvent(scene_id="intro", display_name="Intro", line_number=1))
-        comp.step(1.0)
-        bg_layer = comp.stage.get_layer("background")
-        assert bg_layer is not None
-        bg_elem = bg_layer.get_element("bg_main")
-        assert bg_elem is not None
-        assert bg_elem.asset_id == "bg/forest"
-
-    def test_director_invalid_colors_do_not_crash(self) -> None:
-        """Verify invalid color hex strings in hooks and UIState.from_dict fall back safely."""
-        from eager.core.events import EventDispatcher, HookEvent
-        from eager.core.state import UIState
-        from eager.core.types import WHITE
-
-        comp = StageCompositor()
-        director = StageDirector(comp)
-        dispatcher = EventDispatcher()
-        director.bind(dispatcher)
-
-        dispatcher.dispatch(HookEvent(hook_name="fade_out", args="color=notacolor", line_number=1))
-        dispatcher.dispatch(
-            HookEvent(hook_name="show", args="alice at center tint=notacolor", line_number=2)
-        )
-
-        chars = comp.stage.get_layer("characters")
-        assert chars is not None
-        elem = chars.get_element("alice")
-        assert elem is not None
-        assert elem.state.tint == WHITE
-
-        ui = UIState.from_dict({"text": "hi", "speaker_color": "#xyz"})
-        assert ui.speaker_color is None

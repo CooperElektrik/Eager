@@ -23,7 +23,7 @@ def main() -> int:
         "script", nargs="?", default=str(DEFAULT_SCRIPT), help="Path to a .es script"
     )
     parser.add_argument(
-        "--headless", action="store_true", help="Run headlessly via NullRenderBackend"
+        "--headless", action="store_true", help="Run headlessly via NullRenderer"
     )
     parser.add_argument(
         "--choice", type=int, default=0, help="Auto-choice index in --headless mode"
@@ -40,11 +40,11 @@ def main() -> int:
     )
 
     if args.headless:
-        from eager.backends.renderers.null import NullRenderBackend
+        from eager.backends.renderers.null import NullRenderer
         from eager.cli import _run_headless
 
         session.mode = "game"
-        return _run_headless(session, NullRenderBackend(), auto_choice=args.choice)
+        return _run_headless(session, NullRenderer(), auto_choice=args.choice)
 
     from eager.ui.pyglet_player import PygletPlayer
 

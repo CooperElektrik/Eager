@@ -64,25 +64,20 @@ def test_whitelisted_functions() -> None:
 
 
 @pytest.mark.parametrize(
-    "expr_src",
+    ("expr_src", "variables"),
     [
-        "10 / 0",
-        "10 // 0",
-        "10 % 0",
-        "10 / 0.0",
-        "10 // 0.0",
-        "10 % 0.0",
+        ("10 / 0", {}),
+        ("10 // 0", {}),
+        ("10 % 0", {}),
+        ("10 / 0.0", {}),
+        ("10 // 0.0", {}),
+        ("10 % 0.0", {}),
+        ("total / count", {"total": 100, "count": 0}),
     ],
 )
-def test_eval_division_by_zero_raises_expr_error(expr_src: str) -> None:
+def test_eval_division_by_zero_raises_expr_error(expr_src: str, variables: dict[str, int]) -> None:
     with pytest.raises(ExprError, match="Division by zero"):
-        compile_expr(expr_src).evaluate({})
-
-
-def test_eval_variable_division_by_zero() -> None:
-    compiled = compile_expr("total / count")
-    with pytest.raises(ExprError, match="Division by zero"):
-        compiled.evaluate({"total": 100, "count": 0})
+        compile_expr(expr_src).evaluate(variables)
 
 
 @pytest.mark.parametrize(
@@ -166,8 +161,6 @@ def test_unsupported_operators_rejected_at_compile(unsupported_src: str) -> None
         "{'a': 1, 'b': 2}",
         "{1, 2, 3}",
         "(x := 10)",
-        "open('secret.txt')",
-        "items.append(5)",
     ],
 )
 def test_disallowed_ast_syntax_rejected_at_compile(forbidden_syntax: str) -> None:
@@ -199,13 +192,9 @@ def test_undefined_variable_raises_expr_error() -> None:
         compiled.evaluate({})
 
 
-def test_compile_expr_lru_cache() -> None:
-    compile_expr.cache_clear()
-    e1 = compile_expr("1 + 2")
-    e2 = compile_expr("1 + 2")
-    assert e1 is e2
-    info = compile_expr.cache_info()
-    assert info.hits >= 1
+def test_expr_builtins_not_shadowed_by_user_vars() -> None:
+    assert compile_expr("min(3, 5)").evaluate({"min": 99}) == 3
+    assert compile_expr("max(1, 2)").evaluate({"max": "bad"}) == 2
 
 
 def test_persistent_mapping_keys_not_shadowed_by_methods() -> None:

@@ -5,7 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import eager.script
-from eager.core.assets import check_assets, extract_asset_references
+from eager.core.assets import resolve_visual_asset_candidates
+from eager.script import ParsedChoiceOption, ParsedChoiceSet, ParsedDialogue, ParsedHook, parse
+from eager.script.assets import check_assets, extract_asset_references
 
 
 def test_extract_asset_references() -> None:
@@ -90,20 +92,20 @@ Alice (crying): Oh no!
     assert "audio" in missing_kinds
 
 
-def test_check_assets_with_prefix(tmp_path: Path) -> None:
+def test_check_assets_with_prefix_and_default_expression(tmp_path: Path) -> None:
     asset_dir = tmp_path / "assets"
     asset_dir.mkdir()
-    (asset_dir / "hoshiko_swim_smile.png").write_text("data")
+    (asset_dir / "hoshiko_prefix_smile.png").write_text("fake")
 
-    text = """
-@character hoshiko "Hoshiko" asset_prefix=hoshiko_swim
-## Detour --- detour
-~ show hoshiko smile
+    script = """
+@character h "Hoshiko" asset_prefix="hoshiko_prefix" default_expression="smile"
+
+## Start --- start
+~ show h
 Hoshiko (smile): Hello!
 """
-    graph = eager.script.parse_graph(text)
+    graph = eager.script.parse_graph(script)
     report = check_assets(graph, asset_dir)
-
     assert report.is_valid
     assert report.resolved_count == 2
     assert len(report.missing) == 0
@@ -128,6 +130,20 @@ def test_check_assets_unused_detection(tmp_path: Path) -> None:
     assert "used.png" not in report.unused
 
 
+def test_check_assets_detects_unused_opus_and_m4a(tmp_path: Path) -> None:
+    """check_assets(..., check_unused=True) must detect .opus and .m4a files."""
+    assets_dir = tmp_path / "assets"
+    audio_dir = assets_dir / "audio"
+    audio_dir.mkdir(parents=True)
+    (audio_dir / "unused_clip.opus").write_bytes(b"opus")
+    (audio_dir / "unused_bgm.m4a").write_bytes(b"m4a")
+
+    items = parse("## Start --- start\nHello.\n")
+    report = check_assets(items, assets_dir, check_unused=True)
+    assert "audio/unused_clip.opus" in report.unused
+    assert "audio/unused_bgm.m4a" in report.unused
+
+
 def test_check_assets_nonexistent_directory(tmp_path: Path) -> None:
     text = """
 ## Scene --- s1
@@ -142,32 +158,7 @@ def test_check_assets_nonexistent_directory(tmp_path: Path) -> None:
     assert "does not exist" in report.missing[0].message
 
 
-def test_check_assets_with_scene_graph_character_attrs(tmp_path: Path) -> None:
-    asset_dir = tmp_path / "assets"
-    asset_dir.mkdir()
-    (asset_dir / "hoshiko_prefix_smile.png").write_text("fake")
-
-    script = """
-@character h "Hoshiko" asset_prefix="hoshiko_prefix" default_expression="smile"
-
-## Start --- start
-~ show h
-Hoshiko (smile): Hello!
-"""
-    graph = eager.script.parse_graph(script)
-    report = check_assets(graph, asset_dir)
-    assert report.is_valid
-    assert len(report.missing) == 0
-
-
-def test_check_assets_inline_choice_body(tmp_path: Path) -> None:
-    asset_dir = tmp_path / "assets"
-    asset_dir.mkdir()
-    (asset_dir / "secret.png").write_text("fake")
-
-    # Raw ParsedChoiceSet with inline body
-    from eager.script import ParsedChoiceOption, ParsedChoiceSet, ParsedDialogue, ParsedHook
-
+def test_check_assets_inline_choice_body() -> None:
     choice_item = ParsedChoiceSet(
         options=(
             ParsedChoiceOption(
@@ -194,12 +185,11 @@ def test_check_assets_inline_choice_body(tmp_path: Path) -> None:
     assert char_refs[0].expression == "happy"
 
 
-def test_extract_asset_references_ambient_and_track_kwarg() -> None:
-    import eager.script
-
+def test_extract_asset_references_ambient_track_kwarg_and_channel_alias() -> None:
     script = """## Start --- start
 ~ play ambient rain_loop
 ~ play music track=theme_main
+~ play channel=bgm track=boss_theme
 <<
 """
     graph = eager.script.parse_graph(script)
@@ -207,12 +197,10 @@ def test_extract_asset_references_ambient_and_track_kwarg() -> None:
     audio_refs = [(r.channel, r.identifier) for r in refs if r.kind == "audio"]
     assert ("ambient", "rain_loop") in audio_refs
     assert ("music", "theme_main") in audio_refs
+    assert ("music", "boss_theme") in audio_refs
 
 
 def test_check_assets_blocks_path_traversal(tmp_path: Path) -> None:
-    import eager.script
-    from eager.core.assets import check_assets
-
     asset_dir = tmp_path / "assets"
     asset_dir.mkdir()
     outside = tmp_path / "secret.png"
@@ -229,13 +217,6 @@ Narrator: Hello.
 
 
 def test_side_image_not_double_counted_and_subdir_assets_resolve(tmp_path: Path) -> None:
-    import eager.script
-    from eager.core.assets import (
-        check_assets,
-        extract_asset_references,
-        resolve_visual_asset_candidates,
-    )
-
     asset_dir = tmp_path / "assets"
     (asset_dir / "characters").mkdir(parents=True)
     (asset_dir / "bg" / "interiors").mkdir(parents=True)

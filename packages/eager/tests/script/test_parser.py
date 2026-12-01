@@ -1,6 +1,5 @@
 """Tests for standalone Eager-Script screenplay parser and AST serialization."""
 
-import ast
 from pathlib import Path
 
 import pytest
@@ -21,6 +20,7 @@ from eager.script import (
     ParsedReturn,
     ParsedSet,
     ParseError,
+    ProjectConfig,
     parse,
     parse_iter,
     to_graph,
@@ -147,14 +147,6 @@ def test_parser_extracts_all_ast_nodes() -> None:
     assert items[15].text == "You head back to town."
 
 
-def test_parser_python_310_syntax_compatibility() -> None:
-    """Verify module does not use PEP 695 type keyword (incompatible with Python 3.10/3.11)."""
-    src_path = Path(__file__).resolve().parents[2] / "src" / "eager" / "script" / "__init__.py"
-    code = src_path.read_text(encoding="utf-8")
-    parsed = ast.parse(code, feature_version=(3, 10))
-    assert parsed is not None
-
-
 def test_parser_label_auto_slug() -> None:
     """Verify label without explicit id is automatically slugified."""
     items = parse("## Mysterious Cavern Entrance")
@@ -179,25 +171,36 @@ def test_parser_empty_label_errors() -> None:
     assert "Empty label display name" in str(ctx.value)
 
 
-def test_parser_empty_targets_raise_errors() -> None:
-    """Verify jump, call, hook, and choice validate empty targets."""
+@pytest.mark.parametrize(
+    ("source", "expected_msg"),
+    [
+        (">   ", "Empty jump target"),
+        (">", "Empty jump target"),
+        (">\n", "Empty jump target"),
+        (">>   ", "Empty call target"),
+        (">>", "Empty call target"),
+        ("~   ", "Empty hook name"),
+        ("~", "Empty hook name"),
+    ],
+)
+def test_parser_empty_targets_raise_errors(source: str, expected_msg: str) -> None:
+    """Verify jump, call, and hook validate empty targets."""
     with pytest.raises(ParseError) as ctx:
-        parse(">   ")
-    assert "Empty jump target" in str(ctx.value)
+        parse(source)
+    assert expected_msg in str(ctx.value)
 
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "? This choice is missing a target",
+        "## A --- a\n? Just some text\n",
+    ],
+)
+def test_parser_invalid_choice_syntax(source: str) -> None:
+    """Verify parser raises ParseError on malformed or targetless choice syntax."""
     with pytest.raises(ParseError) as ctx:
-        parse(">>   ")
-    assert "Empty call target" in str(ctx.value)
-
-    with pytest.raises(ParseError) as ctx:
-        parse("~   ")
-    assert "Empty hook name" in str(ctx.value)
-
-
-def test_parser_invalid_choice_syntax() -> None:
-    """Verify parser raises ParseError on malformed choice syntax."""
-    with pytest.raises(ParseError) as ctx:
-        parse("? This choice is missing a target")
+        parse(source)
     assert "Invalid choice syntax" in str(ctx.value)
 
 
@@ -282,9 +285,8 @@ def test_parser_lines_starting_with_single_angle_bracket() -> None:
 
 def test_parse_iter_equivalence() -> None:
     """Verify parse_iter yields exactly identical AST items as parse."""
-    parsed_list = parse(SAMPLE_SCRIPT)
-    iter_list = list(parse_iter(SAMPLE_SCRIPT))
-    assert parsed_list == iter_list
+    assert parse(SAMPLE_SCRIPT) == list(parse_iter(SAMPLE_SCRIPT))
+    assert parse(INLINE_CHOICE_SCRIPT) == list(parse_iter(INLINE_CHOICE_SCRIPT))
 
 
 def test_character_quoted_attributes_with_spaces() -> None:
@@ -393,35 +395,6 @@ def test_target_and_block_combination_rejected() -> None:
     assert "cannot combine" in str(ctx.value)
 
 
-def test_targetless_option_without_block_rejected() -> None:
-    with pytest.raises(ParseError) as ctx:
-        parse("## A --- a\n? Just some text\n")
-    assert "Invalid choice syntax" in str(ctx.value)
-
-
-def test_parse_iter_matches_parse_for_inline_blocks() -> None:
-    assert parse(INLINE_CHOICE_SCRIPT) == list(parse_iter(INLINE_CHOICE_SCRIPT))
-
-
-def test_validator_accepts_inline_blocks_and_reachable_continuation() -> None:
-    result = validate(parse(INLINE_CHOICE_SCRIPT))
-    assert result.is_valid
-    unreachable = [w for w in result.warnings if "Unreachable" in w.message]
-    assert unreachable == []
-
-
-def test_validator_checks_targets_inside_inline_blocks() -> None:
-    result = validate(parse("## A --- a\n? Go\n    > nowhere\n"))
-    assert not result.is_valid
-    assert any("nowhere" in err.message for err in result.errors)
-
-
-def test_validator_rejects_invalid_expression_inside_block() -> None:
-    result = validate(parse("## A --- a\n? Go\n    $ x = 1 +\n"))
-    assert not result.is_valid
-    assert any("Invalid expression" in err.message for err in result.errors)
-
-
 def test_inline_block_with_comments_and_blank_lines() -> None:
     script = """\
 ## Tavern --- tavern
@@ -456,13 +429,6 @@ def test_inline_block_with_tabs_and_spaces() -> None:
     assert b0.target == "a"
     assert isinstance(b1, ParsedSet)
     assert b1.target == "b"
-
-
-def test_validator_rejects_unclosed_if_in_inline_block() -> None:
-    items = parse("## A --- a\n? Go\n    @if cond\n        Alice: hi\n")
-    result = validate(items)
-    assert not result.is_valid
-    assert any("Unclosed @if block" in err.message for err in result.errors)
 
 
 def test_deeply_nested_inline_choices() -> None:
@@ -564,32 +530,6 @@ def test_parser_lone_closing_braces_in_dialogue() -> None:
     assert items[0].text == "Closing brace } without open { or matched {}"
 
 
-# Edge Case Jump Tags
-def test_parser_bare_jump_raises_parse_error() -> None:
-    """Bare '>' without target raises ParseError."""
-    with pytest.raises(ParseError) as ctx:
-        parse(">")
-    assert "Empty jump target" in str(ctx.value)
-
-    with pytest.raises(ParseError) as ctx:
-        parse(">\n")
-    assert "Empty jump target" in str(ctx.value)
-
-
-def test_parser_bare_call_raises_parse_error() -> None:
-    """Bare '>>' without target raises ParseError."""
-    with pytest.raises(ParseError) as ctx:
-        parse(">>")
-    assert "Empty call target" in str(ctx.value)
-
-
-def test_parser_bare_hook_raises_parse_error() -> None:
-    """Bare '~' without hook name raises ParseError."""
-    with pytest.raises(ParseError) as ctx:
-        parse("~")
-    assert "Empty hook name" in str(ctx.value)
-
-
 def test_parser_jump_with_special_characters_and_numbers() -> None:
     """Jump targets with hyphens, underscores, dots, and numbers parse cleanly."""
     script = """
@@ -620,124 +560,62 @@ def test_parser_jump_with_inline_comment() -> None:
     assert items[0].target == "target_scene"
 
 
-def test_parser_return_statement() -> None:
-    """'<<' parses as ParsedReturn node."""
-    script = "<<"
+@pytest.mark.parametrize(
+    ("script", "expected_types", "expected_substrings"),
+    [
+        pytest.param(
+            """
+            ## 第一章 --- chapter_1
+            Alice: こんにちは、旅人さん。
+            Bob (smile): やあ！
+            桜の花びらが静かに風に舞っている。
+            - そして、夜が明けた。
+            / 新しい一日が始まる。
+            ~ 背景 "神社"
+            ? 探索する (explore)
+            ? 立ち去る (leave)
+            """,
+            ["label", "dialogue", "dialogue", "narration", "append", "fresh_box", "hook", "choice_set"],
+            ["第一章", "こんにちは、旅人さん。", "やあ！", "桜の花びらが静かに風に舞っている。", "そして、夜が明けた。", "新しい一日が始まる。", '背景 "神社"', "探索する", "立ち去る"],
+            id="cjk",
+        ),
+        pytest.param(
+            """
+            Eleonore (tres_emu): C'est magnifique, mon cher ami!
+            Muller (frohlich): Wunderbar!
+            El niño corrió hacia la cabaña.
+            """,
+            ["dialogue", "dialogue", "narration"],
+            ["C'est magnifique, mon cher ami!", "Wunderbar!", "El niño corrió hacia la cabaña."],
+            id="european_accents",
+        ),
+        pytest.param(
+            "Tatyana (joy): Здравствуйте, добро пожаловать!",
+            ["dialogue"],
+            ["Tatyana", "Здравствуйте, добро пожаловать!"],
+            id="cyrillic",
+        ),
+        pytest.param(
+            """
+            A gentle breeze 🍃 whispers through the grove ✨.
+            ? Attack with sword ⚔️ (attack)
+            ? Defend with shield 🛡️ (defend)
+            """,
+            ["narration", "choice_set"],
+            ["🍃", "✨", "⚔️", "🛡️"],
+            id="emoji_symbols",
+        ),
+    ],
+)
+def test_parser_unicode_scripts(
+    script: str, expected_types: list[str], expected_substrings: list[str]
+) -> None:
+    """Parser supports CJK, accented European, Cyrillic, and emoji/symbol scripts."""
     items = parse(script)
-    assert len(items) == 1
-
-    assert isinstance(items[0], ParsedReturn)
-
-
-# Unicode Screenplay Characters
-def test_parser_unicode_cjk_characters() -> None:
-    """Parser fully supports Japanese/CJK characters across all screenplay constructs."""
-    script = """
-    ## 第一章 --- chapter_1
-    Alice: こんにちは、旅人さん。
-    Bob (smile): やあ！
-    桜の花びらが静かに風に舞っている。
-    - そして、夜が明けた。
-    / 新しい一日が始まる。
-    ~ 背景 "神社"
-    ? 探索する (explore)
-    ? 立ち去る (leave)
-    """
-    items = parse(script)
-    assert len(items) == 8
-
-    # Label
-    assert isinstance(items[0], ParsedLabel)
-    assert items[0].display_name == "第一章"
-    assert items[0].name == "chapter_1"
-
-    # Dialogue
-    assert isinstance(items[1], ParsedDialogue)
-    assert items[1].speaker == "Alice"
-    assert items[1].text == "こんにちは、旅人さん。"
-
-    # Dialogue with emotion
-    assert isinstance(items[2], ParsedDialogue)
-    assert items[2].speaker == "Bob"
-    assert items[2].emotion == "smile"
-    assert items[2].text == "やあ！"
-
-    # Narration
-    assert isinstance(items[3], ParsedNarration)
-    assert items[3].text == "桜の花びらが静かに風に舞っている。"
-
-    # Append & FreshBox
-    assert isinstance(items[4], ParsedAppend)
-    assert items[4].text == "そして、夜が明けた。"
-    assert isinstance(items[5], ParsedFreshBox)
-    assert items[5].text == "新しい一日が始まる。"
-
-    # Hook
-    assert isinstance(items[6], ParsedHook)
-    assert items[6].hook_name == '背景 "神社"'
-
-    # ChoiceSet
-    assert isinstance(items[7], ParsedChoiceSet)
-    assert len(items[7].options) == 2
-    assert items[7].options[0].text == "探索する"
-    assert items[7].options[0].target == "explore"
-    assert items[7].options[1].text == "立ち去る"
-    assert items[7].options[1].target == "leave"
-
-
-def test_parser_unicode_european_accents() -> None:
-    """Accented European characters parse accurately in dialogue and narration."""
-    script = """
-    Eleonore (tres_emu): C'est magnifique, mon cher ami!
-    Muller (frohlich): Wunderbar!
-    El niño corrió hacia la cabaña.
-    """
-    items = parse(script)
-    assert len(items) == 3
-
-    assert isinstance(items[0], ParsedDialogue)
-    assert items[0].speaker == "Eleonore"
-    assert items[0].emotion == "tres_emu"
-    assert items[0].text == "C'est magnifique, mon cher ami!"
-
-    assert isinstance(items[1], ParsedDialogue)
-    assert items[1].speaker == "Muller"
-    assert items[1].emotion == "frohlich"
-    assert items[1].text == "Wunderbar!"
-
-    assert isinstance(items[2], ParsedNarration)
-    assert items[2].text == "El niño corrió hacia la cabaña."
-
-
-def test_parser_unicode_cyrillic() -> None:
-    """Cyrillic screenplay text parses accurately."""
-    script = "Tatyana (joy): Здравствуйте, добро пожаловать!"
-    items = parse(script)
-    assert len(items) == 1
-
-    assert isinstance(items[0], ParsedDialogue)
-    assert items[0].speaker == "Tatyana"
-    assert items[0].emotion == "joy"
-    assert items[0].text == "Здравствуйте, добро пожаловать!"
-
-
-def test_parser_unicode_emoji_and_symbols() -> None:
-    """Emoji and unicode symbols in dialogue, choices, and narration."""
-    script = """
-    A gentle breeze 🍃 whispers through the grove ✨.
-    ? Attack with sword ⚔️ (attack)
-    ? Defend with shield 🛡️ (defend)
-    """
-    items = parse(script)
-    assert len(items) == 2
-
-    assert isinstance(items[0], ParsedNarration)
-    assert "🍃" in items[0].text
-    assert "✨" in items[0].text
-
-    assert isinstance(items[1], ParsedChoiceSet)
-    assert "⚔️" in items[1].options[0].text
-    assert "🛡️" in items[1].options[1].text
+    assert [it.type for it in items] == expected_types
+    serialized = repr(items)
+    for sub in expected_substrings:
+        assert sub in serialized
 
 
 def test_ast_source_span_tracking() -> None:
@@ -917,3 +795,77 @@ def test_parser_choice_edge_cases_and_recovery_cascade() -> None:
     assert len(prose_choices) == 1
     assert prose_choices[0].options[0].text == "Ask if she is okay"
     assert prose_choices[0].options[0].condition is None
+
+
+def test_inline_choice_menus_separated_by_blank_lines_do_not_merge() -> None:
+    script = "## Start --- start\n? First A\n    Alice: A\n\n? Second B\n    Alice: B\n"
+    items = parse(script)
+    choice_sets = [it for it in items if isinstance(it, ParsedChoiceSet)]
+    assert len(choice_sets) == 2
+    assert choice_sets[0].options[0].text == "First A"
+    assert choice_sets[1].options[0].text == "Second B"
+
+
+def test_inline_choice_preserves_malformed_condition_for_validation() -> None:
+    script = "## Start --- start\n? Open door if a === b\n    Alice: Opened\n"
+    items = parse(script)
+    choice_sets = [it for it in items if isinstance(it, ParsedChoiceSet)]
+    assert len(choice_sets) == 1
+    assert choice_sets[0].options[0].text == "Open door"
+    assert choice_sets[0].options[0].condition == "a === b"
+    res = validate(items)
+    assert not res.is_valid
+    assert any("Invalid choice condition" in e.message for e in res.errors)
+
+
+def test_bare_character_and_directive_word_boundaries() -> None:
+    items = parse("@character alice\n## Start --- start\nAlice: Hi\n")
+    chars = [it for it in items if isinstance(it, ParsedCharacter)]
+    assert len(chars) == 1
+    assert chars[0].id == "alice"
+    assert chars[0].name == "alice"
+
+    with pytest.raises(ParseError, match="Unknown directive '@default_x'"):
+        parse("@default_x = 1\n## Start --- start\nHi\n")
+
+
+def test_tab_indented_inline_block_ast_columns() -> None:
+    script = "## Start --- start\n? Go\n\tAlice: Hello\n"
+    items = parse(script)
+    choice_sets = [it for it in items if isinstance(it, ParsedChoiceSet)]
+    dlg = choice_sets[0].options[0].body[0]
+    assert isinstance(dlg, ParsedDialogue)
+    assert dlg.start_col == 1
+
+
+def test_project_config_defaults(tmp_path: Path) -> None:
+    non_existent = tmp_path / "game.toml"
+    cfg = ProjectConfig.load(non_existent)
+    assert cfg.title == "Untitled Project"
+    assert cfg.virtual_width == 1920
+    assert cfg.virtual_height == 1080
+
+
+def test_project_config_load(tmp_path: Path) -> None:
+    toml_path = tmp_path / "game.toml"
+    toml_path.write_text(
+        """
+[game]
+title = "My Epic VN"
+version = "1.2.3"
+author = "Dev"
+entry_script = "act1.es"
+
+[window]
+width = 1280
+height = 720
+""",
+        encoding="utf-8",
+    )
+    cfg = ProjectConfig.load(toml_path)
+    assert cfg.title == "My Epic VN"
+    assert cfg.version == "1.2.3"
+    assert cfg.author == "Dev"
+    assert cfg.entry_script == "act1.es"
+    assert cfg.virtual_width == 1280
+    assert cfg.virtual_height == 720

@@ -1,38 +1,24 @@
+"""Unit tests for eager.core.events: events, EventDispatcher, Keymap, and keysym normalization."""
+
+from __future__ import annotations
+
+import logging
+
+import pytest
+
 from eager.core.events import (
     ChoiceOption,
-    ChoicePromptEvent,
     DialogueEvent,
-    NarrationEvent,
-    SceneEnterEvent,
-    SceneExitEvent,
-    StoryEndEvent,
+    EventDispatcher,
+    HookEvent,
+    InputAction,
+    Keymap,
+    UnhandledHookError,
+    normalize_keysym,
 )
 
 
-def test_events_type_properties():
-    enter = SceneEnterEvent("intro", "Introduction", 1)
-    assert enter.type == "scene_enter"
-
-    diag = DialogueEvent("Alice", "Hello world!", "voice1", "happy", 2)
-    assert diag.type == "dialogue"
-
-    narr = NarrationEvent("A quiet night.", 3)
-    assert narr.type == "narration"
-
-    opt1 = ChoiceOption(0, "Go left", "left_path", 10)
-    opt2 = ChoiceOption(1, "Go right", "right_path", 11)
-    choice = ChoicePromptEvent(options=(opt1, opt2), line_number=9)
-    assert choice.type == "choice_prompt"
-    assert len(choice.options) == 2
-
-    exit_ev = SceneExitEvent("intro", "jump", "next", 12)
-    assert exit_ev.type == "scene_exit"
-
-    end = StoryEndEvent("next", "completed")
-    assert end.type == "story_end"
-
-
-def test_choice_option_dict_roundtrip():
+def test_choice_option_dict_roundtrip() -> None:
     opt = ChoiceOption(0, "Proceed", "start", 1, condition="visited('room')", enabled=True)
     d = opt.to_dict()
     assert d["index"] == 0
@@ -44,3 +30,77 @@ def test_choice_option_dict_roundtrip():
     assert reconstructed.text == opt.text
     assert reconstructed.target == opt.target
     assert reconstructed.condition == opt.condition
+
+
+def test_dispatcher_events_and_hooks() -> None:
+    dispatcher = EventDispatcher()
+    received: list[str] = []
+    hook_calls: list[str] = []
+
+    @dispatcher.on_event(DialogueEvent)
+    def on_diag(evt: DialogueEvent) -> None:
+        received.append(f"{evt.speaker}: {evt.text}")
+
+    @dispatcher.on_hook("play_sfx")
+    def on_sfx(args: str) -> None:
+        hook_calls.append(args)
+
+    dispatcher.dispatch(
+        DialogueEvent(speaker="Alice", text="Hello world", voice=None, emotion=None, line_number=1)
+    )
+    dispatcher.dispatch(HookEvent(hook_name="play_sfx", args="bell.wav", line_number=1))
+    assert received == ["Alice: Hello world"]
+    assert hook_calls == ["bell.wav"]
+
+
+def test_dispatcher_unhandled_hook_warning_and_strict(caplog: pytest.LogCaptureFixture) -> None:
+    d = EventDispatcher()
+    with caplog.at_level(logging.WARNING, logger="eager.core.events"):
+        d.dispatch(HookEvent(hook_name="missing_hook", args="", line_number=10))
+    assert "Unhandled hook 'missing_hook' at line 10" in caplog.text
+
+    seen: list[str] = []
+    d.on_unhandled_hook(lambda ev: seen.append(ev.hook_name))
+    d.dispatch(HookEvent(hook_name="other_missing", args="", line_number=12))
+    assert seen == ["other_missing"]
+
+    strict_d = EventDispatcher(strict_hooks=True)
+    with pytest.raises(UnhandledHookError, match="missing_hook"):
+        strict_d.dispatch(HookEvent(hook_name="missing_hook", args="", line_number=5))
+
+
+def test_keymap_mapping_and_custom_bindings() -> None:
+    keymap = Keymap()
+    assert keymap.map_key("space") == InputAction.ADVANCE
+    assert keymap.map_key("SPACE") == InputAction.ADVANCE
+    assert keymap.map_key("pageup") == InputAction.ROLLBACK
+    assert keymap.map_key("nonexistent") is None
+
+    keymap.bind("x", InputAction.ADVANCE)
+    assert keymap.map_key("x") == InputAction.ADVANCE
+    keymap.unbind("x")
+    assert keymap.map_key("x") is None
+
+    keymap.bind("RETURN", InputAction.ADVANCE)
+    assert keymap.map_key("enter") == InputAction.ADVANCE
+    keymap.unbind("Enter")
+    assert keymap.map_key("return") is None
+
+
+def test_keysym_normalization() -> None:
+    assert normalize_keysym("_1") == "1"
+    assert normalize_keysym("_9") == "9"
+    assert normalize_keysym("num_1") == "1"
+    assert normalize_keysym("num_7") == "7"
+    assert normalize_keysym("return") == "enter"
+    assert normalize_keysym("num_enter") == "enter"
+    assert normalize_keysym("enter") == "enter"
+    assert normalize_keysym("prior") == "pageup"
+    assert normalize_keysym("next") == "pagedown"
+    assert normalize_keysym("control_l") == "ctrl"
+    assert normalize_keysym("control_r") == "ctrl"
+    assert normalize_keysym("lctrl") == "ctrl"
+    assert normalize_keysym("rctrl") == "ctrl"
+    assert normalize_keysym("ctrl") == "ctrl"
+    assert normalize_keysym("SPACE") == "space"
+    assert normalize_keysym("Escape") == "escape"

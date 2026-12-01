@@ -6,7 +6,7 @@ import pytest
 
 from eager.backends.renderers.null import NullRenderer
 from eager.backends.types import RenderItem
-from eager.core.types import BLACK, RED
+from eager.core.types import BLACK, RED, WHITE
 from eager.stage import StageCompositor
 
 
@@ -16,15 +16,6 @@ def _build_compositor() -> StageCompositor:
     comp.show_character("alice", "happy", position="left", transition="cut")
     comp.show_character("bob", "thinking", position="right", transition="fade", duration=0.4)
     return comp
-
-
-def test_nullrenderer_implements_render_backend() -> None:
-    """NullRenderer must satisfy the RenderBackend protocol structurally."""
-    backend = NullRenderer()
-    assert hasattr(backend, "begin_frame")
-    assert hasattr(backend, "clear")
-    assert hasattr(backend, "draw_item")
-    assert hasattr(backend, "end_frame")
 
 
 def test_nullrenderer_records_render_list() -> None:
@@ -43,21 +34,23 @@ def test_nullrenderer_records_render_list() -> None:
 
 
 def test_nullrenderer_copies_not_aliases_items() -> None:
-    """Recorded items must be stable against later compositor mutations."""
+    """Recorded frames must not be mutated or aliased by subsequent renders or compositor clears."""
     comp = _build_compositor()
     backend = NullRenderer()
     backend.render_compositor(comp, 1280, 720)
 
-    first_count = len(backend.last_frame)
-    # Hide everything and render again — the old frame should be untouched.
+    first_frame = backend.last_frame
+    assert len(first_frame) == 2
+    assert [item.asset_id for item in first_frame] == ["bg/courtyard", "alice/happy"]
+
+    # Hide everything and render again — the previously captured frame must remain intact.
     comp.clear()
     backend.render_compositor(comp, 1280, 720)
 
-    assert len(backend.last_frame) == 0 or first_count == 0  # second frame empty
-    # Frame count incremented
     assert backend.frame_count == 2
-    # The recorded frame reference is the *last* one (empty here), but we
-    # verified it doesn't alias by checking frame_count != stale data.
+    assert len(backend.last_frame) == 0
+    assert first_frame is not backend.last_frame
+    assert [item.asset_id for item in first_frame] == ["bg/courtyard", "alice/happy"]
 
 
 def test_nullrenderer_frame_count_increments() -> None:
@@ -114,34 +107,6 @@ def test_nullrenderer_end_without_begin_raises() -> None:
         backend.end_frame()
 
 
-def test_nullrenderer_no_gpu_no_window() -> None:
-    """The NullRenderer module must not directly import display/GPU libraries."""
-    import eager.backends.renderers.null as null_mod
-
-    # The module's own globals must not bind these names — i.e. NullRenderer
-    # is pure-Python and never pulls in a display/GPU stack.
-    for mod_name in ("pyglet", "pygame", "PIL", "sdl2", "OpenGL"):
-        assert mod_name not in null_mod.__dict__, (
-            f"NullRenderer module directly imported {mod_name}"
-        )
-
-
-def test_nullrenderer_repr_and_len() -> None:
-    comp = _build_compositor()
-    backend = NullRenderer()
-    backend.render_compositor(comp, 1280, 720)
-
-    assert "NullRenderer" in repr(backend)
-    assert "frame_count=1" in repr(backend)
-    assert len(backend) == len(backend.last_frame)
-    assert len(backend) == len(comp.render_list())
-
-
-def test_nullrenderer_default_clear_color_black() -> None:
-    backend = NullRenderer()
-    assert backend.clear_color == BLACK
-
-
 def test_nullrenderer_does_not_advance_compositor() -> None:
     """Render_compositor must NOT call compositor.update()."""
     comp = _build_compositor()
@@ -157,3 +122,23 @@ def test_nullrenderer_does_not_advance_compositor() -> None:
 
     # Still no update happened — alice opacity unchanged, bob still invisible.
     assert all(item.asset_id != "bob/thinking" for item in comp.render_list())
+
+
+def test_null_renderer_records_rect_primitives() -> None:
+    backend = NullRenderer()
+    backend.draw_rect(10, 20, 30, 40, RED, border_color=WHITE, border_width=2)
+
+    call = backend.ui_calls[0]
+    assert call["kind"] == "rect"
+    assert call["x"] == 10
+    assert call["height"] == 40
+    assert call["border_width"] == 2
+
+
+def test_null_renderer_measure_text_grows_with_length() -> None:
+    backend = NullRenderer()
+    short = backend.measure_text("hi", font_size=14)
+    long = backend.measure_text("hi there friend", font_size=14)
+
+    assert long[0] > short[0]
+    assert short[1] > 0

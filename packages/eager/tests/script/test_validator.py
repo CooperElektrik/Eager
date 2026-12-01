@@ -1,6 +1,8 @@
 """Tests for eager.script validator: structural link and syntax validation."""
 
-from eager.script import parse, validate
+from pathlib import Path
+
+from eager.script import ProjectConfig, parse, validate
 
 SAMPLE_SCRIPT = """
 ## The Clearing --- clearing_label
@@ -247,5 +249,119 @@ def test_if_branches_do_not_falsely_trigger_unreachable_or_cycle_warnings() -> N
     ]
     assert unreachable_scene_warnings == []
 
-    cycle_warnings = [w for w in result.warnings if "Infinite loop detected" in w.message]
+    cycle_warnings = [w for w in result.warnings if "Cyclical traversal detected" in w.message]
     assert cycle_warnings == []
+
+
+def test_validator_populates_structured_code_and_symbol() -> None:
+    items = parse("## Start --- start\n> missing_scene\n## Unused --- unused\nNarrator: Hi.\n")
+    res = validate(items)
+    assert any(e.code == "E_UNDEFINED_LABEL" and e.symbol == "missing_scene" for e in res.errors)
+
+
+def test_validator_inline_blocks() -> None:
+    valid_inline = """\
+## Tavern --- tavern
+Bartender: What will it be?
+
+? Order an ale
+    $ gold -= 3
+    Bartender: Coming right up.
+? Ask for water
+    Bartender: Suit yourself.
+
+Narrator: You settle by the fire.
+"""
+    result = validate(parse(valid_inline))
+    assert result.is_valid
+    assert [w for w in result.warnings if "Unreachable" in w.message] == []
+
+    bad_target = validate(parse("## A --- a\n? Go\n    > nowhere\n"))
+    assert not bad_target.is_valid
+    assert any("nowhere" in err.message for err in bad_target.errors)
+
+    bad_expr = validate(parse("## A --- a\n? Go\n    $ x = 1 +\n"))
+    assert not bad_expr.is_valid
+    assert any("Invalid expression" in err.message for err in bad_expr.errors)
+
+    unclosed_if = validate(parse("## A --- a\n? Go\n    @if cond\n        Alice: hi\n"))
+    assert not unclosed_if.is_valid
+    assert any("Unclosed @if block" in err.message for err in unclosed_if.errors)
+
+
+def test_validator_detects_unclosed_if_and_syntax_error() -> None:
+    script = """
+## Scene --- scene
+@if 1 > 0
+Alice: Hello
+"""
+    res = validate(parse(script))
+    assert not res.is_valid
+    assert any("Unclosed @if block" in e.message for e in res.errors)
+
+    script_err = """
+## Scene --- scene
+@if (invalid syntax ==
+Alice: Hello
+@end
+"""
+    res_err = validate(parse(script_err))
+    assert not res_err.is_valid
+    assert any("Invalid expression" in e.message for e in res_err.errors)
+
+
+def test_validator_dead_if_preamble_and_set_targets() -> None:
+    script = (
+        "Dialogue in preamble\n"
+        "## Start --- start\n"
+        "$ foo.bar = 1\n"
+        "> start\n"
+        "@if True\n"
+        "> secret\n"
+        "@end\n"
+        "## Secret --- secret\n"
+        "Never reached\n"
+    )
+    res = validate(parse(script))
+    assert any("preamble" in e.message for e in res.errors)
+    assert any("Invalid variable target" in e.message for e in res.errors)
+    assert any("Unreachable code" in w.message for w in res.warnings)
+    assert any(
+        "never targeted" in w.message or "unreachable" in w.message.lower() for w in res.warnings
+    )
+
+
+def test_project_config_extensions_and_validator(tmp_path: Path) -> None:
+    toml_path = tmp_path / "game.toml"
+    toml_path.write_text(
+        """
+[game]
+title = "RPG Demo"
+
+[extensions]
+custom_hooks = { start_battle = "Launch battle", roll_check = "Roll skill check" }
+computed_vars = ["party_hp", "inventory"]
+""",
+        encoding="utf-8",
+    )
+    cfg = ProjectConfig.load(toml_path)
+    assert cfg.custom_hooks == {
+        "start_battle": "Launch battle",
+        "roll_check": "Roll skill check",
+    }
+    assert cfg.computed_vars == {"party_hp": "", "inventory": ""}
+
+    items = parse(
+        """
+## Start --- start
+~ start_battle goblin
+~ unknown_typo arg
+~ [dynamic_hook]
+"""
+    )
+    res_default = validate(items)
+    assert len(res_default.warnings) == 0
+
+    res_strict = validate(items, known_hooks=cfg.custom_hooks.keys(), warn_unknown_hooks=True)
+    assert len(res_strict.warnings) == 1
+    assert "unknown_typo" in res_strict.warnings[0].message

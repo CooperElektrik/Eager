@@ -1,6 +1,9 @@
+import pytest
+
 from eager.core.text import (
     TextReveal,
     parse_text_tags,
+    wrap_text,
 )
 from eager.core.types import Color
 
@@ -169,23 +172,6 @@ def test_paragraph_pause_tags():
     assert fmt.pauses[1].duration == 2.5
 
 
-def test_paragraph_pause_typewriter_update():
-    fmt = parse_text_tags("A.{p}B")
-    reveal = TextReveal(fmt, chars_per_second=10.0)
-
-    reveal.update(0.3)
-    assert reveal.visible_chars == 2.0
-    assert reveal.current_visible_plain_text == "A."
-
-    reveal.update(0.5)
-    assert reveal.visible_chars == 2.0
-
-    reveal.update(0.6)
-    assert reveal.visible_chars == 3.0
-    assert reveal.current_visible_plain_text == "A.B"
-    assert reveal.is_complete
-
-
 def test_unrecognized_tags_preserved_in_text():
     raw = "Hello {unknown_tag} world and {slot:1} item."
     fmt = parse_text_tags(raw)
@@ -224,3 +210,40 @@ def test_negative_dt_edge_case_observation() -> None:
 def test_parse_text_tags_ignores_invalid_color_tag() -> None:
     fmt = parse_text_tags("Hello {color=notacolor}world{/color}!")
     assert fmt.plain_text == "Hello world!"
+
+
+def test_text_tags_reveal_and_wrap_font_family() -> None:
+    fmt = parse_text_tags("{id=line_001}Hello{w=0.5}")
+    assert fmt.plain_text == "Hello"
+    assert len(fmt.pauses) == 1
+    assert fmt.pauses[0].char_index == 5
+
+    reveal = TextReveal(fmt, chars_per_second=100.0)
+    reveal.update(1.0)
+    assert reveal._pause_timer == pytest.approx(0.5)
+    assert reveal.is_complete is False
+    reveal.update(0.6)
+    assert reveal.is_complete is True
+
+    seen_families: list[str | None] = []
+
+    def mock_measure(text: str, font_size: int = 14, font_family: str | None = None):
+        seen_families.append(font_family)
+        return (len(text) * 8.0, float(font_size))
+
+    wrap_text("Hello world", 50.0, mock_measure, font_family="CustomFont")
+    assert seen_families and all(f == "CustomFont" for f in seen_families)
+
+
+def test_cps_inline_tag_pacing() -> None:
+    parsed = parse_text_tags("Fast {cps=10}Slow{/cps} Normal")
+    assert parsed.plain_text == "Fast Slow Normal"
+    assert len(parsed.speed_points) == 2
+    assert parsed.speed_points[0].cps == 10.0
+    assert parsed.speed_points[1].cps is None
+
+    reveal = TextReveal(parsed, chars_per_second=100.0)
+    reveal.update(0.05)  # 5 chars at 100 cps -> enters Slow region
+    assert 5.0 <= reveal.visible_chars < 6.0
+    reveal.update(0.1)  # 1 char at 10 cps
+    assert reveal.visible_chars < 7.0

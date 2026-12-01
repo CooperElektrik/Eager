@@ -129,7 +129,7 @@ __all__ = ["EagerRuntimeError", "StoryRuntimeError", "StoryVM"]
 
 
 class EagerRuntimeError(Exception):
-    """Base exception for all errors raised within eager-runtime."""
+    """Base exception for all errors raised within eager.vm."""
 
 
 class StoryRuntimeError(EagerRuntimeError):

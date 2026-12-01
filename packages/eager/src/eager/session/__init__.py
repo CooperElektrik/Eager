@@ -133,9 +133,9 @@ class GameSession:
             )
         self.virtual_width, self.virtual_height, self.config = virtual_width, virtual_height, config
         if renderer is None and (headless or backend == "null"):
-            from eager.backends.renderers.null import NullRenderBackend
+            from eager.backends.renderers.null import NullRenderer
 
-            renderer = NullRenderBackend()
+            renderer = NullRenderer()
         self.renderer: Any = renderer
         self._last_renderer: Any = None
         self._playtime: float = 0.0
@@ -183,6 +183,7 @@ class GameSession:
         self._suspend_reason: str | None = None
         self._pending_hook_result_var: str | None = None
         self._computed_vars: dict[str, Callable[[], Any]] = {}
+        self._video_paused_channels: list[str] = []
         logger.debug(
             "Initialized GameSession (backend=%r, save_dir=%s, asset_dir=%s)",
             self.backend,
@@ -202,31 +203,27 @@ class GameSession:
             audio_backend = NullAudioBackend()
         self.audio = AudioMixer(backend=audio_backend, asset_dir=self.asset_dir)
         self.apply_preferences()
-        self.stage: StageDirector | Any = (
+        self.director: StageDirector | Any = (
             stage
             if stage is not None
             else create_default_stage(
                 virtual_width=virtual_width,
                 virtual_height=virtual_height,
                 audio=self.audio,
-                skip_mode_cb=lambda: self.skip_mode,
+                skip_mode_cb=lambda: self.pacer.skip_mode,
             )
         )
-        self.director: StageDirector | Any = self.stage
-        self.compositor: StageCompositor | Any = getattr(self.stage, "compositor", None)
-        if hasattr(self.stage, "unlocks"):
-            self.stage.unlocks = self.unlocks
-        if hasattr(self.stage, "video_cb"):
-            self.stage.video_cb = self._on_video_hook
-        self.stage.bind(self.dispatcher)
+        self.compositor: StageCompositor | Any = getattr(self.director, "compositor", None)
+        self.director.unlocks = self.unlocks
+        self.director.video_cb = self._on_video_hook
+        self.director.bind(self.dispatcher)
         register_scene_backgrounds(self.director, config)
         register_graph_characters(self.director, self.graph)
         self.checkpoints = CheckpointHistory(max_history=rollback_limit)
         self.keymap = Keymap()
-        self.ui: UIOverlay | Any = (
+        self.overlay: UIOverlay | Any = (
             ui if ui is not None else create_default_ui(width=1280, height=720)
         )
-        self.overlay: UIOverlay | Any = self.ui
         self.screens: ScreenManager | Any = (
             screens if screens is not None else create_default_screens(config, self)
         )
@@ -236,94 +233,6 @@ class GameSession:
         self.active_choice_prompt: ChoicePromptEvent | None = None
         self._last_event: StoryEvent | None = None
         self._on_quit = self._on_fullscreen = None
-
-    @property
-    def skip_mode(self) -> bool:
-        return self.pacer.skip_mode
-
-    @skip_mode.setter
-    def skip_mode(self, value: bool) -> None:
-        self.pacer.skip_mode = value
-
-    @property
-    def auto_mode(self) -> bool:
-        return self.pacer.auto_mode
-
-    @auto_mode.setter
-    def auto_mode(self, value: bool) -> None:
-        self.pacer.auto_mode = value
-
-    @property
-    def _skip_timer(self) -> float:
-        return self.pacer._skip_timer
-
-    @_skip_timer.setter
-    def _skip_timer(self, value: float) -> None:
-        self.pacer._skip_timer = value
-
-    @property
-    def auto_timer(self) -> float:
-        return self.pacer.auto_timer
-
-    @auto_timer.setter
-    def auto_timer(self, value: float) -> None:
-        self.pacer.auto_timer = value
-
-    @property
-    def skip_interval(self) -> float:
-        return self.pacer.skip_interval
-
-    @skip_interval.setter
-    def skip_interval(self, value: float) -> None:
-        self.pacer.skip_interval = value
-
-    @property
-    def text_reveal(self) -> Any | None:
-        return self.pacer.text_reveal
-
-    @text_reveal.setter
-    def text_reveal(self, value: Any | None) -> None:
-        self.pacer.text_reveal = value
-
-    @property
-    def _choice_timeout_remaining(self) -> float | None:
-        return self.pacer._choice_timeout_remaining
-
-    @_choice_timeout_remaining.setter
-    def _choice_timeout_remaining(self, value: float | None) -> None:
-        self.pacer._choice_timeout_remaining = value
-
-    @property
-    def _choice_timeout_total(self) -> float | None:
-        return self.pacer._choice_timeout_total
-
-    @_choice_timeout_total.setter
-    def _choice_timeout_total(self, value: float | None) -> None:
-        self.pacer._choice_timeout_total = value
-
-    @property
-    def _seen_beats_set(self) -> set[str]:
-        return self.pacer._seen_beats_set
-
-    @_seen_beats_set.setter
-    def _seen_beats_set(self, value: set[str]) -> None:
-        self.pacer._seen_beats_set = value
-
-    @property
-    def _last_beat_key(self) -> str | None:
-        return self.pacer._last_beat_key
-
-    @_last_beat_key.setter
-    def _last_beat_key(self, value: str | None) -> None:
-        self.pacer._last_beat_key = value
-
-    @property
-    def _current_beat_previously_seen(self) -> bool:
-        return self.pacer._current_beat_previously_seen
-
-    @_current_beat_previously_seen.setter
-    def _current_beat_previously_seen(self, value: bool) -> None:
-        self.pacer._current_beat_previously_seen = value
 
     def set_window_hooks(self, *, on_quit: Any = None, on_fullscreen: Any = None) -> None:
         """Register host window callbacks for quit and fullscreen requests."""
@@ -402,12 +311,8 @@ class GameSession:
     def _audio_op(self, op: str, channel: str | None) -> None:
         if channel is not None:
             getattr(self.audio, op)(channel)
-        elif callable(all_fn := getattr(self.audio, f"{op}_all", None)):
-            all_fn()
         else:
-            fn = getattr(self.audio, op)
-            for c in list(self.audio.channels):
-                fn(c)
+            getattr(self.audio, f"{op}_all")()
 
     def _reset_transient_state(
         self,
@@ -418,47 +323,16 @@ class GameSession:
     ) -> None:
         """Reset transient interaction/suspension state (and optionally playback/mode)."""
         self.active_choice_prompt = None
-        self._choice_timeout_remaining = None
-        self._choice_timeout_total = None
         self.active_text_input = None
         self.text_input_buffer = ""
-        self.text_reveal = None
         self._suspended = False
         self._suspend_reason = None
         self._pending_hook_result_var = None
-        if clear_playback:
-            self.skip_mode = False
-            self._skip_timer = 0.0
-            self.auto_mode = False
-            self.auto_timer = 0.0
+        self.pacer.reset_transient(clear_playback=clear_playback)
         if mode is not None:
             self.mode = mode
         if is_finished is not None:
             self.is_finished = is_finished
-
-    def _setup_text_reveal(self, text: str, initial_visible_chars: int = 0) -> None:
-        """Initialize typewriter text reveal based on user preferences."""
-        if self.skip_mode or not text:
-            self.text_reveal = None
-            self.director.ui_state.visible_chars = None
-            return
-
-        cps = float(getattr(self.preferences, "text_speed", 50.0))
-        if cps <= 0.0:
-            self.text_reveal = None
-            self.director.ui_state.visible_chars = None
-            return
-
-        from eager.core.text import TextReveal, parse_text_tags
-
-        fmt = parse_text_tags(text)
-        self.text_reveal = TextReveal(
-            fmt, chars_per_second=cps, initial_visible_chars=initial_visible_chars
-        )
-        if self.text_reveal.is_complete:
-            self.director.ui_state.visible_chars = None
-        else:
-            self.director.ui_state.visible_chars = int(self.text_reveal.visible_chars)
 
     def _record_backlog_event(self, event: StoryEvent) -> None:
         """Append dialogue, narration, or append events to the session backlog."""
@@ -481,8 +355,8 @@ class GameSession:
         """Cooperatively pause VM stepping at the current hook until :meth:`resume` is called."""
         self._suspended = True
         self._suspend_reason = reason
-        self.skip_mode = False
-        self.auto_mode = False
+        self.pacer.skip_mode = False
+        self.pacer.auto_mode = False
 
     def _assign_hook_result(self, var_name: str, value: Any) -> None:
         if not (
@@ -523,7 +397,7 @@ class GameSession:
         result_var: str | None = None,
     ) -> Callable[[str], None]:
         """Register a Python hook handler with optional HookArgs parsing and ``into=<var>`` binding."""
-        from eager.script.hooks import parse_hook_args
+        from eager.core.hooks import parse_hook_args
 
         def _wrapped(raw_args: str) -> None:
             parsed = (
@@ -557,10 +431,9 @@ class GameSession:
         if self.active_choice_prompt is not None:
             return self.active_choice_prompt
 
-        if hasattr(self.stage, "finish_animations"):
-            self.stage.finish_animations()
+        self.director.finish_animations()
 
-        self.auto_timer = 0.0
+        self.pacer.auto_timer = 0.0
         entered_new_scene = False
 
         while not self.vm.is_ended:
@@ -590,45 +463,48 @@ class GameSession:
                 scene_id = self.vm.current_scene_id
                 if scene_id is not None:
                     beat_key = f"{scene_id}:{self.vm.beat_index}"
-                    self._last_beat_key = beat_key
-                    seen_beats = self.persistent.get("seen_beats")
-                    if not isinstance(seen_beats, list):
-                        seen_beats = list(self._seen_beats_set)
-                        self.persistent["seen_beats"] = seen_beats
-                    self._current_beat_previously_seen = beat_key in self._seen_beats_set
-                    if not self._current_beat_previously_seen:
-                        self._seen_beats_set.add(beat_key)
-                        seen_beats.append(beat_key)
+                    if self.pacer.mark_beat_seen(beat_key):
+                        seen_beats = self.persistent.get("seen_beats")
+                        if not isinstance(seen_beats, list):
+                            seen_beats = list(self.pacer._seen_beats_set)
+                            self.persistent["seen_beats"] = seen_beats
+                        if beat_key not in seen_beats:
+                            seen_beats.append(beat_key)
                         self._persistent_dirty = True
                 else:
-                    self._last_beat_key = None
-                    self._current_beat_previously_seen = False
+                    self.pacer.sync_beat_seen(None)
 
+                text_speed = float(getattr(self.preferences, "text_speed", 50.0))
                 if event.type in ("dialogue", "narration", "fresh_box"):
-                    self._setup_text_reveal(getattr(event, "text", ""))
+                    self.pacer.setup_text_reveal(
+                        getattr(event, "text", ""), text_speed, self.director
+                    )
                 elif event.type == "append":
                     initial_chars = 0
                     if prev_text:
                         from eager.core.text import parse_text_tags
 
                         initial_chars = len(parse_text_tags(prev_text).plain_text)
-                    self._setup_text_reveal(
-                        self.director.ui_state.text, initial_visible_chars=initial_chars
+                    self.pacer.setup_text_reveal(
+                        self.director.ui_state.text,
+                        text_speed,
+                        self.director,
+                        initial_visible_chars=initial_chars,
                     )
                 elif event.type in ("choice_prompt", "story_end"):
-                    self.text_reveal = None
+                    self.pacer.text_reveal = None
                     self.director.ui_state.visible_chars = None
 
                 if isinstance(event, ChoicePromptEvent):
                     self.active_choice_prompt = event
-                    self._choice_timeout_remaining = event.timeout
-                    self._choice_timeout_total = event.timeout
-                    if hasattr(self.overlay, "set_choice_options"):
+                    self.pacer._choice_timeout_remaining = event.timeout
+                    self.pacer._choice_timeout_total = event.timeout
+                    if self.overlay is not None:
                         self.overlay.set_choice_options(event.options)
                 elif isinstance(event, TextInputPromptEvent):
                     self.active_text_input = event
                     self.text_input_buffer = event.default
-                    self.text_reveal = None
+                    self.pacer.text_reveal = None
                     self.director.ui_state.visible_chars = None
                 elif isinstance(event, StoryEndEvent):
                     self.is_finished = True
@@ -640,7 +516,7 @@ class GameSession:
                 if (
                     (entered_new_scene or isinstance(event, StoryEndEvent))
                     and getattr(self.preferences, "autosave_enabled", True)
-                    and not self.skip_mode
+                    and not self.pacer.skip_mode
                 ):
                     self.save_manager.autosave(cp, playtime_seconds=self._playtime)
                 return event
@@ -651,7 +527,7 @@ class GameSession:
             self._flush_persistent()
             cp = self._capture_checkpoint()
             self.checkpoints.push(cp)
-            if getattr(self.preferences, "autosave_enabled", True) and not self.skip_mode:
+            if getattr(self.preferences, "autosave_enabled", True) and not self.pacer.skip_mode:
                 self.save_manager.autosave(cp, playtime_seconds=self._playtime)
 
         return None
@@ -699,26 +575,28 @@ class GameSession:
 
     def _on_video_hook(self, asset_id: str, skippable: bool) -> None:
         renderer = self.renderer or getattr(self, "_last_renderer", None)
-        if renderer is not None and hasattr(renderer, "play_video"):
-            renderer.play_video(asset_id, skippable=skippable)
+        if (
+            renderer is not None
+            and hasattr(renderer, "play_video")
+            and renderer.play_video(asset_id, skippable=skippable)
+        ):
+                for ch in ("music", "ambient"):
+                    if self.audio.is_playing(ch):
+                        self.audio.pause(ch)
+                        if ch not in self._video_paused_channels:
+                            self._video_paused_channels.append(ch)
 
     def replay_scene(self, scene_id: str) -> StoryEvent | None:
         """Jump directly to an unlocked scene for Scene Replay."""
         if self.screens is not None:
             self.screens.hide_all(self)
         self._reset_transient_state(mode="game", is_finished=False)
-        if hasattr(self.stage, "clear_stage"):
-            self.stage.clear_stage()
+        self.director.clear_stage()
         self.vm.jump(scene_id)
         return self.advance()
 
     def _capture_checkpoint(self) -> Checkpoint:
-        try:
-            visual_state = self.director.save_visual_state(include_ui=False)
-        except TypeError:
-            visual_state = self.director.save_visual_state()
-            if isinstance(visual_state, dict) and "ui_state" in visual_state:
-                visual_state = {k: v for k, v in visual_state.items() if k != "ui_state"}
+        visual_state = self.director.save_visual_state(include_ui=False)
         return Checkpoint(
             story=self.vm.save().to_dict(),
             visual=visual_state,
@@ -745,10 +623,10 @@ class GameSession:
         elif len(self.backlog.entries) > checkpoint.backlog_len:
             self.backlog.entries = self.backlog.entries[: checkpoint.backlog_len]
         self.active_choice_prompt = self.vm.pending_choice
-        self._choice_timeout_remaining = (
+        self.pacer._choice_timeout_remaining = (
             self.active_choice_prompt.timeout if self.active_choice_prompt is not None else None
         )
-        self._choice_timeout_total = self._choice_timeout_remaining
+        self.pacer._choice_timeout_total = self.pacer._choice_timeout_remaining
         self.active_text_input = getattr(self.vm, "pending_text_input", None)
         self.text_input_buffer = (
             self.active_text_input.default if self.active_text_input is not None else ""
@@ -758,11 +636,11 @@ class GameSession:
         scene_id = self.vm.current_scene_id
         if scene_id is not None:
             beat_key = f"{scene_id}:{self.vm.beat_index}"
-            self._last_beat_key = beat_key
-            self._current_beat_previously_seen = beat_key in self._seen_beats_set
+            self.pacer._last_beat_key = beat_key
+            self.pacer._current_beat_previously_seen = beat_key in self.pacer._seen_beats_set
         else:
-            self._last_beat_key = None
-            self._current_beat_previously_seen = False
+            self.pacer._last_beat_key = None
+            self.pacer._current_beat_previously_seen = False
 
     def _save_metadata(self) -> dict[str, Any]:
         scene_id = self.vm.current_scene_id
@@ -812,7 +690,7 @@ class GameSession:
     def quicksave(self) -> Any:
         """Quicksave current checkpoint."""
         result = self.save_manager.quicksave(self._capture_checkpoint(), **self._save_metadata())
-        if hasattr(self.overlay, "show_toast"):
+        if self.overlay is not None:
             self.overlay.show_toast("Saved to quickslot", 2.0)
         return result
 
@@ -821,7 +699,7 @@ class GameSession:
         slot = self.save_manager._latest_rotated_slot("quick", self.save_manager.max_quicksaves)
         meta = self.save_manager.get_slot_metadata(slot) if slot is not None else None
         ok = self._restore_slot(slot or "quick", self.save_manager.quickload(), meta)
-        if ok and hasattr(self.overlay, "show_toast"):
+        if ok and self.overlay is not None:
             self.overlay.show_toast("Loaded quickslot", 2.0)
         return ok
 
@@ -851,19 +729,18 @@ class GameSession:
             computed_vars=self._computed_vars,
         )
         self.vm.translate_fn = self.translations.translate
-        if hasattr(self.stage, "clear_stage"):
-            self.stage.clear_stage()
+        self.director.clear_stage()
         self.audio.stop_all()
 
         self.checkpoints.clear()
         self.backlog.clear()
         self._playtime = 0.0
         self._last_event = None
-        self._last_beat_key = None
-        self._current_beat_previously_seen = False
+        self.pacer._last_beat_key = None
+        self.pacer._current_beat_previously_seen = False
         self._reset_transient_state(clear_playback=True, mode="game", is_finished=False)
 
-        if hasattr(self.screens, "hide"):
+        if self.screens is not None:
             self.screens.hide(self)
 
         return self.advance()
@@ -874,15 +751,14 @@ class GameSession:
         self._flush_persistent()
         self.audio.stop_all()
         self._reset_transient_state(clear_playback=True, mode="title")
-        if hasattr(self.screens, "hide_all"):
+        if self.screens is not None:
             self.screens.hide_all(self)
-        if hasattr(self.screens, "show"):
             return bool(self.screens.show("title", self))
         return False
 
     def is_current_beat_read(self) -> bool:
         """Return True if the current beat was already seen in a previous playthrough."""
-        return self._current_beat_previously_seen
+        return self.pacer._current_beat_previously_seen
 
     def update(self, dt: float) -> None:
         """Update animation timelines, compositor, audio, typewriter reveal, timers, and playtime."""
@@ -903,6 +779,10 @@ class GameSession:
             and renderer.is_video_playing() is True
         ):
             return
+        if self._video_paused_channels:
+            for ch in self._video_paused_channels:
+                self.audio.resume(ch)
+            self._video_paused_channels.clear()
 
         if safe_dt > 0.0:
             self._playtime += safe_dt
@@ -929,9 +809,9 @@ class GameSession:
             ui_backend.begin_frame()
 
         status_badge: str | None = None
-        if self.skip_mode:
+        if self.pacer.skip_mode:
             status_badge = "SKIP >>"
-        elif self.auto_mode:
+        elif self.pacer.auto_mode:
             status_badge = "AUTO >"
 
         if not self.ui_hidden:
@@ -940,11 +820,11 @@ class GameSession:
             timeout_ratio: float | None = None
             if (
                 self.active_choice_prompt is not None
-                and self._choice_timeout_remaining is not None
-                and self._choice_timeout_total
+                and self.pacer._choice_timeout_remaining is not None
+                and self.pacer._choice_timeout_total
             ):
                 timeout_ratio = max(
-                    0.0, self._choice_timeout_remaining / self._choice_timeout_total
+                    0.0, self.pacer._choice_timeout_remaining / self.pacer._choice_timeout_total
                 )
             self.overlay.draw(
                 ui_backend,
@@ -988,39 +868,13 @@ class GameSession:
             resolved_path.write_bytes(EMPTY_PNG_1X1)
         return resolved_path
 
-    def _toggle_attr(self, attr: str) -> bool:
-        val = not getattr(self, attr)
-        setattr(self, attr, val)
-        return val
-
-    def _handle_quick_action(self, action_name: str) -> Any:
-        return self.input_router._handle_quick_action(action_name)
-
-    def _complete_text_reveal(self) -> bool:
-        return self.pacer.complete_text_reveal(self.director)
-
-    def _handle_screen_input(self, action: InputAction, payload: dict[str, Any]) -> Any:
-        return self.input_router._handle_screen_input(action, payload)
-
-    def _handle_choice_nav_input(self, action: InputAction) -> tuple[bool, Any]:
-        return self.input_router._handle_choice_nav_input(action)
-
-    def _handle_pointer_click(self, x: float, y: float) -> Any:
-        return self.input_router._handle_pointer_click(x, y)
-
-    def _handle_pointer_move(self, x: float, y: float) -> bool:
-        return self.input_router._handle_pointer_move(x, y)
-
     def handle_input(self, action: InputAction, **payload: Any) -> Any:
         """Process a canonical InputAction routed from a player frontend or test harness."""
         return self.input_router.handle_input(action, **payload)
 
     def handle_key_press(self, raw_key: str, *, is_shift: bool = False) -> bool:
         """Resolve a raw key string through the session Keymap and handle the action."""
-        router = getattr(self, "input_router", None)
-        if not isinstance(router, InputRouter):
-            router = InputRouter(self)
-        return router.handle_key_press(raw_key, is_shift=is_shift)
+        return self.input_router.handle_key_press(raw_key, is_shift=is_shift)
 
 
 def create_default_stage(

@@ -4,19 +4,17 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from eager.backends.renderers.null import NullRenderBackend, NullRenderer
-from eager.backends.types import RenderBackend, Renderer, RenderItem, UIDrawBackend
+from eager.backends.renderers.null import NullRenderer
+from eager.backends.types import Renderer, RenderItem, UIDrawBackend
 from eager.core.audio import NullAudioBackend
 from eager.core.types import make_lazy_getattr
 
 __all__ = [
     "NullAudioBackend",
-    "NullRenderBackend",
     "NullRenderer",
     "PygletAssetResolver",
     "PygletAudioBackend",
     "PygletRenderer",
-    "RenderBackend",
     "RenderItem",
     "Renderer",
     "UIDrawBackend",

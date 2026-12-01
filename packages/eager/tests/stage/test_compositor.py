@@ -3,7 +3,7 @@
 import pytest
 
 from eager.backends.renderers.null import NullRenderer
-from eager.core.types import BLACK, Vec2
+from eager.core.types import BLACK, WHITE, Anchor, Vec2
 from eager.stage.compositor import StageCompositor
 
 
@@ -405,3 +405,82 @@ def test_compositor_overlapping_transitions_and_z_cache() -> None:
     comp.timeline.update(1.1)
     assert fg.get_element("prop_a") is not None
     assert [e.element_id for e in fg.get_sorted_elements()] == ["prop_b", "prop_a"]
+
+
+def test_step_default_dt_is_60fps() -> None:
+    """Default dt should be 1/60s (~16.67ms)."""
+    comp = StageCompositor(1920, 1080)
+    comp.show_character("bob", "normal", position="center", transition="fade", duration=0.0167)
+    comp.step()
+    items = comp.render_list()
+    assert len(items) == 1
+
+
+def test_fade_in_with_custom_color() -> None:
+    """fade_in should support custom colors (e.g. white fade-in from flash)."""
+    comp = StageCompositor(1920, 1080)
+    comp.fade_in(duration=0.4, color=WHITE)
+
+    items = comp.render_list()
+    assert len(items) == 1
+    assert items[0].asset_id == "__builtin_color_rect__"
+    assert items[0].tint == WHITE
+    assert items[0].opacity == pytest.approx(1.0)
+
+    comp.update(0.2)
+    items_mid = comp.render_list()
+    assert len(items_mid) == 1
+    assert items_mid[0].opacity == pytest.approx(0.5)
+
+    comp.update(0.2)
+    assert len(comp.render_list()) == 0
+
+
+def test_overlay_scale_produces_stage_sized_coverage() -> None:
+    """1x1 color rect scaled by stage dimensions produces full stage coverage."""
+    comp = StageCompositor(1920, 1080)
+    comp.flash(duration=1.0)
+
+    items = comp.render_list()
+    assert len(items) == 1
+    item = items[0]
+    assert item.asset_id == "__builtin_color_rect__"
+    assert item.scale_x == 1920.0
+    assert item.scale_y == 1080.0
+    assert item.anchor == Anchor.TOP_LEFT
+    assert item.x == 0.0
+    assert item.y == 0.0
+
+
+def test_camera_rig_and_transitions() -> None:
+    comp = StageCompositor(1920, 1080)
+    comp.set_background("bg_room", transition="wipe_left", duration=0.5)
+    comp.step(0.6)
+    comp.set_background("bg_yard", transition="iris", duration=0.5)
+    comp.step(0.6)
+
+    comp.set_camera(x=100.0, y=50.0, zoom=1.5, duration=0.4)
+    comp.step(0.5)
+    assert comp.camera_x == 100.0
+    assert comp.camera_zoom == 1.5
+
+    items = comp.render_list()
+    assert len(items) == 1
+    assert items[0].scale_x == 1.5
+
+    saved = comp.save_state()
+    comp2 = StageCompositor(1920, 1080)
+    comp2.load_state(saved)
+    assert comp2.camera_x == 100.0
+    assert comp2.camera_zoom == 1.5
+
+
+def test_camera_partial_tween_preserves_inflight_pan() -> None:
+    comp = StageCompositor(1920, 1080)
+    comp.set_camera(x=200.0, duration=1.0)
+    comp.step(0.5)
+    # Starting a zoom-only tween mid-pan should not cancel the active camera_x tween
+    comp.set_camera(zoom=1.5, duration=0.5)
+    comp.step(0.6)
+    assert comp.camera_x == 200.0
+    assert comp.camera_zoom == 1.5

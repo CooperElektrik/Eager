@@ -29,7 +29,7 @@ from eager.session import GameSession
 # eager.stage & eager.ui
 from eager.stage.compositor import StageCompositor
 from eager.stage.director import StageDirector
-from eager.ui.player import BasePlayer
+from eager.ui.pyglet_player import PygletPlayer
 
 # eager-script-lsp
 from eager_script_lsp.server import EagerLanguageServer

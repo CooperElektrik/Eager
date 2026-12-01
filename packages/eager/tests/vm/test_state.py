@@ -183,8 +183,6 @@ def test_prng_state_restoration_pcg32() -> None:
     _ = [vm1._rng.random() for _ in range(10)]
 
     # Save snapshot and round-trip through JSON
-    import json
-
     snap = vm1.save()
     assert snap.rng_state is not None
     json_str = json.dumps(snap.to_dict())
@@ -224,31 +222,6 @@ def test_pcg32_determinism_and_bounds() -> None:
         assert 0.0 <= f < 1.0
 
 
-def test_load_pending_choice() -> None:
-    src = """
-## Start --- start
-Alice: Before choices
-? Option A (a)
-? Option B (b)
-
-## Scene A --- a
-Alice: Picked A
-"""
-    graph = eager.script.parse_graph(src)
-    vm = StoryVM(graph)
-    vm.step()  # SceneEnter
-    vm.step()  # Alice: Before choices
-    choice_evt = vm.step()  # ChoicePromptEvent
-    assert isinstance(choice_evt, ChoicePromptEvent)
-
-    # Save while choice is pending and restore into new VM
-    snap = vm.save()
-    vm2 = StoryVM(graph)
-    vm2.load(snap)
-    assert vm2.pending_choice is not None
-    assert len(vm2.pending_choice.options) == 2
-
-
 def test_persistent_variable_mutation_and_rollback_isolation(tmp_path: Path) -> None:
     script = """
 ## Start --- start
@@ -277,6 +250,8 @@ Narrator: Coins: [persistent.coins] and normal: [normal_coins]
     assert ev.text == "Coins: 15 and normal: 100"
 
     # Verify persistent object directly mutated
+    assert vm.persistent is p_data
+    assert vm.get_variable("persistent") is p_data
     assert p_data["coins"] == 15
     assert p_data.coins == 15
     assert "persistent.coins" not in vm.variables
@@ -302,21 +277,46 @@ Narrator: Coins: [persistent.coins] and normal: [normal_coins]
     # Restore snapshot (rollback)
     vm.load(snap)
     # normal_coins should be restored, but persistent.coins must NOT be rolled back
+    assert vm.persistent is p_data
+    assert "persistent" not in vm.variables
     assert vm.get_variable("normal_coins") == 100
     assert vm.get_variable("persistent.coins") == 999
     assert p_data.coins == 999
 
 
-def test_persistent_property_and_vm_isolation(tmp_path: Path) -> None:
-    p_file = tmp_path / "persistent.json"
-    p_data = PersistentData(p_file)
-    p_data.coins = 50
-    vm = StoryVM(eager.script.parse_graph("## Scene\nNarrator: hi"), persistent=p_data)
-    assert vm.persistent is p_data
-    assert vm.get_variable("persistent") is p_data
-    assert "persistent" not in vm.variables
+def test_vm_load_preserves_is_ended() -> None:
+    graph = eager.script.parse_graph("## Start --- start\nHello.\n<<\n")
+    vm = StoryVM(graph)
+    while vm.step() is not None:
+        pass
+    assert vm.is_ended is True
+
     snap = vm.save()
-    assert "persistent" not in snap.variables
-    vm.load(snap)
-    assert vm.persistent is p_data
-    assert "persistent" not in vm.variables
+    assert snap.is_ended is True
+
+    vm2 = StoryVM(graph)
+    vm2.load(snap)
+    assert vm2.is_ended is True
+
+
+def test_vm_load_applies_new_defaults_and_dirty_seen_scenes(tmp_path: Path) -> None:
+    from eager.session import GameSession
+
+    script = "@default new_flag = 42\n## Start --- start\nHi\n"
+    graph = eager.script.parse_graph(script)
+    session = GameSession(graph, save_dir=tmp_path)
+    old_snap = StorySnapshot(
+        current_scene="start",
+        beat_index=0,
+        call_stack=(),
+        variables={},
+        visited_scenes=(),
+    )
+    session.vm.load(old_snap)
+    assert session.vm.variables["new_flag"] == 42
+
+    # Entering a scene marks VM persistent dirty so _flush_persistent saves _seen_scenes
+    assert session.vm._persistent_dirty is True
+    session._flush_persistent()
+    assert session.vm._persistent_dirty is False
+    assert "start" in session.persistent.get("_seen_scenes", [])

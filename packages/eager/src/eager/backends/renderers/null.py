@@ -7,7 +7,7 @@ from typing import Any, Protocol
 from eager.backends.types import RenderItem
 from eager.core.types import BLACK, WHITE, Color
 
-__all__ = ["NullRenderBackend", "NullRenderer"]
+__all__ = ["NullRenderer"]
 
 
 class _CompositorLike(Protocol):
@@ -186,6 +186,3 @@ class NullRenderer:
         return (
             f"NullRenderer(frame_count={self.frame_count}, last_frame_items={len(self.last_frame)})"
         )
-
-
-NullRenderBackend = NullRenderer

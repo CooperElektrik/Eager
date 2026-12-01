@@ -346,7 +346,7 @@ class TransitionKind(str, Enum):
 
 
 class EagerCoreError(Exception):
-    """Base exception for all errors raised within eager-core."""
+    """Base exception for all errors raised within eager.core."""
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         super().__init__(*args)

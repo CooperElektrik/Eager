@@ -39,10 +39,9 @@ def _prompt_confirm(
     session: GameSessionProtocol | None, message: str, on_confirm: Callable[[], None]
 ) -> None:
     """Show ConfirmModalScreen if registered on ``session.screens``, else execute ``on_confirm``."""
-    screens = getattr(session, "screens", None) if session is not None else None
-    registered = getattr(screens, "screens", None) if screens is not None else None
-    confirm_scr = registered.get("confirm") if isinstance(registered, dict) else None
-    if confirm_scr is not None and hasattr(confirm_scr, "configure") and screens is not None:
+    screens = session.screens if session is not None else None
+    confirm_scr = screens.screens.get("confirm") if screens is not None else None
+    if confirm_scr is not None and screens is not None:
         confirm_scr.configure(message, on_confirm)
         screens.show("confirm", session)
     else:
@@ -53,12 +52,9 @@ def _quit_action(session: GameSessionProtocol | None) -> None:
     def _do_quit() -> None:
         if session is None:
             return
-        if hasattr(session, "handle_input"):
-            from eager.core.events import InputAction
+        from eager.core.events import InputAction
 
-            session.handle_input(InputAction.QUIT)
-        elif hasattr(session, "request_quit"):
-            session.request_quit()
+        session.handle_input(InputAction.QUIT)
 
     _prompt_confirm(session, "Quit the game?", _do_quit)
 
@@ -112,15 +108,12 @@ class TitleScreen(Screen):
             s = self.session
             if s is None:
                 return
-            if getattr(s, "screens", None) is not None:
+            if s.screens is not None:
                 s.screens.hide_all(s)
-            if hasattr(s, "mode"):
-                s.mode = "game"
-            if (
-                getattr(s, "is_finished", False) or bool(getattr(s, "has_started", False))
-            ) and hasattr(s, "restart_story"):
+            s.mode = "game"
+            if s.is_finished or s.has_started:
                 s.restart_story()
-            elif hasattr(s, "advance"):
+            else:
                 s.advance()
 
         items: list[tuple[str, Callable[[], None]]] = [
@@ -167,10 +160,7 @@ class GameMenuScreen(Screen):
         def return_to_title() -> None:
             def _do_return() -> None:
                 if self.session is not None:
-                    if hasattr(self.session, "return_to_title"):
-                        self.session.return_to_title()
-                    elif self.session.screens is not None:
-                        self.session.screens.show("title", self.session)
+                    self.session.return_to_title()
 
             _prompt_confirm(
                 self.session, "Return to Main Menu? Unsaved progress will be lost.", _do_return
@@ -364,10 +354,9 @@ class PreferencesScreen(Screen):
     def _apply_and_save(self, apply: bool = False) -> None:
         if self.session is None:
             return
-        if apply and hasattr(self.session, "apply_preferences"):
+        if apply:
             self.session.apply_preferences()
-        if hasattr(self.session, "save_preferences"):
-            self.session.save_preferences()
+        self.session.save_preferences()
 
     def rebuild_layout(self) -> None:
         """Reconstruct volume sliders, text speed controls, and language buttons."""
@@ -435,7 +424,7 @@ class PreferencesScreen(Screen):
         )
 
         def _toggle_fs() -> None:
-            if self.session is not None and hasattr(self.session, "request_fullscreen"):
+            if self.session is not None:
                 self.session.request_fullscreen()
             elif prefs is not None:
                 prefs.fullscreen = not bool(getattr(prefs, "fullscreen", False))
@@ -452,11 +441,7 @@ class PreferencesScreen(Screen):
             return _cb
 
         cur_locale = str(getattr(prefs, "locale", "en")) if prefs else "en"
-        avail = (
-            list(self.session.available_locales())
-            if self.session is not None and hasattr(self.session, "available_locales")
-            else []
-        )
+        avail = list(self.session.available_locales()) if self.session is not None else []
         avail_locales = avail or ["en"]
 
         def _cycle_locale() -> None:
@@ -467,7 +452,7 @@ class PreferencesScreen(Screen):
                 if cur_locale in avail_locales
                 else avail_locales[0]
             )
-            if self.session is not None and hasattr(self.session, "set_locale"):
+            if self.session is not None:
                 self.session.set_locale(next_loc)
             else:
                 prefs.locale = next_loc
@@ -498,8 +483,7 @@ class PreferencesScreen(Screen):
     def on_exit(self, session: GameSessionProtocol) -> None:
         """Handle preferences screen exit and persist changes to disk."""
         super().on_exit(session)
-        if hasattr(session, "save_preferences") and callable(session.save_preferences):
-            session.save_preferences()
+        session.save_preferences()
 
     def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
         """Render preferences screen controls, labels, and sliders."""
@@ -546,16 +530,7 @@ class HistoryScreen(Screen):
         """Replay recorded voice audio for a backlog entry."""
         if not voice or self.session is None:
             return
-        if hasattr(self.session, "play_voice") and callable(self.session.play_voice):
-            self.session.play_voice(voice)
-        elif hasattr(self.session, "play_audio"):
-            self.session.play_audio("voice", voice)
-        else:
-            audio = getattr(self.session, "audio", None) or getattr(
-                getattr(self.session, "director", None), "audio", None
-            )
-            if audio is not None and hasattr(audio, "play") and callable(audio.play):
-                audio.play("voice", str(voice), loop=False)
+        self.session.play_voice(voice)
 
     def _visible_entries(self) -> tuple[list[Any], list[Any]]:
         backlog = getattr(self.session, "backlog", None) if self.session is not None else None
@@ -686,8 +661,8 @@ class HistoryScreen(Screen):
             curr_y += max(step_y, min(len(lines), 3) * line_h + self.sy(15.0))
 
         for unused_btn in voice_btns[v_idx:]:
-            if unused_btn in self.buttons:
-                self.buttons.remove(unused_btn)
+            unused_btn.enabled = False
+            unused_btn.hovered = False
         _draw_std_buttons(self, backend)
 
 
@@ -842,7 +817,7 @@ class ExtrasScreen(Screen):
 
                 def _replay_scene(sid: str) -> Callable[[], None]:
                     def _replay() -> None:
-                        if self.session is not None and hasattr(self.session, "replay_scene"):
+                        if self.session is not None:
                             self.session.replay_scene(sid)
 
                     return _replay

@@ -141,10 +141,11 @@ def test_audio_rollback_paused_state() -> None:
     mixer.pause("music")
     saved = mixer.save_state()
 
-    mixer2 = AudioMixer(backend=backend)
+    backend2 = NullAudioBackend()
+    mixer2 = AudioMixer(backend=backend2)
     mixer2.load_state(saved)
     assert mixer2.channels["music"].is_paused
-    pause_calls = [c for c in backend.calls if c[0] == "pause" and c[1] == "music"]
+    pause_calls = [c for c in backend2.calls if c[0] == "pause" and c[1] == "music"]
     assert len(pause_calls) >= 1
 
 
@@ -299,3 +300,29 @@ def test_audio_mixer_channel_aliases_and_fade_lifecycle() -> None:
         c for c in backend.calls[calls_before_load:] if c[0] == "set_volume" and c[1] == "music"
     ]
     assert vol_calls and vol_calls[-1][2] == pytest.approx(0.4 * 0.5 * 0.25)
+
+
+def test_audio_crossfade_and_voice_ducking() -> None:
+    backend = NullAudioBackend()
+    mixer = AudioMixer(backend=backend)
+    mixer.play("music", "track_a", loop=True)
+    assert mixer.is_playing("music")
+
+    mixer.crossfade_bgm("track_b", duration=1.0)
+    assert mixer.is_playing("music_xfade")
+    mixer.update(1.1)
+    assert not mixer.is_playing("music")
+    assert mixer.is_playing("music_xfade")
+
+    mixer.play("voice", "line_01", loop=False)
+    mixer.update(0.5)
+    assert mixer._duck_level < 0.8
+
+    # Second crossfade must fade out music_xfade and fade in music
+    mixer.crossfade_bgm("track_c", duration=1.0)
+    assert mixer.is_playing("music")
+    assert mixer.is_playing("music_xfade")
+    assert mixer.channels["music_xfade"].stop_on_fade_complete is True
+    mixer.update(1.1)
+    assert mixer.is_playing("music")
+    assert not mixer.is_playing("music_xfade")

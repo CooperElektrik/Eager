@@ -1,47 +1,38 @@
-"""Tests for PygletAudioBackend and MiniaudioAudioBackend."""
+"""Tests for PygletAudioBackend."""
 
 from __future__ import annotations
 
-import os
-import tempfile
 import wave
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 
-if TYPE_CHECKING:
-    from collections.abc import Generator
 
-
-def _create_dummy_wav(path: str, duration_sec: float = 0.5, sample_rate: int = 44100) -> None:
+def _create_dummy_wav(
+    path: Path,
+    *,
+    channels: int = 2,
+    duration_sec: float = 0.5,
+    sample_rate: int = 44100,
+) -> Path:
     """Create a short dummy valid WAV file."""
-    with wave.open(path, "wb") as wf:
-        wf.setnchannels(2)
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(channels)
         wf.setsampwidth(2)  # 16-bit
         wf.setframerate(sample_rate)
         num_frames = int(duration_sec * sample_rate)
-        # Write zeros/silence
-        wf.writeframes(b"\x00" * (num_frames * 4))
+        wf.writeframes(b"\x00" * (num_frames * channels * 2))
+    return path
 
 
-class TestHardwareAudioBackends:
-    tmp_dir: tempfile.TemporaryDirectory[str]  # pyright: ignore[reportUninitializedInstanceVariable]
-    wav_path: str  # pyright: ignore[reportUninitializedInstanceVariable]
+def test_pyglet_audio_backend(tmp_path: Path) -> None:
+    pytest.importorskip("pyglet")
+    from eager.backends.audio.pyglet import PygletAudioBackend
 
-    @pytest.fixture(autouse=True)
-    def setup_teardown(self) -> Generator[None, None, None]:
-        self.tmp_dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.wav_path = os.path.join(self.tmp_dir.name, "test.wav")
-        _create_dummy_wav(self.wav_path)
-        yield
-        self.tmp_dir.cleanup()
-
-    def test_pyglet_audio_backend(self) -> None:
-        pytest.importorskip("pyglet")
-        from eager.backends.audio.pyglet import PygletAudioBackend
-
-        backend = PygletAudioBackend()
-        backend.play("music", self.wav_path, loop=True, volume=0.8, loop_start=0.1, loop_end=0.4)
+    wav_path = str(_create_dummy_wav(tmp_path / "test.wav"))
+    backend = PygletAudioBackend()
+    try:
+        backend.play("music", wav_path, loop=True, volume=0.8, loop_start=0.1, loop_end=0.4)
         assert backend.is_playing("music")
 
         backend.set_volume("music", 0.5)
@@ -52,5 +43,28 @@ class TestHardwareAudioBackends:
 
         backend.stop("music")
         assert not backend.is_playing("music")
-
+    finally:
         backend.shutdown()
+
+
+def test_pyglet_audio_backend_static_source_caching(tmp_path: Path) -> None:
+    """Verify short sound effects (sfx) cache StaticSource instances."""
+    pytest.importorskip("pyglet")
+    from eager.backends.audio.pyglet import PygletAudioBackend
+
+    audio_dir = tmp_path / "audio"
+    audio_dir.mkdir(parents=True)
+    wav_file = _create_dummy_wav(audio_dir / "sfx.wav", channels=1, duration_sec=0.1)
+
+    backend = PygletAudioBackend()
+    try:
+        backend.play("sfx", str(wav_file), loop=False)
+        assert str(wav_file) in backend._static_sources
+        cached_source = backend._static_sources[str(wav_file)]
+
+        # Second play of the same sfx should reuse the cached source
+        backend.play("sfx", str(wav_file), loop=False)
+        assert backend._static_sources[str(wav_file)] is cached_source
+    finally:
+        backend.shutdown()
+        assert len(backend._static_sources) == 0

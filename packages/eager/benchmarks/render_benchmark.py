@@ -1,6 +1,6 @@
-"""Comprehensive unbounded-FPS benchmark suite for Eager-Graphics rendering backends.
+"""Comprehensive unbounded-FPS benchmark suite for Eager rendering backends.
 
-Benchmarks each rendering backend (NullRenderer, PILRenderer, PygletRenderer)
+Benchmarks each rendering backend (NullRenderer, PygletRenderer)
 across realistic visual novel workloads (static scene, dynamic
 animations, scene crossfades, branching choice menus, text reveal progression,
 and heavy multi-character stress scenes) for 5k frames at unbounded FPS.
@@ -23,17 +23,17 @@ Architecture:
 Usage::
 
     # Run default 5k frames benchmark across all available backends & scenarios
-    python packages/eager-graphics/benchmarks/render_benchmark.py
+    python packages/eager/benchmarks/render_benchmark.py
 
     # Run a specific backend and scenario for 5000 frames
-    python packages/eager-graphics/benchmarks/render_benchmark.py -b pyglet -s static -n 5000
+    python packages/eager/benchmarks/render_benchmark.py -b pyglet -s static -n 5000
 
     # Compare Pyglet vs PIL on dynamic scene
-    python packages/eager-graphics/benchmarks/render_benchmark.py -b pyglet -b pil -s dynamic
+    python packages/eager/benchmarks/render_benchmark.py -b pyglet -b pil -s dynamic
 
     # Output JSON or Markdown
-    python packages/eager-graphics/benchmarks/render_benchmark.py --markdown
-    python packages/eager-graphics/benchmarks/render_benchmark.py --json-file results.json
+    python packages/eager/benchmarks/render_benchmark.py --markdown
+    python packages/eager/benchmarks/render_benchmark.py --json-file results.json
 """
 
 from __future__ import annotations
@@ -54,10 +54,9 @@ from typing import Any
 # Ensure workspace packages are in sys.path when invoked directly
 _THIS_DIR = Path(__file__).resolve().parent
 _REPO_ROOT = _THIS_DIR.parents[2]
-for _pkg in ("eager-core", "eager-script", "eager-runtime", "eager-graphics"):
-    _pkg_src = _REPO_ROOT / "packages" / _pkg / "src"
-    if _pkg_src.is_dir() and str(_pkg_src) not in sys.path:
-        sys.path.insert(0, str(_pkg_src))
+_pkg_src = _REPO_ROOT / "packages" / "eager" / "src"
+if _pkg_src.is_dir() and str(_pkg_src) not in sys.path:
+    sys.path.insert(0, str(_pkg_src))
 
 from eager.core.events import ChoiceOption, ChoicePromptEvent
 from eager.core.state import UIState

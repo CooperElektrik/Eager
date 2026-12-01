@@ -116,11 +116,11 @@ modules = [
 ]
 
 [[tool.importlinter.contracts]]
-name = "eager.script expr and hooks are mutually independent"
+name = "eager.script.expr and eager.core.hooks are mutually independent"
 type = "independence"
 modules = [
     "eager.script.expr",
-    "eager.script.hooks",
+    "eager.core.hooks",
 ]
 
 [tool.basedpyright]

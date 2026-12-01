@@ -1,6 +1,10 @@
+import shutil
 from pathlib import Path
 
+import pytest
+
 from eager.core.storage import atomic_write_json, get_default_save_dir, safe_read_json
+from eager.core.types import StorageError
 
 
 def test_atomic_write_and_safe_read(tmp_path: Path):
@@ -14,16 +18,23 @@ def test_atomic_write_and_safe_read(tmp_path: Path):
     assert loaded == data
 
 
+def test_storage_error_on_non_serializable(tmp_path: Path):
+    target = tmp_path / "bad.json"
+    with pytest.raises(StorageError, match="Failed to serialize data"):
+        atomic_write_json(target, object())
+
+
 def test_safe_read_missing_or_corrupt(tmp_path: Path):
     missing = tmp_path / "missing.json"
     assert safe_read_json(missing, default={"empty": True}) == {"empty": True}
 
     corrupt = tmp_path / "corrupt.json"
     corrupt.write_text("{bad json!", encoding="utf-8")
-    assert safe_read_json(corrupt, default=None) is None
+    assert safe_read_json(corrupt, default=None, backup_corrupt=False) is None
+    assert not (tmp_path / "corrupt.json.corrupt.bak").exists()
 
 
-def test_get_default_save_dir(monkeypatch, tmp_path: Path):
+def test_get_default_save_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     save_dir = get_default_save_dir("my_game")
     assert save_dir == tmp_path / "eager" / "my_game"
@@ -46,21 +57,11 @@ def test_safe_read_json_corrupt_creates_backup(tmp_path: Path):
     assert corrupt_file.read_text(encoding="utf-8") == corrupt_content
 
 
-def test_safe_read_json_corrupt_without_backup_creates_no_file(tmp_path: Path):
-    corrupt_file = tmp_path / "save_slot_2.json"
-    corrupt_file.write_text("invalid json!", encoding="utf-8")
-
-    expected_bak = tmp_path / "save_slot_2.json.corrupt.bak"
-    result = safe_read_json(corrupt_file, default=None, backup_corrupt=False)
-    assert result is None
-    assert not expected_bak.exists()
-
-
-def test_safe_read_json_corrupt_backup_os_error_resilience(tmp_path: Path, monkeypatch):
+def test_safe_read_json_corrupt_backup_os_error_resilience(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     corrupt_file = tmp_path / "save_slot_3.json"
     corrupt_file.write_text("{bad json!", encoding="utf-8")
-
-    import shutil
 
     def mock_copy2_failure(src: object, dst: object):
         raise OSError("Permission denied")
@@ -82,11 +83,7 @@ def test_safe_read_json_valid_does_not_create_backup(tmp_path: Path):
     assert not expected_bak.exists()
 
 
-def test_get_default_save_dir_rejects_traversal(monkeypatch, tmp_path: Path):
-    import pytest
-
-    from eager.core.types import StorageError
-
+def test_get_default_save_dir_rejects_traversal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     for bad_name in ("", ".", "..", "../evil", "a/b", "a\\b", "/tmp/evil"):
         with pytest.raises(StorageError):

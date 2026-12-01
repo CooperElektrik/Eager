@@ -6,10 +6,7 @@ import json
 from pathlib import Path
 
 import eager.script
-from eager.core import PersistentData, Preferences
-from eager.core.saves import SaveData, SaveManager
 from eager.session import GameSession
-from eager.vm.runtime import PCG32
 
 _GOLDEN_SCRIPT = """\
 @character alice "Alice"
@@ -51,32 +48,40 @@ _GOLDEN_SAVE = {
             "preamble_done": True,
         },
         "visual": {
-            "layers": {
-                "background": {
-                    "name": "background",
-                    "z_order": 0,
-                    "visible": True,
-                    "opacity": 1.0,
-                    "elements": {
-                        "bg_main": {
-                            "element_id": "bg_main",
-                            "state": {
-                                "asset_id": "bg/forest",
-                                "position": {"x": 0.0, "y": 0.0},
-                                "anchor": "top_left",
-                                "opacity": 1.0,
-                                "scale": {"x": 1.0, "y": 1.0},
-                                "rotation": 0.0,
-                                "tint": {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0},
-                                "visible": True,
-                                "flip_h": False,
-                                "flip_v": False,
-                                "z_index": 0,
+            "compositor": {
+                "stage": {
+                    "layers": {
+                        "background": {
+                            "name": "background",
+                            "z_order": 0,
+                            "visible": True,
+                            "opacity": 1.0,
+                            "elements": {
+                                "bg_main": {
+                                    "element_id": "bg_main",
+                                    "state": {
+                                        "asset_id": "bg/forest",
+                                        "position": {"x": 0.0, "y": 0.0},
+                                        "anchor": "top_left",
+                                        "opacity": 1.0,
+                                        "scale": {"x": 1.0, "y": 1.0},
+                                        "rotation": 0.0,
+                                        "tint": {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0},
+                                        "visible": True,
+                                        "flip_h": False,
+                                        "flip_v": False,
+                                        "z_index": 0,
+                                    },
+                                }
                             },
-                        }
+                        },
                     },
                 },
+                "virtual_width": 1920,
+                "virtual_height": 1080,
+                "camera": {"x": 0.0, "y": 0.0, "zoom": 1.0},
             },
+            "scene_backgrounds": {},
         },
         "audio": {
             "master_volume": 1.0,
@@ -129,41 +134,15 @@ def test_golden_v2_save_roundtrip(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    mgr = SaveManager(save_dir)
-    cp = mgr.load_slot("golden_slot")
-    assert cp is not None
-    assert cp.story["variables"] == {"score": 10, "flag": False}
-    assert cp.story["rng_state"] == [1234567890123456789, 1442695040888963407]
-
-    rng = PCG32()
-    rng.setstate(cp.story["rng_state"])
-    expected_roll = rng.randint(1, 1000000)
-
     session = GameSession(eager.script.parse_graph(_GOLDEN_SCRIPT), save_dir=save_dir)
     assert session.load_game("golden_slot") is True
     assert session.vm.get_variable("score") == 10
     assert session.vm.get_variable("flag") is False
-    assert session.vm._rng.randint(1, 1000000) == expected_roll
-    assert (
-        cp.visual["layers"]["background"]["elements"]["bg_main"]["state"]["asset_id"] == "bg/forest"
-    )
+    assert session.vm.save().rng_state == [1234567890123456789, 1442695040888963407]
+    bg_items = [item for item in session.compositor.render_list() if item.layer == "background"]
+    assert len(bg_items) == 1
+    assert bg_items[0].asset_id == "bg/forest"
     assert session.audio.channels["music"].current_asset == "theme"
     assert session.audio.channels["music"].volume == 0.5
-    assert session.stage.ui_state.text == "Hello, world!"
+    assert session.director.ui_state.text == "Hello, world!"
     assert session.checkpoints.depth >= 1
-
-    # Verify PersistentData and Preferences roundtrip
-    pers = PersistentData(save_dir / "persistent.json")
-    pers.load()
-    assert "start:3" in pers.seen_beats
-    assert pers.globals["runs"] == 2
-    prefs = Preferences.load(save_dir / "preferences.json")
-    assert prefs.text_speed == 60.0
-    assert prefs.master_volume == 0.8
-
-    # Verify SaveData.from_dict / to_dict preserves v2 keys
-    sd = SaveData.from_dict(_GOLDEN_SAVE)
-    dumped = sd.to_dict()
-    assert dumped["version"] == 2
-    assert dumped["metadata"]["slot_name"] == "golden_slot"
-    assert dumped["checkpoint"]["story"]["rng_state"] == [1234567890123456789, 1442695040888963407]

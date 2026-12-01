@@ -1,6 +1,10 @@
 """Tests for the screenplay hook argument parser."""
 
-from eager.script import HookArgs, parse_hook_args
+from __future__ import annotations
+
+import pytest
+
+from eager.core.hooks import HookArgs, parse_hook_args
 
 
 def test_parse_empty_hooks() -> None:
@@ -38,3 +42,18 @@ def test_parse_quoted_strings() -> None:
     assert args.positional == ("grand castle gate",)
     assert args.with_ == "smooth crossfade"
     assert args.get_float("duration") == 2.0
+
+
+def test_hook_args_parse_contextual_opt_out_and_typed_helpers() -> None:
+    raw = 'talk to merchant 42 3.5 yes tags="rpg,shop, boss"'
+    args = parse_hook_args(raw, parse_contextual=False)
+    assert args.raw == raw
+    assert args.to is None
+    assert args.positional == ("talk", "to", "merchant", "42", "3.5", "yes")
+    assert args.get_pos_str(0) == "talk"
+    assert args.get_pos_str(10, "fallback") == "fallback"
+    assert args.get_pos_int(3) == 42
+    assert args.get_pos_float(4) == pytest.approx(3.5)
+    assert args.get_pos_bool(5) is True
+    assert args.get_list("tags") == ["rpg", "shop", "boss"]
+    assert args.get_list("missing") == []

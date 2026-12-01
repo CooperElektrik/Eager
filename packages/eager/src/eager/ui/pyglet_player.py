@@ -62,10 +62,9 @@ class PygletPlayer(pyglet.window.Window):
         )
         if getattr(session, "overlay", None) is not None:
             session.overlay.set_viewport(width, height)
-        if hasattr(session, "set_window_hooks"):
-            session.set_window_hooks(
-                on_quit=self._on_session_quit, on_fullscreen=self.toggle_fullscreen
-            )
+        session.set_window_hooks(
+            on_quit=self._on_session_quit, on_fullscreen=self.toggle_fullscreen
+        )
         if visible:
             self.set_visible(True)
         screens = getattr(session, "screens", None)
@@ -114,10 +113,9 @@ class PygletPlayer(pyglet.window.Window):
         self._fullscreen_toggle_failed = False
         try:
             self.set_fullscreen(not self.fullscreen)
-            if hasattr(self.session, "preferences") and self.session.preferences is not None:
+            if self.session.preferences is not None:
                 self.session.preferences.fullscreen = bool(self.fullscreen)
-                if hasattr(self.session, "save_preferences"):
-                    self.session.save_preferences()
+                self.session.save_preferences()
         except Exception:  # noqa: BLE001
             self._fullscreen_toggle_failed = True
 
@@ -126,7 +124,7 @@ class PygletPlayer(pyglet.window.Window):
         if getattr(self.session, "overlay", None) is not None:
             self.session.overlay.set_viewport(width, height)
         screens = getattr(self.session, "screens", None)
-        if screens is not None and hasattr(screens, "set_viewport"):
+        if screens is not None:
             screens.set_viewport(width, height)
         if getattr(self, "renderer", None) is not None:
             self.renderer.on_resize(width, height)
@@ -142,11 +140,11 @@ class PygletPlayer(pyglet.window.Window):
         try:
             if not getattr(self, "_quit_dispatched", False):
                 self._quit_dispatched = True
-                if self.session is not None and hasattr(self.session, "request_quit"):
+                if self.session is not None:
                     self.session.request_quit()
         finally:
             pyglet.clock.unschedule(self.tick)
-            if self.session is not None and hasattr(self.session, "set_window_hooks"):
+            if self.session is not None:
                 self.session.set_window_hooks(on_quit=None, on_fullscreen=None)
             audio = getattr(self.session, "audio", None)
             if audio is not None:

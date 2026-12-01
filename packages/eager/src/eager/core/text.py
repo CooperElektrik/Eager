@@ -295,7 +295,7 @@ def _get_font_family(measure: Any, font_family: str | None = None) -> str:
         if hasattr(b, "_ui_font_name") and callable(b._ui_font_name):
             try:
                 return str(b._ui_font_name())
-            except Exception:
+            except (AttributeError, TypeError, ValueError, RuntimeError):
                 pass
         for attr in ("font_family", "font_name"):
             if hasattr(b, attr):

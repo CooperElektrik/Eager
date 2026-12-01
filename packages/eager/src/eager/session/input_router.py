@@ -19,11 +19,17 @@ class InputRouter:
     def __init__(self, session: GameSession) -> None:
         self.session = session
 
+    @staticmethod
+    def _toggle_attr(obj: Any, attr: str) -> bool:
+        val = not getattr(obj, attr)
+        setattr(obj, attr, val)
+        return val
+
     def _handle_quick_action(self, action_name: str) -> Any:
         dispatch: dict[str, Callable[[], Any]] = {
             "log": lambda: self.session.screens.show("history", self.session),
-            "skip": lambda: self.session._toggle_attr("skip_mode"),
-            "auto": lambda: self.session._toggle_attr("auto_mode"),
+            "skip": lambda: self._toggle_attr(self.session.pacer, "skip_mode"),
+            "auto": lambda: self._toggle_attr(self.session.pacer, "auto_mode"),
             "save": lambda: self.session.screens.show("save", self.session),
             "load": lambda: self.session.screens.show("load", self.session),
             "quicksave": self.session.quicksave,
@@ -37,13 +43,10 @@ class InputRouter:
         if action == InputAction.QUIT:
             return self.session.request_quit()
         if action == InputAction.SKIP_RELEASE:
-            self.session.skip_mode = False
+            self.session.pacer.skip_mode = False
             return True
         if action in (InputAction.GAME_MENU, InputAction.CANCEL):
-            if hasattr(self.session.screens, "cancel"):
-                return self.session.screens.cancel(self.session)
-            self.session.screens.hide(self.session)
-            return True
+            return self.session.screens.cancel(self.session)
         active = self.session.screens.active_screen
         if action == InputAction.SCROLL:
             dy = float(payload.get("dy", 0.0))
@@ -55,20 +58,18 @@ class InputRouter:
             if callable(fn := getattr(active, "scroll_up", None)):
                 fn()
                 return True
-            if hasattr(self.session.screens, "handle_key"):
-                return self.session.screens.handle_key("nav_up", self.session)
+            return self.session.screens.handle_key("nav_up", self.session)
         if action == InputAction.NAV_DOWN:
             if callable(fn := getattr(active, "scroll_down", None)):
                 fn()
                 return True
-            if hasattr(self.session.screens, "handle_key"):
-                return self.session.screens.handle_key("nav_down", self.session)
+            return self.session.screens.handle_key("nav_down", self.session)
         nav_key = {
             InputAction.NAV_LEFT: "left",
             InputAction.NAV_RIGHT: "right",
             InputAction.CONFIRM: "confirm",
         }.get(action)
-        if nav_key and hasattr(self.session.screens, "handle_key"):
+        if nav_key:
             return self.session.screens.handle_key(nav_key, self.session)
         if action == InputAction.POINTER_RELEASE:
             fn = getattr(self.session.screens, "handle_mouse_release", None)
@@ -85,20 +86,14 @@ class InputRouter:
             )
         if action == InputAction.SCREENSHOT:
             return self.session.take_screenshot(**payload)
-        if hasattr(self.session.screens, "handle_key"):
-            return self.session.screens.handle_key(payload.get("key") or str(action.value), self.session)
-        return None
+        return self.session.screens.handle_key(payload.get("key") or str(action.value), self.session)
 
     def _handle_choice_nav_input(self, action: InputAction) -> tuple[bool, Any]:
         if self.session.active_choice_prompt is None:
             return False, None
         opts = self.session.active_choice_prompt.options
         enabled = [i for i, opt in enumerate(opts) if opt.enabled]
-        cur = (
-            self.session.overlay.get_selected_choice()
-            if hasattr(self.session.overlay, "get_selected_choice")
-            else None
-        )
+        cur = self.session.overlay.get_selected_choice()
         if action in (InputAction.NAV_UP, InputAction.NAV_DOWN) and enabled:
             step = -1 if action == InputAction.NAV_UP else 1
             new_idx = (
@@ -106,12 +101,10 @@ class InputRouter:
                 if cur in enabled
                 else enabled[-1 if step < 0 else 0]
             )
-            if hasattr(self.session.overlay, "set_selected_choice"):
-                self.session.overlay.set_selected_choice(new_idx)
+            self.session.overlay.set_selected_choice(new_idx)
             return True, True
         if action in (InputAction.ADVANCE, InputAction.CONFIRM) and cur is not None:
-            if hasattr(self.session.overlay, "set_selected_choice"):
-                self.session.overlay.set_selected_choice(None)
+            self.session.overlay.set_selected_choice(None)
             return True, (self.session.choose(cur) if 0 <= cur < len(opts) and opts[cur].enabled else False)
         return False, None
 
@@ -124,7 +117,7 @@ class InputRouter:
         if self.session.active_choice_prompt is not None:
             idx = self.session.overlay.hit_test_choice(x, y)
             return self.session.choose(idx) if idx is not None else None
-        if self.session._complete_text_reveal():
+        if self.session.pacer.complete_text_reveal(self.session.director):
             return True
         if self.session.is_finished:
             return self.session.return_to_title()
@@ -138,24 +131,14 @@ class InputRouter:
         changed = False
         if self.session.active_choice_prompt is not None:
             idx = self.session.overlay.hit_test_choice(x, y)
-            cur = (
-                self.session.overlay.get_selected_choice()
-                if hasattr(self.session.overlay, "get_selected_choice")
-                else None
-            )
+            cur = self.session.overlay.get_selected_choice()
             if cur != idx:
-                if hasattr(self.session.overlay, "set_selected_choice"):
-                    self.session.overlay.set_selected_choice(idx)
+                self.session.overlay.set_selected_choice(idx)
                 changed = True
         qa = self.session.overlay.hit_test_quick_action(x, y)
-        cur_qa = (
-            self.session.overlay.get_hovered_quick_action()
-            if hasattr(self.session.overlay, "get_hovered_quick_action")
-            else None
-        )
+        cur_qa = self.session.overlay.get_hovered_quick_action()
         if cur_qa != qa:
-            if hasattr(self.session.overlay, "set_hovered_quick_action"):
-                self.session.overlay.set_hovered_quick_action(qa)
+            self.session.overlay.set_hovered_quick_action(qa)
             changed = True
         return changed
 
@@ -203,7 +186,7 @@ class InputRouter:
             if handled:
                 return result
         if action in (InputAction.ADVANCE, InputAction.CONFIRM):
-            if self.session._complete_text_reveal():
+            if self.session.pacer.complete_text_reveal(self.session.director):
                 return True
             if self.session.is_finished:
                 return self.session.return_to_title()
@@ -216,17 +199,17 @@ class InputRouter:
             idx = payload.get("index")
             return self.session.choose(idx) if idx is not None else None
         simple: dict[InputAction, Callable[[], Any]] = {
-            InputAction.HIDE_UI: lambda: self.session._toggle_attr("ui_hidden"),
-            InputAction.SKIP_TOGGLE: lambda: self.session._toggle_attr("skip_mode"),
-            InputAction.SKIP_HOLD: lambda: setattr(self, "skip_mode", True) or True,
-            InputAction.SKIP_RELEASE: lambda: setattr(self, "skip_mode", False) or True,
-            InputAction.AUTO_TOGGLE: lambda: self.session._toggle_attr("auto_mode"),
+            InputAction.HIDE_UI: lambda: self._toggle_attr(self.session, "ui_hidden"),
+            InputAction.SKIP_TOGGLE: lambda: self._toggle_attr(self.session.pacer, "skip_mode"),
+            InputAction.SKIP_HOLD: lambda: setattr(self.session.pacer, "skip_mode", True) or True,
+            InputAction.SKIP_RELEASE: lambda: (
+                setattr(self.session.pacer, "skip_mode", False) or True
+            ),
+            InputAction.AUTO_TOGGLE: lambda: self._toggle_attr(self.session.pacer, "auto_mode"),
             InputAction.QUICK_SAVE: self.session.quicksave,
             InputAction.QUICK_LOAD: self.session.quickload,
             InputAction.GAME_MENU: lambda: self.session.screens.show(
-                "game_menu"
-                if hasattr(self.session.screens, "screens") and "game_menu" in self.session.screens.screens
-                else "save",
+                "game_menu" if "game_menu" in self.session.screens.screens else "save",
                 self.session,
             ),
             InputAction.HISTORY: lambda: self.session.screens.show("history", self.session),

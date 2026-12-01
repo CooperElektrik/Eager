@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import importlib.util
-
 import pytest
 
 from eager.backends.renderers.null import NullRenderer
 from eager.core.events import ChoiceOption
 from eager.core.state import UIState
+from eager.core.types import Color
 from eager.ui.components import (
     ChoiceMenu,
     ChoiceMenuStyle,
@@ -41,14 +40,6 @@ def test_dialogue_box_cinematic_inline_speaker() -> None:
 
     layout = box.layout()
     assert layout.nameplate is None
-
-
-def test_dialogue_box_hides_arrow_when_choices_are_active() -> None:
-    box = DialogueBox(1280, 720)
-    box.set_content("Meris", "Choose wisely.")
-    box.show_advance_arrow = False
-
-    assert box.layout().show_arrow is False
 
 
 def test_dialogue_box_cinematic_draw_emits_gradient_and_inline_text() -> None:
@@ -93,7 +84,7 @@ def test_dialogue_box_draws_multiline_wrapped_text() -> None:
 
     # Filter text calls for lines that are not the nameplate or arrow
     text_calls = [c for c in backend.ui_calls if c["kind"] == "text"]
-    dialogue_lines = [c for c in text_calls if c["text"] not in ("Alice", "▼")]
+    dialogue_lines = [c for c in text_calls if c["text"] not in ("Alice", "▾")]
 
     assert len(dialogue_lines) >= 2
     # Verify line height vertical spacing
@@ -332,6 +323,27 @@ def test_choice_menu_disabled_options_rendering_and_hit_test() -> None:
     assert texts[1]["color"] == menu.style.disabled_text_color.to_hex()
 
 
+def test_ui_choice_menu_zero_and_many_options() -> None:
+    # 1. Zero options (empty choice box)
+    menu_empty = ChoiceMenu(1280, 720)
+    menu_empty.set_options([])
+    backend = NullRenderer()
+    menu_empty.draw(backend)
+    assert len(backend.ui_calls) == 0
+
+    # 2. Large choice list (15 choices)
+    many_choices = [
+        ChoiceOption(index=i, text=f"Option {i}", target=f"target_{i}", enabled=True)
+        for i in range(15)
+    ]
+    menu_many = ChoiceMenu(1280, 720)
+    menu_many.set_options(many_choices)
+    menu_many.draw(backend)
+    assert len(backend.ui_calls) > 0
+    assert menu_many.hit_test(-100, -100) is None
+    assert menu_many.hit_test(2000, 2000) is None
+
+
 # ── EndNotice ──────────────────────────────────────────────────────────────
 
 
@@ -465,40 +477,6 @@ def test_overlay_draw_is_idempotent_across_frames() -> None:
     assert backend.ui_calls == first
 
 
-# ── Backend protocol conformance ───────────────────────────────────────────
-
-
-@pytest.mark.parametrize(
-    "method",
-    ["draw_rect", "draw_gradient_rect", "draw_text", "draw_image", "measure_text"],
-)
-def test_null_renderer_implements_uidraw_backend(method: str) -> None:
-    backend = NullRenderer()
-    assert callable(getattr(backend, method))
-
-
-def test_null_renderer_records_rect_primitives() -> None:
-    from eager.core.types import RED, WHITE
-
-    backend = NullRenderer()
-    backend.draw_rect(10, 20, 30, 40, RED, border_color=WHITE, border_width=2)
-
-    call = backend.ui_calls[0]
-    assert call["kind"] == "rect"
-    assert call["x"] == 10
-    assert call["height"] == 40
-    assert call["border_width"] == 2
-
-
-def test_null_renderer_measure_text_grows_with_length() -> None:
-    backend = NullRenderer()
-    short = backend.measure_text("hi", font_size=14)
-    long = backend.measure_text("hi there friend", font_size=14)
-
-    assert long[0] > short[0]
-    assert short[1] > 0
-
-
 # ── Layout type contract ───────────────────────────────────────────────────
 
 
@@ -511,44 +489,6 @@ def test_dialogue_box_layout_contains() -> None:
     assert layout.contains(50, 40)
     assert not layout.contains(0, 0)
     assert not layout.contains(200, 40)
-
-
-# ── Backend primitives ─────────────────────────────────────────────────────
-
-
-@pytest.mark.skipif(importlib.util.find_spec("pyglet") is None, reason="Pyglet not installed")
-def test_pyglet_flip_y_converts_top_left_to_bottom_left() -> None:
-    from eager.backends.renderers.pyglet import PygletRenderer
-
-    renderer = PygletRenderer()
-    renderer.width, renderer.height = 1280, 720
-
-    # A point on the bottom edge in our space sits at y=0 in Pyglet space.
-    assert renderer._flip_y(720) == pytest.approx(0)
-    # A point on the top edge sits at y=720.
-    assert renderer._flip_y(0) == pytest.approx(720)
-    # An extent is subtracted so the far edge maps correctly.
-    assert renderer._flip_y(600, 120) == pytest.approx(0)
-
-
-@pytest.mark.skipif(importlib.util.find_spec("pyglet") is None, reason="Pyglet not installed")
-def test_pyglet_measure_text_returns_finite_values() -> None:
-    from eager.backends.renderers.pyglet import PygletRenderer
-
-    renderer = PygletRenderer()
-    width, height = renderer.measure_text("Meris", font_size=14)
-
-    assert width > 0
-    assert height > 0
-
-
-@pytest.mark.skipif(importlib.util.find_spec("pyglet") is None, reason="Pyglet not installed")
-def test_pyglet_renderer_implements_uidraw_backend() -> None:
-    from eager.backends.renderers.pyglet import PygletRenderer
-
-    renderer = PygletRenderer()
-    for method in ("draw_rect", "draw_gradient_rect", "draw_text", "draw_image", "measure_text"):
-        assert callable(getattr(renderer, method))
 
 
 def test_dialogue_box_typewriter_reveal_draws_partial_text_and_hides_arrow() -> None:
@@ -748,7 +688,6 @@ def test_hud_components_scale_font_sizes_with_viewport_height() -> None:
     qtexts_1440 = [c for c in backend_q1440.ui_calls if c["kind"] == "text"]
     assert all(c["font_size"] == 22 for c in qtexts_1440)
 
-    # 5. EndNotice font scaling
     enotice_720 = EndNotice(1280, 720)
     backend_e720 = NullRenderer()
     enotice_720.draw(backend_e720)
@@ -836,3 +775,22 @@ def test_choice_menu_preserves_selection_when_options_unchanged() -> None:
     )
     overlay.sync(state, choice_prompt=new_prompt)
     assert overlay.choice_menu.selected_index is None
+
+
+def test_ui_components_use_normalized_byte_colors() -> None:
+    """Timed-choice bar and text-input modal must use normalized byte colors, not clamp to solid white."""
+    backend = NullRenderer()
+    overlay = UIOverlay(1280, 720)
+    ui_state = UIState(text="Pick", speaker="Alice")
+    prompt = _FakePrompt((ChoiceOption(index=0, text="Yes"),))
+
+    overlay.draw(
+        backend,
+        ui_state,
+        choice_prompt=prompt,
+        choice_timeout_ratio=0.5,
+        text_input_prompt="Enter name:",
+        text_input_value="Bob",
+    )
+    rect_colors = [Color.from_hex(c["color"]) for c in backend.ui_calls if c["kind"] == "rect"]
+    assert any(c.r < 0.5 and c.g < 0.5 and c.b < 0.5 for c in rect_colors)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import logging
+from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Generic, Literal, TypeVar
@@ -21,7 +22,7 @@ except ImportError as err:
     )
     raise ImportError(msg) from err
 
-from eager.backends.types import RenderBackend, RenderItem
+from eager.backends.types import Renderer, RenderItem
 from eager.core.assets import AssetCatalog, validate_asset_path
 from eager.core.layout import LayoutResolver, ViewportTransform
 from eager.core.storage import EMPTY_PNG_1X1
@@ -71,11 +72,27 @@ class _ObjectPool(Generic[T]):
 class PygletAssetResolver:
     """Loads and caches textures from disk, generating procedural placeholders when missing."""
 
-    def __init__(self, asset_dir: str | Path | None = None) -> None:
+    def __init__(self, asset_dir: str | Path | None = None, max_cache_size: int = 128) -> None:
         self.asset_dir = Path(asset_dir) if asset_dir is not None else None
-        self._cache: dict[str, pyglet.image.AbstractImage] = {}
+        self.max_cache_size = max(1, max_cache_size)
+        self._cache: OrderedDict[str, pyglet.image.AbstractImage] = OrderedDict()
         self._catalog = AssetCatalog(self.asset_dir)
         self._cache_generation: int = 0
+
+    def _cache_put(self, key: str, tex: pyglet.image.AbstractImage) -> None:
+        self._cache[key] = tex
+        self._cache.move_to_end(key)
+        while len(self._cache) > self.max_cache_size:
+            evict_key, _ = self._cache.popitem(last=False)
+            if evict_key == "__builtin_color_rect__" and len(self._cache) >= self.max_cache_size:
+                # Re-insert pinned builtin rect and evict the next oldest entry instead
+                pinned = tex if key == "__builtin_color_rect__" else None
+                if pinned is None:
+                    self._cache["__builtin_color_rect__"] = self._cache.get(
+                        "__builtin_color_rect__", tex
+                    )
+                    self._cache.popitem(last=False)
+                break
 
     def clear_cache(self) -> None:
         self._cache.clear()
@@ -103,10 +120,11 @@ class PygletAssetResolver:
     ) -> pyglet.image.AbstractImage:
         """Retrieve texture from cache, load from disk, or generate a solid fallback."""
         if asset_id in self._cache:
+            self._cache.move_to_end(asset_id)
             return self._cache[asset_id]
         if asset_id == "__builtin_color_rect__":
             tex = pyglet.image.ImageData(1, 1, "RGBA", bytes([255, 255, 255, 255]))
-            self._cache[asset_id] = tex
+            self._cache_put(asset_id, tex)
             return tex
         if (
             self.asset_dir is not None
@@ -114,7 +132,7 @@ class PygletAssetResolver:
         ):
             try:
                 tex = self._clamp_texture(pyglet.image.load(str(file_path)).get_texture())
-                self._cache[asset_id] = tex
+                self._cache_put(asset_id, tex)
                 return tex
             except (OSError, ImageDecodeException):
                 pass
@@ -125,7 +143,7 @@ class PygletAssetResolver:
         tex = self._clamp_texture(
             pyglet.image.ImageData(w, h, "RGBA", bytes([48, 56, 72, 255]) * (w * h)).get_texture()
         )
-        self._cache[asset_id] = tex
+        self._cache_put(asset_id, tex)
         return tex
 
     get_image = get_texture
@@ -150,8 +168,8 @@ def _cached_measure_text(
         return (float(font_size) * 0.5 * len(text), float(font_size) * 1.2)
 
 
-class PygletRenderer(RenderBackend):
-    """Pyglet 2D stage renderer implementing RenderBackend and UIDrawBackend protocols."""
+class PygletRenderer(Renderer):
+    """Pyglet 2D stage renderer implementing Renderer and UIDrawBackend protocols."""
 
     def __init__(
         self,
@@ -176,7 +194,10 @@ class PygletRenderer(RenderBackend):
         self._ui_flushed = False
         self._stage_groups: dict[int, Group] = {}
         self._ui_groups: dict[int, Group] = {}
-        self._region_cache: dict[tuple[str, Anchor], pyglet.image.TextureRegion] = {}
+        self._region_cache: OrderedDict[tuple[str, Anchor], pyglet.image.TextureRegion] = (
+            OrderedDict()
+        )
+        self._max_region_cache: int = 256
         self._region_cache_generation: int = 0
 
         self._stage_pool: _ObjectPool[pyglet.sprite.Sprite] = _ObjectPool()
@@ -236,8 +257,8 @@ class PygletRenderer(RenderBackend):
         if self.window is not None:
             try:
                 self.window.set_fullscreen(not self.window.fullscreen)
-            except Exception:
-                pass
+            except (RuntimeError, OSError, AttributeError) as exc:
+                logger.debug("Ignoring fullscreen toggle failure: %s", exc)
 
     def on_resize(self, width: int, height: int) -> None:
         self.width, self.height = width, height
@@ -481,7 +502,7 @@ class PygletRenderer(RenderBackend):
             try:
                 self._video_player.pause()
                 self._video_player.delete()
-            except Exception as exc:
+            except (RuntimeError, OSError, AttributeError) as exc:
                 logger.debug("Ignoring error stopping video player: %s", exc)
             self._video_player = None
 
@@ -500,6 +521,21 @@ class PygletRenderer(RenderBackend):
     def is_video_skippable(self) -> bool:
         return self._video_skippable
 
+    def _compute_video_rect(
+        self, tex_w: float, tex_h: float, win_w: float, win_h: float
+    ) -> tuple[float, float, float, float]:
+        if tex_w <= 0.0 or tex_h <= 0.0 or win_w <= 0.0 or win_h <= 0.0:
+            return (0.0, 0.0, win_w, win_h)
+        if self.scale_mode == ScaleMode.STRETCH:
+            return (0.0, 0.0, win_w, win_h)
+        scale = (
+            max(win_w / tex_w, win_h / tex_h)
+            if self.scale_mode == ScaleMode.CROP
+            else min(win_w / tex_w, win_h / tex_h)
+        )
+        dw, dh = tex_w * scale, tex_h * scale
+        return ((win_w - dw) * 0.5, (win_h - dh) * 0.5, dw, dh)
+
     def draw_video(self) -> bool:
         if not self.is_video_playing():
             return False
@@ -507,7 +543,13 @@ class PygletRenderer(RenderBackend):
             return True
         win_w = float(self.window.width if self.window is not None else self.width)
         win_h = float(self.window.height if self.window is not None else self.height)
-        tex.blit(0, 0, width=win_w, height=win_h)
+        dx, dy, dw, dh = self._compute_video_rect(
+            float(getattr(tex, "width", win_w)),
+            float(getattr(tex, "height", win_h)),
+            win_w,
+            win_h,
+        )
+        tex.blit(dx, dy, width=dw, height=dh)
         return True
 
     def __len__(self) -> int:

@@ -2,25 +2,26 @@
 
 from __future__ import annotations
 
-import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from eager_script_lsp.workspace import WorkspaceIndex
+from eager_script_lsp.features import compute_diagnostics
+from eager_script_lsp.workspace import AssetIndex, WorkspaceIndex
 
 
-def test_workspace_index_multi_file():
-    with tempfile.TemporaryDirectory() as tmpdir:
-        root = Path(tmpdir)
-        (root / "assets" / "bg").mkdir(parents=True)
-        (root / "assets" / "bg" / "classroom_day.png").write_bytes(b"PNG")
-        (root / "assets" / "characters" / "hoshiko").mkdir(parents=True)
-        (root / "assets" / "characters" / "hoshiko" / "smile.png").write_bytes(b"PNG")
+def test_workspace_index_multi_file(
+    tmp_path: Path, make_workspace: Callable[[dict[str, str] | None], WorkspaceIndex]
+) -> None:
+    (tmp_path / "assets" / "bg").mkdir(parents=True)
+    (tmp_path / "assets" / "bg" / "classroom_day.png").write_bytes(b"PNG")
+    (tmp_path / "assets" / "characters" / "hoshiko").mkdir(parents=True)
+    (tmp_path / "assets" / "characters" / "hoshiko" / "smile.png").write_bytes(b"PNG")
 
-        file1 = root / "ch1.es"
-        file1.write_text(
-            """# The opening chapter
+    index = make_workspace(
+        {
+            "ch1.es": """# The opening chapter
 ## Chapter 1 --- ch1
 @character hoshiko "Hoshiko" color=#ff77aa
 @default score = 10
@@ -31,58 +32,49 @@ Hoshiko: Let's move to chapter 2!
 $ score += 5
 > ch2
 """,
-            encoding="utf-8",
-        )
-
-        file2 = root / "ch2.es"
-        file2.write_text(
-            """## Chapter 2 --- ch2
+            "ch2.es": """## Chapter 2 --- ch2
 Hoshiko: Here we are in chapter 2!
 Narrator: Score is [score].
 ? Go back (ch1)
 """,
-            encoding="utf-8",
-        )
+        }
+    )
 
-        index = WorkspaceIndex(root)
-        index.initialize()
+    assert "ch1" in index.labels
+    assert "ch2" in index.labels
+    assert index.labels["ch1"].docstring == "The opening chapter"
+    assert "hoshiko" in index.characters
+    assert index.characters["hoshiko"].attrs.get("color") == "#ff77aa"
+    assert "score" in index.variables
+    assert index.variables["score"].default_val == "10"
+    assert len(index.variables["score"].mutations) >= 1
 
-        assert "ch1" in index.labels
-        assert "ch2" in index.labels
-        assert index.labels["ch1"].docstring == "The opening chapter"
-        assert "hoshiko" in index.characters
-        assert index.characters["hoshiko"].attrs.get("color") == "#ff77aa"
-        assert "score" in index.variables
-        assert index.variables["score"].default_val == "10"
-        assert len(index.variables["score"].mutations) >= 1
+    assert "ch2" in index.labels["ch1"].successors
+    assert "ch1" in index.labels["ch2"].predecessors
 
-        # Check references & topology
-        assert "ch2" in index.labels["ch1"].successors
-        assert "ch1" in index.labels["ch2"].predecessors
-
-        # Check asset indexing
-        assert "classroom_day" in index.asset_index.backgrounds
-        assert "smile" in index.asset_index.characters.get("hoshiko", set())
+    assert "classroom_day" in index.asset_index.backgrounds
+    assert "smile" in index.asset_index.characters.get("hoshiko", set())
 
 
-def test_workspace_index_entry_script_priority_and_sorting(tmp_path: Path):
-    (tmp_path / "game.toml").write_text('[game]\nentry_script = "act1.es"\n', encoding="utf-8")
-    (tmp_path / "act2.es").write_text("## Act2 --- act2\nNarrator: Act 2\n", encoding="utf-8")
-    (tmp_path / "act1.es").write_text("## Act1 --- act1\nNarrator: Act 1\n", encoding="utf-8")
-    (tmp_path / "act0.es").write_text("## Act0 --- act0\nNarrator: Act 0\n", encoding="utf-8")
-
-    index = WorkspaceIndex(tmp_path)
-    index.initialize()
+def test_workspace_index_entry_script_priority_and_sorting(
+    make_workspace: Callable[[dict[str, str] | None], WorkspaceIndex],
+) -> None:
+    index = make_workspace(
+        {
+            "game.toml": '[game]\nentry_script = "act1.es"\n',
+            "act2.es": "## Act2 --- act2\nNarrator: Act 2\n",
+            "act1.es": "## Act1 --- act1\nNarrator: Act 1\n",
+            "act0.es": "## Act0 --- act0\nNarrator: Act 0\n",
+        }
+    )
 
     docs = list(index.documents.keys())
-    # act1.es should be indexed first because entry_script is act1.es
     assert docs[0].endswith("act1.es")
-    # act1 should be entry of merged graph
     assert index.merged_graph is not None
     assert index.merged_graph.entry == "act1"
 
 
-def test_workspace_index_ignores_external_symlinks(tmp_path: Path):
+def test_workspace_index_ignores_external_symlinks(tmp_path: Path) -> None:
     outside = tmp_path / "outside.es"
     outside.write_text("## Outside --- outside\nNarrator: Outside\n", encoding="utf-8")
 
@@ -103,18 +95,15 @@ def test_workspace_index_ignores_external_symlinks(tmp_path: Path):
     assert not any("outside" in p or "external" in p for p in doc_paths)
 
 
-def test_workspace_index_inlines_scene_include(tmp_path: Path):
-    (tmp_path / "shared_intro.es").write_text(
-        "Narrator: Shared intro.\n",
-        encoding="utf-8",
+def test_workspace_index_inlines_scene_include(
+    make_workspace: Callable[[dict[str, str] | None], WorkspaceIndex],
+) -> None:
+    index = make_workspace(
+        {
+            "shared_intro.es": "Narrator: Shared intro.\n",
+            "main.es": '## Prologue --- prologue\n@include "shared_intro.es"\nNarrator: Main line.\n',
+        }
     )
-    (tmp_path / "main.es").write_text(
-        '## Prologue --- prologue\n@include "shared_intro.es"\nNarrator: Main line.\n',
-        encoding="utf-8",
-    )
-
-    index = WorkspaceIndex(tmp_path)
-    index.initialize()
 
     assert index.merged_graph is not None
     assert len(index.merge_errors) == 0
@@ -122,21 +111,18 @@ def test_workspace_index_inlines_scene_include(tmp_path: Path):
     assert body_texts == ["Shared intro.", "Main line."]
 
 
-def test_workspace_normalizes_uri_and_merges_cross_file_symbols(tmp_path: Path):
-    from eager_script_lsp.features import compute_diagnostics
-
+def test_workspace_normalizes_uri_and_merges_cross_file_symbols(
+    tmp_path: Path, make_workspace: Callable[[dict[str, str] | None], WorkspaceIndex]
+) -> None:
+    index = make_workspace(
+        {
+            "a_use.es": "## SceneA --- sa\nHero: Hi\n$ score += 1\n",
+            "b_def.es": '@character hero "Hero Name" happy="smile_1"\n@default score = 0\n## SceneB --- sb\n> sa\n',
+        }
+    )
     f_a = tmp_path / "a_use.es"
     f_b = tmp_path / "b_def.es"
-    f_a.write_text("## SceneA --- sa\nHero: Hi\n$ score += 1\n", encoding="utf-8")
-    f_b.write_text(
-        '@character hero "Hero Name" happy="smile_1"\n@default score = 0\n## SceneB --- sb\n> sa\n',
-        encoding="utf-8",
-    )
 
-    index = WorkspaceIndex(tmp_path)
-    index.initialize()
-
-    # Updating with unnormalized URI (percent-encoded / different form) must not create duplicate doc
     raw_uri = f_a.as_uri().replace("a_use", "a%5Fuse")
     index.update_document(raw_uri, f_a.read_text(encoding="utf-8"))
     assert len(index.documents) == 2
@@ -146,15 +132,44 @@ def test_workspace_normalizes_uri_and_merges_cross_file_symbols(tmp_path: Path):
     dupes = [d for d in compute_diagnostics(doc_a, index) if "Duplicate scene label" in d.message]
     assert dupes == []
 
-    # Cross-file character dialogue_lines and variable mutations preserved even though a_use came before b_def
     hero_sym = index.get_character("hero")
     assert hero_sym is not None and hero_sym.is_defined and hero_sym.dialogue_lines == 1
     assert hero_sym.attrs.get("happy") == "smile_1"
     score_sym = index.get_variable("score")
     assert score_sym is not None and len(score_sym.mutations) == 1
 
-    # Stale character aliases are cleared when removed from @character
     index.update_document(
         f_b.as_uri(), '@character hero "Hero Name"\n@default score = 0\n## SceneB --- sb\n> sa\n'
     )
     assert "happy" not in index.asset_index.characters.get("hero", set())
+
+
+def test_asset_index_scans_flat_character_and_audio_voice(tmp_path: Path) -> None:
+    """AssetIndex.scan_assets() must index characters/alice_smile.png and audio/voice/clip.ogg."""
+    assets_dir = tmp_path / "assets"
+    (assets_dir / "characters").mkdir(parents=True)
+    (assets_dir / "characters" / "alice_smile.png").write_bytes(b"png")
+    (assets_dir / "audio" / "voice").mkdir(parents=True)
+    (assets_dir / "audio" / "voice" / "clip.ogg").write_bytes(b"ogg")
+
+    idx = AssetIndex()
+    idx.scan_assets(assets_dir)
+
+    assert "alice" in idx.characters
+    assert "smile" in idx.characters["alice"]
+    assert "char:alice/smile" in idx.file_paths
+    assert "clip" in idx.voice
+    assert "audio/voice/clip.ogg" in idx.voice
+
+
+def test_incremental_workspace_index_update_and_remove() -> None:
+    ws = WorkspaceIndex()
+    ws.update_document("file:///a.es", "## Scene A --- a\nNarrator: Hi.\n")
+    ws.update_document("file:///b.es", "## Scene B --- b\n> a\n")
+    assert "a" in ws.labels
+    assert "b" in ws.labels
+    assert "b" in ws.labels["a"].predecessors
+
+    ws.remove_document("file:///b.es")
+    assert "b" not in ws.labels
+    assert "b" not in ws.labels["a"].predecessors

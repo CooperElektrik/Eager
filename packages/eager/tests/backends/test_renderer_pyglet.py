@@ -8,17 +8,13 @@ import pytest
 
 pytest.importorskip("pyglet")
 
-import pyglet
-from pyglet.window import Window, mouse
+from pyglet.window import Window
 
-from eager.backends.audio.pyglet import PygletAudioBackend
 from eager.backends.renderers.pyglet import PygletAssetResolver, PygletRenderer
 from eager.backends.types import RenderItem
 from eager.core.layout import LayoutResolver
 from eager.core.types import Anchor, Color, ScaleMode
-from eager.script import parse_graph
 from eager.stage import StageCompositor
-from eager.ui.pyglet_player import PygletPlayer
 
 
 @pytest.fixture
@@ -138,61 +134,6 @@ def test_pyglet_renderer_draw_item_properties(invisible_window: Window) -> None:
     renderer.end_frame()
 
 
-def test_pyglet_player_story_progression() -> None:
-    screenplay = """
-    ## Start --- start
-    ~ bg tavern with cut
-    ~ show alice smiling at left with cut
-    Alice: Welcome!
-    ? Option 1 (opt1)
-    ? Option 2 (opt2)
-
-    ## Option 1 --- opt1
-    Alice: You picked option 1.
-
-    ## Option 2 --- opt2
-    Alice: You picked option 2.
-    """
-    from eager.session import GameSession
-
-    graph = parse_graph(screenplay)
-    session = GameSession(graph)
-
-    # Initialize headless PygletPlayer
-    player = PygletPlayer(
-        session=session,
-        width=800,
-        height=450,
-        visible=False,
-    )
-
-    try:
-        # Upon init, advance_story stepped to the first dialogue: Alice: Welcome!
-        assert player.current_speaker == "Alice"
-        assert player.current_text == "Welcome!"
-        assert player.active_choice_prompt is None
-
-        # Next advance reaches the choice prompt
-        player.advance_story()
-        assert player.active_choice_prompt is not None
-        assert len(player.active_choice_prompt.options) == 2
-
-        # Selecting Option 1 (index 0) branches to opt1
-        player.make_choice(0)
-        assert player.active_choice_prompt is None
-        assert player.current_text == "You picked option 1."
-
-        # Advance to story end
-        player.advance_story()
-        assert player.is_finished
-
-        # Test on_draw passes without error
-        player.on_draw()
-
-    finally:
-        player.close()
-
-
 def test_pyglet_renderer_anchors_and_rotation(invisible_window: Window) -> None:
     """Verify that items with various anchors and rotation are correctly transformed."""
     renderer = PygletRenderer(scale_mode=ScaleMode.LETTERBOX, window=invisible_window)
@@ -255,50 +196,6 @@ def test_pyglet_renderer_anchors_and_rotation(invisible_window: Window) -> None:
     renderer.end_frame()
 
 
-def test_pyglet_player_choice_mouse_click() -> None:
-    """Verify that clicking vertically centered choice buttons selects the proper option."""
-    screenplay = """
-    ## Start --- start
-    Alice: Choose!
-    ? Option A (opt_a)
-    ? Option B (opt_b)
-
-    ## Option A --- opt_a
-    Alice: A selected.
-
-    ## Option B --- opt_b
-    Alice: B selected.
-    """
-    from eager.session import GameSession
-
-    graph = parse_graph(screenplay)
-    session = GameSession(graph)
-
-    player = PygletPlayer(
-        session=session,
-        width=800,
-        height=600,
-        visible=False,
-    )
-
-    try:
-        player.advance_story()
-        assert player.active_choice_prompt is not None
-
-        # Calculate button positions for 2 options in 800x600 window:
-        # btn_h = 42, spacing = 12, total_h = 2*42 + 12 = 96
-        # top_y = (600 + 96) // 2 = 348
-        # Opt 0 (A): by = 348 - 42 = 306. [306, 348]
-        # Opt 1 (B): by = 306 - 54 = 252. [252, 294]
-        # Center x = 400
-        # Click on Option B (e.g. y = 270, x = 400)
-        player.on_mouse_press(400, 270, mouse.LEFT, 0)
-        assert player.active_choice_prompt is None
-        assert player.current_text == "B selected."
-    finally:
-        player.close()
-
-
 def test_pyglet_renderer_size_repr_and_primitives(invisible_window: Window) -> None:
     """Verify PygletRenderer constructor dimensions, len/repr, and drawing primitives."""
     # Custom dimensions without window
@@ -328,95 +225,6 @@ def test_pyglet_renderer_size_repr_and_primitives(invisible_window: Window) -> N
 
     # Verify asset resolver get_image alias
     assert r_win.asset_resolver.get_image("bg/castle", 200, 100) is not None
-
-
-def test_pyglet_player_run_and_input_handling(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify player.run, right-click, mouse drag, and numpad keyboard handling."""
-    from eager.core.events import InputAction
-    from eager.session import GameSession
-
-    screenplay = """
-    ## Start --- start
-    Alice: Welcome!
-    ? Choice 1 (c1)
-    ? Choice 2 (c2)
-
-    ## Choice 1 --- c1
-    Alice: One.
-
-    ## Choice 2 --- c2
-    Alice: Two.
-    """
-    graph = parse_graph(screenplay)
-    session = GameSession(graph)
-
-    player = PygletPlayer(
-        session=session,
-        width=1280,
-        height=720,
-        visible=False,
-        uncapped=True,
-    )
-    assert not player.vsync
-
-    run_called = []
-    monkeypatch.setattr(
-        pyglet.app, "run", lambda *a, **kw: run_called.append(kw.get("interval", None))
-    )
-    player.run()
-    assert run_called == [0.0]
-
-    try:
-        player.on_draw()
-
-        # Advance to choice prompt
-        player.advance_story()
-        assert player.active_choice_prompt is not None
-
-        # Test numpad key press (NUM_1 selects choice 0)
-        player.on_key_press(pyglet.window.key.NUM_1, 0)
-        assert player.active_choice_prompt is None
-        assert player.current_text == "One."
-
-        # Right-click dispatches GAME_MENU
-        game_menu_dispatched = []
-        orig_handle_input = session.handle_input
-
-        def spy_handle_input(action: InputAction, **kw: object) -> object:
-            if action == InputAction.GAME_MENU:
-                game_menu_dispatched.append(True)
-            return orig_handle_input(action, **kw)
-
-        monkeypatch.setattr(session, "handle_input", spy_handle_input)
-        player.on_mouse_press(100, 100, mouse.RIGHT, 0)
-        assert game_menu_dispatched == [True]
-
-        # Mouse drag forwards pointer move and does NOT spam synthetic click events
-        drag_moves = []
-        drag_clicks = []
-
-        def spy_drag_events(action: InputAction, **kw: object) -> object:
-            if action == InputAction.POINTER_MOVE:
-                drag_moves.append(kw)
-            elif action == InputAction.POINTER_CLICK:
-                drag_clicks.append(kw)
-            return orig_handle_input(action, **kw)
-
-        monkeypatch.setattr(session, "handle_input", spy_drag_events)
-        player.on_mouse_drag(150, 200, 5, 5, mouse.LEFT, 0)
-        assert len(drag_moves) == 1
-        assert drag_moves[0]["x"] == 150
-        assert drag_moves[0]["y"] == 720 - 200
-        assert len(drag_clicks) == 0
-
-        # Click press dispatches click
-        player.on_mouse_press(150, 200, mouse.LEFT, 0)
-        assert len(drag_clicks) == 1
-        assert drag_clicks[0]["x"] == 150
-        assert drag_clicks[0]["y"] == 720 - 200
-
-    finally:
-        player.close()
 
 
 def test_pyglet_stage_sprite_pooling(invisible_window: Window) -> None:
@@ -548,34 +356,6 @@ def test_pyglet_letterbox_caching(invisible_window: Window) -> None:
     assert renderer._bar_right is right_bar
 
 
-def test_pyglet_audio_backend_static_source_caching(tmp_path: Path) -> None:
-    """Verify short sound effects (sfx) cache StaticSource instances."""
-    import struct
-    import wave
-
-    audio_dir = tmp_path / "audio"
-    audio_dir.mkdir(parents=True)
-    wav_file = audio_dir / "sfx.wav"
-    with wave.open(str(wav_file), "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(44100)
-        wf.writeframes(struct.pack("<h", 0) * 4410)
-
-    backend = PygletAudioBackend()
-    try:
-        backend.play("sfx", str(wav_file), loop=False)
-        assert str(wav_file) in backend._static_sources
-        cached_source = backend._static_sources[str(wav_file)]
-
-        # Second play of the same sfx should reuse the cached source
-        backend.play("sfx", str(wav_file), loop=False)
-        assert backend._static_sources[str(wav_file)] is cached_source
-    finally:
-        backend.shutdown()
-        assert len(backend._static_sources) == 0
-
-
 def test_pyglet_asset_resolver_preindexing(tmp_path: Path) -> None:
     """Verify asset directory is pre-indexed once on startup."""
     asset_dir = tmp_path / "assets"
@@ -593,21 +373,17 @@ def test_pyglet_asset_resolver_preindexing(tmp_path: Path) -> None:
 def test_pyglet_asset_resolver_path_traversal(tmp_path: Path) -> None:
     asset_dir = tmp_path / "assets"
     asset_dir.mkdir()
-    resolver = PygletAssetResolver(asset_dir=asset_dir)
+    resolver_empty = PygletAssetResolver(asset_dir=asset_dir)
 
     with pytest.raises(ValueError, match="Path traversal detected"):
-        resolver.get_texture("../../../secret")
+        resolver_empty.get_texture("../../../secret")
 
-
-def test_pyglet_asset_resolver_path_traversal_with_index(tmp_path: Path) -> None:
-    asset_dir = tmp_path / "assets"
-    asset_dir.mkdir()
     (asset_dir / "dummy.png").write_bytes(b"dummy")
-    resolver = PygletAssetResolver(asset_dir=asset_dir)
-    assert resolver._find_asset_file("dummy") is not None
+    resolver_indexed = PygletAssetResolver(asset_dir=asset_dir)
+    assert resolver_indexed._find_asset_file("dummy") is not None
 
     with pytest.raises(ValueError, match="Path traversal detected"):
-        resolver.get_texture("../../../secret")
+        resolver_indexed.get_texture("../../../secret")
 
 
 def test_pyglet_renderer_draw_text_updates_pooled_label_font_name(
@@ -707,38 +483,50 @@ def test_pyglet_asset_resolver_relative_and_symlink_dir(
     assert resolver._find_asset_file("BG/Classroom_Day") == bg_file.resolve()
 
 
-def test_pyglet_player_inherits_session_asset_dir(tmp_path: Path) -> None:
-    """PygletPlayer should fall back to session.asset_dir when asset_dir is omitted."""
-    from eager.session import GameSession
+def test_pyglet_asset_resolver_lru_eviction_and_video_letterbox() -> None:
+    from eager.backends.renderers.pyglet import PygletAssetResolver, PygletRenderer
+    from eager.core.types import ScaleMode
 
-    asset_dir = tmp_path / "assets"
-    (asset_dir / "bg").mkdir(parents=True)
-    (asset_dir / "bg" / "train_day.png").write_bytes(b"png")
+    resolver = PygletAssetResolver(max_cache_size=3)
+    resolver.get_texture("__builtin_color_rect__")
+    resolver.get_texture("missing_1")
+    resolver.get_texture("missing_2")
+    resolver.get_texture("missing_3")
+    assert len(resolver._cache) == 3
+    assert "__builtin_color_rect__" in resolver._cache
 
-    graph = parse_graph("## Start --- start\n~ bg train_day\nNarrator: Hello.\n")
-    session = GameSession(graph, save_dir=tmp_path, asset_dir=asset_dir)
-    player = PygletPlayer(session=session, width=320, height=180, visible=False)
-    try:
-        assert player.renderer.asset_resolver.asset_dir == asset_dir
-        assert (
-            player.renderer.asset_resolver._find_asset_file("bg/train_day")
-            == (asset_dir / "bg" / "train_day.png").resolve()
-        )
-    finally:
-        player.close()
+    renderer = PygletRenderer(width=1280, height=720, scale_mode=ScaleMode.LETTERBOX)
+    dx, dy, dw, dh = renderer._compute_video_rect(1920.0, 1080.0, 1280.0, 800.0)
+    assert dx == 0.0
+    assert dw == 1280.0
+    assert dh == 720.0
+    assert dy == 40.0
 
 
-def test_pyglet_player_tick_clamps_dt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """PygletPlayer.tick should clamp large dt values so frame stalls do not skip transitions."""
-    from eager.session import GameSession
+def test_pyglet_builtin_color_rect_is_1x1_white() -> None:
+    """PygletAssetResolver should return a 1x1 RGBA ImageData with white bytes."""
+    resolver = PygletAssetResolver(asset_dir=None)
+    tex = resolver.get_texture("__builtin_color_rect__")
 
-    graph = parse_graph("## Start --- start\nNarrator: Hello.\n")
-    session = GameSession(graph, save_dir=tmp_path)
-    recorded_dts: list[float] = []
-    monkeypatch.setattr(session, "update", lambda dt: recorded_dts.append(dt))
-    player = PygletPlayer(session=session, width=320, height=180, visible=False)
-    try:
-        player.tick(2.5)
-        assert recorded_dts == [0.1]
-    finally:
-        player.close()
+    assert tex.width == 1
+    assert tex.height == 1
+    image_data: Any = tex
+    assert image_data.format == "RGBA"
+
+    data = image_data.get_data("RGBA", 4)
+    assert bytes(data) == bytes([255, 255, 255, 255])
+
+    # Cache check
+    assert resolver.get_texture("__builtin_color_rect__") is tex
+
+
+def test_pyglet_flip_y_converts_top_left_to_bottom_left() -> None:
+    renderer = PygletRenderer()
+    renderer.width, renderer.height = 1280, 720
+
+    # A point on the bottom edge in our space sits at y=0 in Pyglet space.
+    assert renderer._flip_y(720) == pytest.approx(0)
+    # A point on the top edge sits at y=720.
+    assert renderer._flip_y(0) == pytest.approx(720)
+    # An extent is subtracted so the far edge maps correctly.
+    assert renderer._flip_y(600, 120) == pytest.approx(0)

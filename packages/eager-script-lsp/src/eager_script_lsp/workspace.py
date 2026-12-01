@@ -11,12 +11,20 @@ from typing import Any
 from eager.core.assets import AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, AssetCatalog
 from eager.core.types import CHARACTER_KNOWN_KEYS
 from eager.script import (
+    EagerScriptError,
+    IncludeError,
+    ParsedCharacter,
     ParsedChoiceSet,
+    ParsedDefault,
+    ParsedDialogue,
+    ParsedError,
     ParsedItem,
     ParsedLabel,
+    ParsedNarration,
     ProjectConfig,
     SceneGraph,
     parse_with_tokens,
+    resolve_includes,
     to_graph,
 )
 from eager.script.graph import anon_scene_id
@@ -171,17 +179,17 @@ class ScriptDocument:
         for s in self.spans:
             self._by_line.setdefault(s.start_line, []).append(s)
         for item in self.ast_items:
-            if getattr(item, "type", None) == "error":
+            if isinstance(item, ParsedError):
                 self.syntax_errors.append(
                     SyntaxIssue(
                         item.message, max(0, item.line_number - 1), item.start_col, item.end_col
                     )
-                )  # type: ignore[union-attr]
+                )
                 if len(self.syntax_errors) >= _MAX_SYNTAX_ERRORS:
                     break
         try:
             self.scene_graph = to_graph(self.ast_items)
-        except Exception:
+        except EagerScriptError:
             self.scene_graph = None
         for span in self.spans:
             if span.kind == "label_id":
@@ -401,20 +409,22 @@ class _DocSymbols:
     labels: dict[str, SceneSymbol] = field(default_factory=dict)
     characters: dict[str, CharacterSymbol] = field(default_factory=dict)
     variables: dict[str, VariableSymbol] = field(default_factory=dict)
-    references: dict[str, list[tuple[str, Range]]] = field(default_factory=lambda: defaultdict(list))
+    references: dict[str, list[tuple[str, Range]]] = field(
+        default_factory=lambda: defaultdict(list)
+    )
 
 
 def _extract_doc_symbols(uri: str, doc: ScriptDocument) -> _DocSymbols:
     ds = _DocSymbols()
     for item in doc.ast_items:
-        if getattr(item, "type", None) == "character":
-            cid = item.id.lower()  # type: ignore[union-attr]
-            cs = ds.characters.setdefault(cid, CharacterSymbol(cid, item.name or cid))  # type: ignore[union-attr]
-            for k, v in item.attrs:  # type: ignore[union-attr]
+        if isinstance(item, ParsedCharacter):
+            cid = item.id.lower()
+            cs = ds.characters.setdefault(cid, CharacterSymbol(cid, item.name or cid))
+            for k, v in item.attrs:
                 cs.attrs[k] = v
-        elif getattr(item, "type", None) == "default":
-            vs = ds.variables.setdefault(item.name, VariableSymbol(item.name))  # type: ignore[union-attr]
-            vs.default_val = item.expr_src  # type: ignore[union-attr]
+        elif isinstance(item, ParsedDefault):
+            vs = ds.variables.setdefault(item.name, VariableSymbol(item.name))
+            vs.default_val = item.expr_src
             if vs.uri is None:
                 ln = max(0, item.line_number - 1)
                 vs.uri, vs.range = (
@@ -447,17 +457,13 @@ def _extract_doc_symbols(uri: str, doc: ScriptDocument) -> _DocSymbols:
             ds.references[span.metadata.get("scene_id", span.value)].append((uri, span.range))
         elif span.kind == "character_id":
             cid = span.value.lower()
-            cs = ds.characters.setdefault(
-                cid, CharacterSymbol(cid, span.metadata.get("name", cid))
-            )
+            cs = ds.characters.setdefault(cid, CharacterSymbol(cid, span.metadata.get("name", cid)))
             cs.is_defined, cs.uri, cs.range = True, uri, span.range
             if span.metadata.get("name"):
                 cs.name = span.metadata["name"]
             for k, v in span.metadata.get("attrs", {}).items():
                 cs.attrs[k] = v
-        elif span.kind == "speaker" or (
-            span.kind == "hook_arg" and span.metadata.get("character")
-        ):
+        elif span.kind == "speaker" or (span.kind == "hook_arg" and span.metadata.get("character")):
             cid = (span.metadata.get("character") or span.value).lower()
             cs = ds.characters.setdefault(cid, CharacterSymbol(cid, cid.title()))
             if span.kind == "speaker":
@@ -467,11 +473,11 @@ def _extract_doc_symbols(uri: str, doc: ScriptDocument) -> _DocSymbols:
         elif span.kind == "variable":
             vs = ds.variables.setdefault(span.value, VariableSymbol(span.value))
             role = span.metadata.get("role", "read")
-            if role == "default":
+            if role in ("def", "default"):
                 vs.uri, vs.range, vs.default_val = (
                     uri,
                     span.range,
-                    span.metadata.get("default"),
+                    span.metadata.get("default_value", span.metadata.get("default")),
                 )
             elif role == "mutation":
                 vs.mutations.append((uri, span.range))
@@ -483,12 +489,12 @@ def _extract_doc_symbols(uri: str, doc: ScriptDocument) -> _DocSymbols:
             if sym := ds.labels.get(nid):
                 for item in node.body:
                     if (
-                        getattr(item, "type", None) in ("dialogue", "narration")
+                        isinstance(item, (ParsedDialogue, ParsedNarration))
                         and len(sym.first_lines) < 3
                     ):
                         sym.first_lines.append(
                             item.text[:60] + ("..." if len(item.text) > 60 else "")
-                        )  # type: ignore[union-attr]
+                        )
         for edge in doc.scene_graph.edges:
             if src := ds.labels.get(edge.source):
                 src.successors.add(edge.target)
@@ -518,10 +524,16 @@ class WorkspaceIndex:
         self.scan_workspace()
 
     def _is_excluded_uri(self, uri: str) -> bool:
-        p = uri_to_path(uri)
+        p = uri_to_path(uri).resolve()
+        if self.root_path is not None:
+            root_res = self.root_path.resolve()
+            parts = p.relative_to(root_res).parts if p.is_relative_to(root_res) else p.parts
+        else:
+            parts = p.parts
         return any(
-            part.startswith(".") or part in ("node_modules", "__pycache__", ".venv", "venv")
-            for part in p.parts
+            part.startswith(".")
+            or part in ("node_modules", "__pycache__", ".venv", "venv", "dist", "build")
+            for part in parts
         )
 
     @property
@@ -539,9 +551,27 @@ class WorkspaceIndex:
         if not self.root_path or not self.root_path.is_dir():
             return
         root_res = self.root_path.resolve()
+        es_files: list[Path] = []
         for es_file in sorted(self.root_path.rglob("*.es")):
-            if not es_file.resolve().is_relative_to(root_res):
+            if not es_file.is_file():
                 continue
+            rel_parts = es_file.relative_to(self.root_path).parts
+            if any(
+                part.startswith(".")
+                or part in ("node_modules", "__pycache__", ".venv", "venv", "dist", "build")
+                for part in rel_parts
+            ):
+                continue
+            resolved = es_file.resolve()
+            if not resolved.is_relative_to(root_res):
+                continue
+            es_files.append(resolved)
+        if getattr(self.config, "entry_script", None):
+            entry_file = (self.root_path / self.config.entry_script).resolve()
+            if entry_file.is_relative_to(root_res) and entry_file in es_files:
+                es_files.remove(entry_file)
+                es_files.insert(0, entry_file)
+        for es_file in es_files:
             try:
                 self.update_document(
                     path_to_uri(es_file),
@@ -554,6 +584,8 @@ class WorkspaceIndex:
 
     def update_document(self, uri: str, text: str, *, rebuild: bool = True) -> ScriptDocument:
         norm = normalize_uri(uri)
+        if self._is_excluded_uri(norm):
+            return self.documents.get(norm, ScriptDocument(norm, text))
         doc = ScriptDocument(norm, text)
         self.documents[norm] = doc
         self._doc_symbols[norm] = _extract_doc_symbols(norm, doc)
@@ -575,6 +607,54 @@ class WorkspaceIndex:
         self.characters.clear()
         self.variables.clear()
         self.references.clear()
+        self.merge_errors.clear()
+
+        path_to_doc = {uri_to_path(uri).resolve(): doc for uri, doc in self.documents.items()}
+        root_dir = self.root_path.resolve() if self.root_path is not None else None
+
+        def _read_doc_or_disk(path: Path) -> str:
+            resolved = path.resolve()
+            if resolved in path_to_doc:
+                return path_to_doc[resolved].text
+            return resolved.read_text(encoding="utf-8")
+
+        included_paths: set[Path] = set()
+        resolved_doc_graphs: dict[str, SceneGraph] = {}
+        for uri, doc in self.documents.items():
+            doc_path = uri_to_path(uri).resolve()
+            if doc.ast_items:
+                try:
+                    resolved_items = resolve_includes(
+                        doc.ast_items,
+                        doc_path.parent,
+                        visited={doc_path},
+                        root_dir=root_dir or doc_path.parent,
+                        included_paths=included_paths,
+                        read_file=_read_doc_or_disk,
+                    )
+                    resolved_doc_graphs[uri] = to_graph(resolved_items)
+                except (IncludeError, EagerScriptError, OSError, ValueError) as exc:
+                    self.merge_errors.append(str(exc))
+                    if doc.scene_graph is not None:
+                        resolved_doc_graphs[uri] = doc.scene_graph
+
+        valid_graphs = [
+            resolved_doc_graphs[uri]
+            for uri in self.documents
+            if uri_to_path(uri).resolve() not in included_paths and uri in resolved_doc_graphs
+        ]
+        entry_uri: str | None = None
+        if self.root_path is not None and getattr(self.config, "entry_script", None):
+            entry_uri = normalize_uri(
+                path_to_uri((self.root_path / self.config.entry_script).resolve())
+            )
+        if entry_uri and entry_uri in resolved_doc_graphs:
+            self.merged_graph = resolved_doc_graphs[entry_uri]
+        elif valid_graphs:
+            self.merged_graph = valid_graphs[0]
+        else:
+            self.merged_graph = None
+
         for uri, doc in self.documents.items():
             if (ds := self._doc_symbols.get(uri)) is None:
                 ds = _extract_doc_symbols(uri, doc)
@@ -592,9 +672,10 @@ class WorkspaceIndex:
             for ref_id, ref_list in ds.references.items():
                 self.references[ref_id].extend(ref_list)
             for cid, dcs in ds.characters.items():
+                if not dcs.is_defined:
+                    continue
                 cs = self.characters.setdefault(cid, CharacterSymbol(cid, dcs.name))
-                if dcs.is_defined:
-                    cs.is_defined, cs.uri, cs.range = True, dcs.uri, dcs.range
+                cs.is_defined, cs.uri, cs.range = True, dcs.uri, dcs.range
                 if dcs.name and dcs.name != cid.title():
                     cs.name = dcs.name
                 cs.attrs.update(dcs.attrs)
@@ -608,6 +689,28 @@ class WorkspaceIndex:
                     vs.uri, vs.range = dvs.uri, dvs.range
                 vs.mutations.extend(dvs.mutations)
                 vs.reads.extend(dvs.reads)
+        for uri in self.documents:
+            ds = self._doc_symbols[uri]
+            for cid, dcs in ds.characters.items():
+                if dcs.is_defined:
+                    continue
+                target = self.characters.get(cid)
+                if target is None:
+                    target = next(
+                        (
+                            sym
+                            for sym in self.characters.values()
+                            if sym.is_defined and sym.name.strip().lower() == cid
+                        ),
+                        None,
+                    )
+                if target is None:
+                    target = self.characters.setdefault(cid, CharacterSymbol(cid, dcs.name))
+                if dcs.name and dcs.name != cid.title() and target.name == target.id.title():
+                    target.name = dcs.name
+                target.attrs.update(dcs.attrs)
+                target.dialogue_lines += dcs.dialogue_lines
+                target.expressions.update(dcs.expressions)
         for lid, lsym in self.labels.items():
             for tgt in lsym.successors:
                 if dst := self.labels.get(tgt):

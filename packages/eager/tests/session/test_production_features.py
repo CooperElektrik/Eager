@@ -4,9 +4,15 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
-from eager.core.audio import AudioMixer, NullAudioBackend
-from eager.core.events import ChoicePromptEvent, DialogueEvent, InputAction, TextInputPromptEvent
+from eager.core.events import (
+    ChoicePromptEvent,
+    DialogueEvent,
+    HookEvent,
+    InputAction,
+    TextInputPromptEvent,
+)
 from eager.core.storage import (
     PersistentData,
     TranslationTable,
@@ -14,12 +20,10 @@ from eager.core.storage import (
     list_available_locales,
     load_locale_table,
 )
-from eager.core.text import TextReveal, parse_text_tags
 from eager.script.ast import ParsedInput
 from eager.script.parser import parse
 from eager.session import GameSession
-from eager.stage.compositor import StageCompositor
-from eager.ui.screens import ConfirmModalScreen, ExtrasScreen
+from eager.ui.screens import Screen
 
 
 def test_i18n_translation_table_and_session_locale(tmp_path: Path) -> None:
@@ -96,37 +100,6 @@ def test_unlock_registry_and_hooks(tmp_path: Path) -> None:
     assert session.unlocks.is_scene_unlocked("intro")
 
 
-def test_cps_inline_tag_pacing() -> None:
-    parsed = parse_text_tags("Fast {cps=10}Slow{/cps} Normal")
-    assert parsed.plain_text == "Fast Slow Normal"
-    assert len(parsed.speed_points) == 2
-    assert parsed.speed_points[0].cps == 10.0
-    assert parsed.speed_points[1].cps is None
-
-    reveal = TextReveal(parsed, chars_per_second=100.0)
-    reveal.update(0.05)  # 5 chars at 100 cps -> enters Slow region
-    assert 5.0 <= reveal.visible_chars < 6.0
-    reveal.update(0.1)  # 1 char at 10 cps
-    assert reveal.visible_chars < 7.0
-
-
-def test_audio_crossfade_and_voice_ducking() -> None:
-    backend = NullAudioBackend()
-    mixer = AudioMixer(backend=backend)
-    mixer.play("music", "track_a", loop=True)
-    assert mixer.is_playing("music")
-
-    mixer.crossfade_bgm("track_b", duration=1.0)
-    assert mixer.is_playing("music_xfade")
-    mixer.update(1.1)
-    assert not mixer.is_playing("music")
-    assert mixer.is_playing("music_xfade")
-
-    mixer.play("voice", "line_01", loop=False)
-    mixer.update(0.5)
-    assert mixer._duck_level < 0.8
-
-
 def test_timed_choice_auto_selects_default(tmp_path: Path) -> None:
     script_path = tmp_path / "timed.es"
     script_path.write_text(
@@ -181,71 +154,6 @@ def test_input_directive_and_submission(tmp_path: Path) -> None:
     assert next_ev.text == "Welcome, Alea!"
 
 
-def test_camera_rig_and_transitions() -> None:
-    comp = StageCompositor(1920, 1080)
-    comp.set_background("bg_room", transition="wipe_left", duration=0.5)
-    comp.step(0.6)
-    comp.set_background("bg_yard", transition="iris", duration=0.5)
-    comp.step(0.6)
-
-    comp.set_camera(x=100.0, y=50.0, zoom=1.5, duration=0.4)
-    comp.step(0.5)
-    assert comp.camera_x == 100.0
-    assert comp.camera_zoom == 1.5
-
-    items = comp.render_list()
-    assert len(items) == 1
-    assert items[0].scale_x == 1.5
-
-    saved = comp.save_state()
-    comp2 = StageCompositor(1920, 1080)
-    comp2.load_state(saved)
-    assert comp2.camera_x == 100.0
-    assert comp2.camera_zoom == 1.5
-
-
-def test_confirm_modal_and_extras_screens(tmp_path: Path) -> None:
-    script_path = tmp_path / "extras.es"
-    script_path.write_text(
-        "## Intro --- intro\n~ unlock cg cg_01\n~ unlock track bgm_01\nNarrator: Hi.\n",
-        encoding="utf-8",
-    )
-    session = GameSession(script_path, save_dir=tmp_path / "saves", headless=True)
-    session.advance()
-
-    extras = ExtrasScreen()
-    extras.on_enter(session)
-    assert len(extras.buttons) >= 2
-
-    called = {"ok": False}
-    confirm = ConfirmModalScreen()
-    confirm.configure("Proceed?", lambda: called.__setitem__("ok", True))
-    confirm.on_enter(session)
-    assert confirm.buttons[0].text == "Confirm"
-    assert confirm.buttons[0].action is not None
-    confirm.buttons[0].action()
-    assert called["ok"] is True
-
-
-def test_crossfade_bgm_ping_pongs_consecutively() -> None:
-    backend = NullAudioBackend()
-    mixer = AudioMixer(backend=backend)
-    mixer.play("music", "track_a", loop=True)
-    mixer.crossfade_bgm("track_b", duration=1.0)
-    mixer.update(1.1)
-    assert not mixer.is_playing("music")
-    assert mixer.is_playing("music_xfade")
-
-    # Second crossfade must fade out music_xfade and fade in music
-    mixer.crossfade_bgm("track_c", duration=1.0)
-    assert mixer.is_playing("music")
-    assert mixer.is_playing("music_xfade")
-    assert mixer.channels["music_xfade"].stop_on_fade_complete is True
-    mixer.update(1.1)
-    assert mixer.is_playing("music")
-    assert not mixer.is_playing("music_xfade")
-
-
 def test_rollback_and_skip_auto_with_input_and_timed_choice(tmp_path: Path) -> None:
     script_path = tmp_path / "flow.es"
     script_path.write_text(
@@ -278,14 +186,14 @@ def test_rollback_and_skip_auto_with_input_and_timed_choice(tmp_path: Path) -> N
     assert isinstance(ev_in, TextInputPromptEvent)
 
     # Skip and auto mode must not advance past active_text_input
-    session.skip_mode = True
+    session.pacer.skip_mode = True
     session.update(0.1)
     assert session.active_text_input is not None
-    session.skip_mode = False
-    session.auto_mode = True
+    session.pacer.skip_mode = False
+    session.pacer.auto_mode = True
     session.update(10.0)
     assert session.active_text_input is not None
-    session.auto_mode = False
+    session.pacer.auto_mode = False
 
     # Rolling back from @input clears active_text_input
     assert session.rollback() is True
@@ -297,13 +205,13 @@ def test_rollback_and_skip_auto_with_input_and_timed_choice(tmp_path: Path) -> N
     session.save_game("slot1")
     session.submit_text_input("Kai")
     assert session.active_choice_prompt is not None
-    assert session._choice_timeout_remaining == 2.0
+    assert session.pacer._choice_timeout_remaining == 2.0
 
     # Rollback from timed choice back to @input restores @input and clears timeout
     assert session.rollback() is True
     assert session.active_text_input is not None
     assert session.active_choice_prompt is None
-    assert session._choice_timeout_remaining is None
+    assert session.pacer._choice_timeout_remaining is None
 
     # Load slot1 and verify translated interpolated dialogue
     assert session.load_game("slot1") is True
@@ -314,12 +222,96 @@ def test_rollback_and_skip_auto_with_input_and_timed_choice(tmp_path: Path) -> N
     assert ev_final.text == "ようこそ、Kai！"
 
 
-def test_camera_partial_tween_preserves_inflight_pan() -> None:
-    comp = StageCompositor(1920, 1080)
-    comp.set_camera(x=200.0, duration=1.0)
-    comp.step(0.5)
-    # Starting a zoom-only tween mid-pan should not cancel the active camera_x tween
-    comp.set_camera(zoom=1.5, duration=0.5)
-    comp.step(0.6)
-    assert comp.camera_x == 200.0
-    assert comp.camera_zoom == 1.5
+def test_single_pass_translation_no_double_translate(tmp_path: Path) -> None:
+    """Chained locale keys {'A': 'B', 'B': 'C'} must translate 'A' -> 'B' once, not 'C'."""
+    locales_dir = tmp_path / "locales"
+    locales_dir.mkdir()
+    (locales_dir / "ja.json").write_text('{"A": "B", "B": "C"}', encoding="utf-8")
+
+    script = tmp_path / "main.es"
+    script.write_text("## Start --- start\nA\n", encoding="utf-8")
+
+    session = GameSession(
+        script,
+        save_dir=tmp_path / "saves",
+        headless=True,
+    )
+    session.set_locale("ja")
+    event = session.advance()
+    assert event is not None
+    assert getattr(event, "text", None) == "B"
+
+
+def test_session_suspend_resume_into_and_computed_end_to_end(tmp_path: Path) -> None:
+    script = tmp_path / "main.es"
+    script.write_text(
+        """
+## Start --- start
+~ roll_check stealth dc=12 into=sneak_ok
+@if sneak_ok
+    Narrator: You sneak past!
+@else
+    ~ start_battle goblin level=3 into=outcome
+    @if outcome == "victory" and "rusty_key" in inventory
+        Narrator: Victory with [party_hp] HP!
+    @else
+        Narrator: Defeat.
+    @end
+@end
+""",
+        encoding="utf-8",
+    )
+
+    session = GameSession(script, headless=True, save_dir=tmp_path / "saves")
+    rpg_hp = 80
+    rpg_items = ["rusty_key"]
+
+    session.bind_computed("party_hp", lambda: rpg_hp)
+    session.bind_computed("inventory", lambda: list(rpg_items))
+
+    class BattleScreen(Screen):
+        def __init__(self) -> None:
+            super().__init__("battle")
+            self.dismissible = False
+
+    battle_screen = BattleScreen()
+    session.screens.register(battle_screen)
+
+    session.register_hook("roll_check", lambda args: False, parse_args=True)
+
+    def handle_battle(args: Any) -> None:
+        assert args.get_pos_str(0) == "goblin"
+        assert args.get_int("level") == 3
+        session.suspend("battle")
+        session.screens.show("battle", session)
+
+    session.register_hook("start_battle", handle_battle, parse_args=True)
+
+    ev = session.advance()
+    assert isinstance(ev, HookEvent)
+    assert ev.hook_name == "start_battle"
+    assert session.is_suspended is True
+    assert session.suspend_reason == "battle"
+    assert session.screens.is_active is True
+
+    # Input and advance() cannot step while suspended
+    assert session.advance() is None
+    session.handle_input(InputAction.ADVANCE)
+    assert session.is_suspended is True
+
+    # Escape cannot dismiss non-dismissible battle screen
+    session.handle_input(InputAction.CANCEL)
+    assert session.screens.is_active is True
+
+    # Resolve battle and resume
+    rpg_hp = 62
+    session.screens.hide(session)
+    resumed_ev = session.resume(result="victory")
+    assert session.is_suspended is False
+    assert isinstance(resumed_ev, DialogueEvent)
+    assert resumed_ev.text == "Victory with 62 HP!"
+
+    # Computed bindings survive restart_story() (which re-enters start_battle)
+    session.restart_story()
+    assert session.is_suspended is True
+    assert session.vm.get_variable("party_hp") == 62

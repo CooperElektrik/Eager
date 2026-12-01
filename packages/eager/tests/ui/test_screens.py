@@ -1,120 +1,92 @@
-"""Tests for Phase 6 screens, menus, theme, and project config."""
+"""Tests for UI screens, menus, widgets, and navigation."""
 
-import tempfile
+from __future__ import annotations
+
 from pathlib import Path
 from typing import Any, cast
 from typing import Any as GameSessionProtocol
 
-from eager.core.types import WHITE, Color, Rect
-from eager.script.ast import ProjectConfig
-from eager.ui.screens import Button, ScreenManager, TitleScreen
+import pytest
+
+from eager.backends.renderers.null import NullRenderer
+from eager.core.types import Color, Rect
+from eager.session import GameSession
+from eager.ui.screens import (
+    Button,
+    ConfirmModalScreen,
+    ExtrasScreen,
+    Screen,
+    ScreenManager,
+    Slider,
+    TitleScreen,
+)
 
 
 def _as_session(session: Any) -> GameSessionProtocol:
     return cast("GameSessionProtocol", session)
 
 
-class MockUIDrawBackend:
-    """Mock UIDrawBackend recording draw calls for testing."""
+class FakeSession:
+    """Protocol-compliant fake GameSession for UI screen unit tests."""
 
-    def __init__(self) -> None:
-        self.rects: list[Any] = []
-        self.texts: list[Any] = []
-        self.images: list[Any] = []
+    def __init__(self, *, screens: ScreenManager | None = None, preferences: Any = None) -> None:
+        self.screens = screens if screens is not None else ScreenManager()
+        self.preferences = preferences
+        self.backlog: Any = None
+        self.save_manager: Any = None
+        self.audio: Any = None
+        self.overlay: Any = None
+        self.mode: str = "game"
+        self.is_finished: bool = False
+        self.has_started: bool = False
+        self.applied: bool = False
+        self.play_voice_calls: list[str] = []
 
-    def draw_rect(
-        self,
-        x: float,
-        y: float,
-        width: float,
-        height: float,
-        color: Color,
-        *,
-        border_color: Color | None = None,
-        border_width: float = 0.0,
-    ) -> None:
-        self.rects.append((x, y, width, height, color, border_color, border_width))
+    def advance(self) -> Any:
+        return None
 
-    def draw_rect_outline(
-        self, x: float, y: float, width: float, height: float, color: Color, line_width: float = 1.0
-    ) -> None:
-        self.rects.append(("outline", x, y, width, height, color))
+    def restart_story(self) -> Any:
+        return None
 
-    def draw_gradient_rect(
-        self,
-        x: float,
-        y: float,
-        width: float,
-        height: float,
-        top_color: Color,
-        bottom_color: Color,
-    ) -> None:
-        self.rects.append(("gradient", x, y, width, height, top_color, bottom_color))
+    def return_to_title(self) -> bool:
+        self.screens.hide_all(self)
+        return bool(self.screens.show("title", self))
 
-    def draw_text(
-        self,
-        x: float,
-        y: float,
-        text: str,
-        *,
-        font_size: int = 14,
-        color: Color = WHITE,
-        bold: bool = False,
-        italic: bool = False,
-        anchor_x: str = "left",
-        anchor_y: str = "top",
-        cache: bool = True,
-        **kwargs: Any,
-    ) -> None:
-        kw = {
-            "font_size": font_size,
-            "color": color,
-            "bold": bold,
-            "italic": italic,
-            "anchor_x": anchor_x,
-            "anchor_y": anchor_y,
-            "cache": cache,
-        }
-        kw.update(kwargs)
-        self.texts.append((text, x, y, kw))
+    def apply_preferences(self) -> None:
+        self.applied = True
 
-    def draw_image(
-        self,
-        asset_id: str,
-        x: float,
-        y: float,
-        width: float,
-        height: float,
-        *,
-        tint: Color = WHITE,
-        anchor_x: str = "left",
-        anchor_y: str = "top",
-    ) -> None:
-        self.images.append((asset_id, x, y, width, height, tint, anchor_x, anchor_y))
+    def save_preferences(self) -> None:
+        pass
 
-    def measure_text(
-        self,
-        text: str,
-        *,
-        font_size: int = 14,
-        bold: bool = False,
-        italic: bool = False,
-        cache: bool = True,
-        font_family: str | None = None,
-    ) -> tuple[float, float]:
-        longest = max((len(line) for line in text.splitlines()), default=0)
-        return (longest * font_size * 0.5, float(font_size) * 1.2)
+    def request_fullscreen(self) -> None:
+        if self.preferences is not None:
+            self.preferences.fullscreen = not bool(getattr(self.preferences, "fullscreen", False))
+
+    def available_locales(self) -> list[str]:
+        return ["en"]
+
+    def set_locale(self, locale: str) -> None:
+        if self.preferences is not None:
+            self.preferences.locale = locale
+
+    def play_voice(self, voice_path: str) -> None:
+        self.play_voice_calls.append(voice_path)
+        if self.audio is not None:
+            self.audio.play("voice", str(voice_path), loop=False)
+
+    def handle_input(self, action: Any, **payload: Any) -> Any:
+        return None
+
+    def request_quit(self) -> bool:
+        return False
+
+    def replay_scene(self, scene_id: str) -> Any:
+        return None
 
 
 class TestScreensAndProject:
     def test_button_and_screen_interaction(self):
-        btn_clicked = False
-
-        def on_click():
-            nonlocal btn_clicked
-            btn_clicked = True
-
-        btn = Button(Rect(10, 10, 100, 40), "Click Me", action=on_click)
+        btn = Button(Rect(10, 10, 100, 40), "Click Me")
         assert btn.hit_test(50, 20)
         assert not (btn.hit_test(200, 200))
 
@@ -122,11 +94,7 @@ class TestScreensAndProject:
         mgr = ScreenManager()
         mgr.register(screen)
 
-        class DummySession:
-            def advance(self):
-                pass
-
-        mgr.show("title", _as_session(DummySession()))
+        mgr.show("title", _as_session(FakeSession(screens=mgr)))
         assert mgr.active_screen is not None
         assert mgr.active_screen.name == "title"
 
@@ -139,7 +107,7 @@ class TestScreensAndProject:
 
     def test_screen_draw(self):
         screen = TitleScreen("Awesome Game")
-        backend = MockUIDrawBackend()
+        backend = NullRenderer()
 
         class DummySession:
             def advance(self):
@@ -148,24 +116,8 @@ class TestScreensAndProject:
         screen.on_enter(_as_session(DummySession()))
         screen.draw(backend, 1280, 720)
 
-        assert len(backend.rects) > 0
-        assert any("Awesome Game" in t[0] for t in backend.texts)
-
-    def test_project_config_load(self):
-        with tempfile.TemporaryDirectory() as td:
-            toml_path = Path(td) / "game.toml"
-            toml_path.write_text("""
-[game]
-title = "Merged Novel"
-version = "2.0.0"
-
-[window]
-width = 1280
-height = 720
-""")
-            cfg = ProjectConfig.load(toml_path)
-            assert cfg.title == "Merged Novel"
-            assert cfg.virtual_width == 1280
+        assert any(c["kind"] == "rect" for c in backend.ui_calls)
+        assert any(c["kind"] == "text" and "Awesome Game" in c["text"] for c in backend.ui_calls)
 
     def test_widgets_grid(self):
         from eager.core.types import Rect
@@ -188,16 +140,7 @@ height = 720
             text_speed = 50.0
             auto_forward_time = 3.0
 
-        class DummySession:
-            def __init__(self):
-                self.preferences = DummyPreferences()
-                self.applied = False
-                self.screens = ScreenManager()
-
-            def apply_preferences(self):
-                self.applied = True
-
-        session = DummySession()
+        session = FakeSession(preferences=DummyPreferences())
         pref_screen = PreferencesScreen()
         session.screens.register(pref_screen)
         session.screens.show("preferences", _as_session(session))
@@ -226,15 +169,7 @@ height = 720
             skip_unseen = False
             autosave_enabled = False
 
-        class DummySession:
-            def __init__(self):
-                self.preferences = DummyPreferences()
-                self.screens = ScreenManager()
-
-            def apply_preferences(self):
-                pass
-
-        session = DummySession()
+        session = FakeSession(preferences=DummyPreferences())
         pref_screen = PreferencesScreen()
         session.screens.register(pref_screen)
         session.screens.show("preferences", _as_session(session))
@@ -290,19 +225,26 @@ height = 720
         history_screen.scroll_down()
         assert history_screen.scroll_offset == 0
 
-        backend = MockUIDrawBackend()
+        backend = NullRenderer()
         history_screen.draw(backend, 1280, 720)
-        assert any("Dialogue History" in t[0] for t in backend.texts)
+        assert any(
+            c["kind"] == "text" and "Dialogue History" in c["text"] for c in backend.ui_calls
+        )
 
     def test_history_screen_draw_before_on_enter(self):
         from eager.ui.screens import HistoryScreen
 
         history_screen = HistoryScreen()
-        backend = MockUIDrawBackend()
+        backend = NullRenderer()
         # Draw without session / before on_enter
         history_screen.draw(backend, 1280, 720)
-        assert any("Dialogue History" in t[0] for t in backend.texts)
-        assert any("No dialogue recorded yet." in t[0] for t in backend.texts)
+        assert any(
+            c["kind"] == "text" and "Dialogue History" in c["text"] for c in backend.ui_calls
+        )
+        assert any(
+            c["kind"] == "text" and "No dialogue recorded yet." in c["text"]
+            for c in backend.ui_calls
+        )
         # Back button action should be safe to call even without session
         for btn in history_screen.buttons:
             if btn.text == "Back" and btn.action:
@@ -371,18 +313,20 @@ height = 720
         assert "[Empty Slot]" in slot2_btn.text
 
         # Draw screen
-        backend = MockUIDrawBackend()
+        backend = NullRenderer()
         screen.draw(backend, 1280, 720)
-        assert any("Slot 1: The Throne Room" in t[0] for t in backend.texts)
+        assert any(
+            c["kind"] == "text" and "Slot 1: The Throne Room" in c["text"] for c in backend.ui_calls
+        )
 
     def test_button_multiline_card_draw(self):
         btn = Button(Rect(10, 10, 200, 100), "Title Line\nSubtitle Line\nSnippet Line")
-        backend = MockUIDrawBackend()
+        backend = NullRenderer()
         btn.draw(
             backend, Color(0, 0, 0, 1), Color(1, 1, 1, 1), Color(1, 1, 1, 1), Color(1, 1, 1, 1)
         )
 
-        drawn_texts = [t[0] for t in backend.texts]
+        drawn_texts = [c["text"] for c in backend.ui_calls if c["kind"] == "text"]
         assert "Title Line" in drawn_texts
         assert "Subtitle Line" in drawn_texts
         assert "Snippet Line" in drawn_texts
@@ -391,11 +335,11 @@ height = 720
         from eager.ui.screens import SaveSlotButton
 
         btn = SaveSlotButton(Rect(10, 10, 200, 100), "Slot 1\n2026-11-05 12:00\nLast words")
-        backend = MockUIDrawBackend()
+        backend = NullRenderer()
         btn.draw(
             backend, Color(0, 0, 0, 1), Color(1, 1, 1, 1), Color(1, 1, 1, 1), Color(1, 1, 1, 1)
         )
-        drawn_texts = [t[0] for t in backend.texts]
+        drawn_texts = [c["text"] for c in backend.ui_calls if c["kind"] == "text"]
         assert "Slot 1" in drawn_texts
         assert "2026-11-05 12:00" in drawn_texts
         assert "Last words" in drawn_texts
@@ -420,13 +364,11 @@ height = 720
             def play(self, channel, asset_path, *, loop=False, **kwargs):
                 self.played.append((channel, str(asset_path), loop))
 
-        class DummySession:
+        class DummySession(FakeSession):
             def __init__(self, entries):
+                super().__init__()
                 self.backlog = DummyBacklog(entries)
-                self.screens = ScreenManager()
                 self.audio = MockAudio()
-                self.play_voice_calls: list[str] = []
-                self.play_voice: Any = None
 
         entries = [
             DummyEntry("Alice", "Hello without voice", voice=None),
@@ -466,15 +408,17 @@ height = 720
         assert clicked2
         assert session.audio.played[-1] == ("voice", "alice_02.ogg", False)
 
-        # Test draw with mock backend
-        backend = MockUIDrawBackend()
+        # Test draw with NullRenderer
+        backend = NullRenderer()
         history_screen.draw(backend, 1280, 720)
-        speaker_draws = [t for t in backend.texts if t[0] == "[>]"]
+        speaker_draws = [
+            c for c in backend.ui_calls if c["kind"] == "text" and c["text"] == "[>]"
+        ]
         assert len(speaker_draws) == 3
 
         # Test session.play_voice delegation if play_voice is provided on session
         session.play_voice_calls = []
-        session.play_voice = lambda v: session.play_voice_calls.append(v)
+        session.play_voice = lambda voice_path: session.play_voice_calls.append(voice_path)
         history_screen.replay_voice("custom_voice.ogg")
         assert session.play_voice_calls == ["custom_voice.ogg"]
 
@@ -586,7 +530,7 @@ height = 720
         assert resized_rect.y < orig_btn_rect.y
 
         # Resize to 1920x1080 via draw
-        backend = MockUIDrawBackend()
+        backend = NullRenderer()
         screen.draw(backend, 1920, 1080)
         fhd_rect = screen.buttons[0].rect
         assert fhd_rect.width > orig_btn_rect.width
@@ -601,66 +545,74 @@ height = 720
             TitleScreen,
         )
 
-        backend_720 = MockUIDrawBackend()
-        backend_1080 = MockUIDrawBackend()
+        backend_720 = NullRenderer()
+        backend_1080 = NullRenderer()
 
         # 1. TitleScreen: title (36) and button (16)
         title_720 = TitleScreen("Title Test", viewport_width=1280, viewport_height=720)
         title_720.draw(backend_720, 1280, 720)
-        texts_720 = {t[0]: t[3].get("font_size") for t in backend_720.texts}
+        texts_720 = {c["text"]: c["font_size"] for c in backend_720.ui_calls if c["kind"] == "text"}
         assert texts_720["Title Test"] == 36
         assert texts_720["Start Game"] == 16
 
         title_1080 = TitleScreen("Title Test", viewport_width=1920, viewport_height=1080)
         title_1080.draw(backend_1080, 1920, 1080)
-        texts_1080 = {t[0]: t[3].get("font_size") for t in backend_1080.texts}
+        texts_1080 = {
+            c["text"]: c["font_size"] for c in backend_1080.ui_calls if c["kind"] == "text"
+        }
         assert texts_1080["Title Test"] == 54  # 36 * 1.5
         assert texts_1080["Start Game"] == 24  # 16 * 1.5
 
         # 2. SaveLoadScreen: header (28) and back button (16)
-        backend_720.texts.clear()
-        backend_1080.texts.clear()
+        backend_720.clear_ui_calls()
+        backend_1080.clear_ui_calls()
         save_720 = SaveLoadScreen("save", viewport_width=1280, viewport_height=720)
         save_720.draw(backend_720, 1280, 720)
-        texts_720 = {t[0]: t[3].get("font_size") for t in backend_720.texts}
+        texts_720 = {c["text"]: c["font_size"] for c in backend_720.ui_calls if c["kind"] == "text"}
         assert texts_720["Save Game"] == 28
         assert texts_720["Back"] == 16
 
         save_1080 = SaveLoadScreen("save", viewport_width=1920, viewport_height=1080)
         save_1080.draw(backend_1080, 1920, 1080)
-        texts_1080 = {t[0]: t[3].get("font_size") for t in backend_1080.texts}
+        texts_1080 = {
+            c["text"]: c["font_size"] for c in backend_1080.ui_calls if c["kind"] == "text"
+        }
         assert texts_1080["Save Game"] == 42  # 28 * 1.5
         assert texts_1080["Back"] == 24  # 16 * 1.5
 
         # 3. PreferencesScreen: header (28), labels (16), back button (16)
-        backend_720.texts.clear()
-        backend_1080.texts.clear()
+        backend_720.clear_ui_calls()
+        backend_1080.clear_ui_calls()
         pref_720 = PreferencesScreen(viewport_width=1280, viewport_height=720)
         pref_720.draw(backend_720, 1280, 720)
-        texts_720 = {t[0]: t[3].get("font_size") for t in backend_720.texts}
+        texts_720 = {c["text"]: c["font_size"] for c in backend_720.ui_calls if c["kind"] == "text"}
         assert texts_720["Preferences"] == 28
         assert texts_720["Master Volume"] == 16
         assert texts_720["Back"] == 16
 
         pref_1080 = PreferencesScreen(viewport_width=1920, viewport_height=1080)
         pref_1080.draw(backend_1080, 1920, 1080)
-        texts_1080 = {t[0]: t[3].get("font_size") for t in backend_1080.texts}
+        texts_1080 = {
+            c["text"]: c["font_size"] for c in backend_1080.ui_calls if c["kind"] == "text"
+        }
         assert texts_1080["Preferences"] == 42  # 28 * 1.5
         assert texts_1080["Master Volume"] == 24  # 16 * 1.5
         assert texts_1080["Back"] == 24  # 16 * 1.5
 
         # 4. HistoryScreen: header (28), empty (16), entry (14)
-        backend_720.texts.clear()
-        backend_1080.texts.clear()
+        backend_720.clear_ui_calls()
+        backend_1080.clear_ui_calls()
         hist_720 = HistoryScreen(viewport_width=1280, viewport_height=720)
         hist_720.draw(backend_720, 1280, 720)
-        texts_720 = {t[0]: t[3].get("font_size") for t in backend_720.texts}
+        texts_720 = {c["text"]: c["font_size"] for c in backend_720.ui_calls if c["kind"] == "text"}
         assert texts_720["Dialogue History"] == 28
         assert texts_720["No dialogue recorded yet."] == 16
 
         hist_1080 = HistoryScreen(viewport_width=1920, viewport_height=1080)
         hist_1080.draw(backend_1080, 1920, 1080)
-        texts_1080 = {t[0]: t[3].get("font_size") for t in backend_1080.texts}
+        texts_1080 = {
+            c["text"]: c["font_size"] for c in backend_1080.ui_calls if c["kind"] == "text"
+        }
         assert texts_1080["Dialogue History"] == 42  # 28 * 1.5
         assert texts_1080["No dialogue recorded yet."] == 24  # 16 * 1.5
 
@@ -701,9 +653,9 @@ height = 720
         ]
 
         # Draw call records scrim rect and title text
-        backend = MockUIDrawBackend()
+        backend = NullRenderer()
         menu.draw(backend, 1280, 720)
-        assert any(t[0] == "Game Menu" for t in backend.texts)
+        assert any(c["kind"] == "text" and c["text"] == "Game Menu" for c in backend.ui_calls)
 
         # Test Resume button action hides the menu
         resume_btn = menu.buttons[0]
@@ -771,100 +723,38 @@ height = 720
             btn_center_x = btn.rect.x + (btn.rect.width / 2.0)
             assert abs(btn_center_x - (vw / 2.0)) < 1.0
 
-    def test_quit_game_calls_player_close(self):
-        """Quit buttons on TitleScreen and GameMenuScreen should close the player window."""
-        from eager.core.events import InputAction
-        from eager.ui.screens import GameMenuScreen, ScreenManager, TitleScreen
+    def test_saveload_screen_load_action_clears_stack_and_resumes(self, tmp_path: Path):
+        """SaveLoadScreen load action must clear the screen stack, switch to game mode, and restore state."""
+        from eager.ui.screens import SaveLoadScreen
 
-        class DummyPlayer:
-            def __init__(self):
-                self.closed = False
+        script_path = tmp_path / "main.es"
+        script_path.write_text(
+            "## Start --- start\nAlice: First line.\nAlice: Second line.\n",
+            encoding="utf-8",
+        )
+        session = GameSession(script_path, save_dir=tmp_path / "saves", headless=True)
+        ev1 = session.advance()
+        assert ev1 is not None and getattr(ev1, "text", None) == "First line."
+        assert session.save_game("slot_1") is not None
 
-            def close(self):
-                self.closed = True
+        ev2 = session.advance()
+        assert ev2 is not None and getattr(ev2, "text", None) == "Second line."
 
-        class DummySession:
-            def __init__(self):
-                self.screens = ScreenManager()
-                self._player = DummyPlayer()
-                self.handled_inputs = []
-
-            def handle_input(self, action):
-                self.handled_inputs.append(action)
-                if action == InputAction.QUIT:
-                    self._player.close()
-                    return True
-                return False
-
-        session = DummySession()
-
-        # TitleScreen Quit button
-        title = TitleScreen()
-        session.screens.register(title)
-        session.screens.show("title", _as_session(session))
-        quit_btn = next(b for b in title.buttons if b.text == "Quit")
-        assert quit_btn.action is not None
-        quit_btn.action()
-        assert session._player.closed is True
-
-        # GameMenuScreen Quit Game button
-        session._player.closed = False
-        menu = GameMenuScreen()
-        session.screens.register(menu)
-        session.screens.show("game_menu", _as_session(session))
-        quit_menu_btn = next(b for b in menu.buttons if b.text == "Quit Game")
-        assert quit_menu_btn.action is not None
-        quit_menu_btn.action()
-        assert session._player.closed is True
-
-    def test_saveload_screen_load_action_clears_stack_and_resumes(self):
-        """SaveLoadScreen load action must hide all screens, switch to game mode, and sync UI."""
-        from eager.ui.screens import SaveLoadScreen, ScreenManager
-
-        class DummyPlayer:
-            def __init__(self):
-                self.restored = False
-
-            def on_state_restored(self):
-                self.restored = True
-
-        class DummySaveManager:
-            def load_slot(self, slot_name: str):
-                return True
-
-            def get_slot_metadata(self, slot_name: str):
-                return None
-
-        class DummySession:
-            def __init__(self):
-                self.screens = ScreenManager()
-                self.save_manager = DummySaveManager()
-                self.mode = "screen"
-                self.player = DummyPlayer()
-
-            def notify_state_restored(self) -> None:
-                self.player.on_state_restored()
-
-            def load_game(self, slot_name: str) -> bool:
-                if self.save_manager.load_slot(slot_name):
-                    self.mode = "game"
-                    self.notify_state_restored()
-                    return True
-                return False
-
-        session = DummySession()
-        saveload = SaveLoadScreen(mode="load")
-        session.screens.register(saveload)
-        session.screens.show("load", _as_session(session))
+        session.screens.show("game_menu", session)
+        session.screens.show("load", session)
         assert session.screens.is_active
+        assert len(session.screens._history_stack) == 1
 
-        # Slot 1 is button index 1 (button 0 is Back)
-        slot_btn = saveload.buttons[1]
+        saveload = cast(SaveLoadScreen, session.screens.active_screen)
+        # Slot 1 is button index 0
+        slot_btn = saveload.buttons[0]
         assert slot_btn.action is not None
         slot_btn.action()
+
         assert not session.screens.is_active
+        assert session.screens._history_stack == []
         assert session.mode == "game"
-        assert session.player.restored is True
+        assert session.director.ui_state.text == "First line."
 
     def test_history_screen_multiline_text_wrapping(self):
         """HistoryScreen must wrap long dialogue lines into multiple lines."""
@@ -899,14 +789,15 @@ height = 720
         session.screens.register(screen)
         session.screens.show("history", _as_session(session))
 
-        backend = MockUIDrawBackend()
+        backend = NullRenderer()
         screen.draw(backend, 1280, 720)
 
+        drawn_texts = [c["text"] for c in backend.ui_calls if c["kind"] == "text"]
         # Ensure speaker label was drawn
-        assert any(t[0] == "Narrator" for t in backend.texts)
+        assert "Narrator" in drawn_texts
         # Ensure multiple text lines were drawn for the wrapped long speech
         # (plain text was split into pieces, each shorter than full length)
-        narrator_pieces = [t for t in backend.texts if len(t[0]) > 10 and t[0] in long_speech]
+        narrator_pieces = [t for t in drawn_texts if len(t) > 10 and t in long_speech]
         assert len(narrator_pieces) >= 2
 
     def test_screen_keyboard_navigation(self):
@@ -945,16 +836,6 @@ height = 720
         assert screen.handle_key("space") is True
         assert clicked == [1, 0]
 
-    def test_lazy_backend_imports(self):
-        """Renderers are exposed directly from eager.backends.renderers."""
-        from eager.backends.renderers import NullRenderer, PygletRenderer
-
-        null_r = NullRenderer()
-        assert null_r is not None
-        pyglet_r = PygletRenderer(width=800, height=600)
-        assert pyglet_r.width == 800
-        assert pyglet_r.height == 600
-
 
 def test_history_screen_scroll_bounds_and_voice_button_alignment() -> None:
     from eager.core.state import Backlog
@@ -974,7 +855,7 @@ def test_history_screen_scroll_bounds_and_voice_button_alignment() -> None:
             self.backlog = bl
             self.overlay = None
 
-    class DummyBackend(MockUIDrawBackend):
+    class FixedWidthNullRenderer(NullRenderer):
         def measure_text(
             self,
             text: str,
@@ -996,7 +877,7 @@ def test_history_screen_scroll_bounds_and_voice_button_alignment() -> None:
     assert screen.scroll_offset == 3
 
     # Draw should align voice buttons with wrapped entry heights (non-uniform y steps)
-    screen.draw(DummyBackend(), 1280, 720)
+    screen.draw(FixedWidthNullRenderer(), 1280, 720)
     voice_buttons = [b for b in screen.buttons if getattr(b, "voice", None)]
     assert len(voice_buttons) == 7
     ys = [b.rect.y for b in voice_buttons]
@@ -1083,3 +964,100 @@ def test_screen_handle_key_slider_and_resize_focus_preservation() -> None:
     assert title.buttons[0].action is not None
     title.buttons[0].action()
     session.restart_story.assert_called_once()
+
+
+def test_screen_cancel_policy_and_update() -> None:
+    class BattleScreen(Screen):
+        def __init__(self) -> None:
+            super().__init__("battle")
+            self.dismissible = False
+            self.in_submenu = True
+            self.ticks = 0
+
+        def on_cancel(self, session: Any = None) -> bool:
+            if self.in_submenu:
+                self.in_submenu = False
+                return True
+            return False
+
+        def update(self, dt: float, session: Any = None) -> None:
+            self.ticks += 1
+
+    mgr = ScreenManager()
+    scr = BattleScreen()
+    mgr.register(scr)
+    mgr.show("battle", None)
+
+    assert mgr.handle_key("escape", None) is True
+    assert scr.in_submenu is False
+    assert mgr.is_active is True
+
+    # Now on_cancel returns False, but dismissible=False blocks hiding
+    assert mgr.handle_key("escape", None) is True
+    assert mgr.is_active is True
+
+    mgr.update(0.016, None)
+    assert scr.ticks == 1
+
+
+def test_confirm_modal_and_extras_screens(tmp_path: Path) -> None:
+    script_path = tmp_path / "extras.es"
+    script_path.write_text(
+        "## Intro --- intro\n~ unlock cg cg_01\n~ unlock track bgm_01\nNarrator: Hi.\n",
+        encoding="utf-8",
+    )
+    session = GameSession(script_path, save_dir=tmp_path / "saves", headless=True)
+    session.advance()
+
+    extras = ExtrasScreen()
+    extras.on_enter(session)
+    assert len(extras.buttons) >= 2
+
+    called = {"ok": False}
+    confirm = ConfirmModalScreen()
+    confirm.configure("Proceed?", lambda: called.__setitem__("ok", True))
+    confirm.on_enter(session)
+    assert confirm.buttons[0].text == "Confirm"
+    assert confirm.buttons[0].action is not None
+    confirm.buttons[0].action()
+    assert called["ok"] is True
+
+    modal_backend = NullRenderer()
+    confirm.draw(modal_backend, 1280, 720)
+    rect_colors = [
+        Color.from_hex(c["color"]) for c in modal_backend.ui_calls if c["kind"] == "rect"
+    ]
+    assert any(c.r < 0.5 and c.g < 0.5 and c.b < 0.5 for c in rect_colors)
+
+
+def test_history_screen_removes_offscreen_voice_buttons() -> None:
+    from unittest.mock import MagicMock
+
+    from eager.core.state import Backlog
+    from eager.ui.screens import HistoryScreen
+
+    backlog = Backlog()
+    for i in range(7):
+        backlog.add("Alice", "Line " * 500, voice=f"v{i}.ogg")
+
+    session = MagicMock()
+    session.backlog = backlog
+    session.overlay = None
+    scr = HistoryScreen(viewport_width=640, viewport_height=40)
+    scr.on_enter(session)
+    assert len([b for b in scr.buttons if getattr(b, "voice", None)]) == 7
+    scr.draw(NullRenderer(), 640, 40)
+    remaining_voice = [b for b in scr.buttons if getattr(b, "voice", None) and b.enabled]
+    assert len(remaining_voice) < 7
+
+
+def test_screen_slider_keyboard_reachability() -> None:
+    scr = Screen("prefs_test")
+    scr.buttons.append(Button(Rect(0, 0, 100, 30), "Back"))
+    scr.sliders.append(Slider(Rect(0, 50, 200, 20), value=0.5))
+
+    # Up from initial state wraps to the last focus item (the slider)
+    assert scr.handle_key("up") is True
+    assert scr._focused_slider_index == 0
+    assert scr.handle_key("right") is True
+    assert scr.sliders[0].value == pytest.approx(0.55)

@@ -105,6 +105,7 @@ nav:
         - Assets: api/eager/core/assets.md
         - Audio: api/eager/core/audio.md
         - Events: api/eager/core/events.md
+        - Hooks: api/eager/core/hooks.md
         - Layout: api/eager/core/layout.md
         - Saves: api/eager/core/saves.md
         - State: api/eager/core/state.md
@@ -112,10 +113,10 @@ nav:
         - Text: api/eager/core/text.md
         - Types: api/eager/core/types.md
       - Script:
+        - Assets: api/eager/script/assets.md
         - AST: api/eager/script/ast.md
         - Expressions: api/eager/script/expr.md
         - Scene Graph: api/eager/script/graph.md
-        - Hooks: api/eager/script/hooks.md
         - Includes: api/eager/script/includes.md
         - Parser: api/eager/script/parser.md
         - Tokens: api/eager/script/tokens.md
@@ -131,6 +132,9 @@ nav:
         - Screens:
           - Overview: api/eager/ui/screens/index.md
       - Session:
+        - GameSession: api/eager/session/index.md
+        - Input Router: api/eager/session/input_router.md
+        - Playback Pacer: api/eager/session/pacing.md
       - Backends:
         - Types & Protocols: api/eager/backends/types.md
         - Renderers:

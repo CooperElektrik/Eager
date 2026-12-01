@@ -37,7 +37,6 @@ Rollback must restore story and UI/choice states together. `PersistentData` trac
 ## Direct layer wiring & lifecycle notifications
 
 `GameSession` wires `StageDirector`, `UIOverlay`, `ScreenManager`, and `AudioMixer` directly (using `NullRenderer` / `NullAudioBackend` when `headless=True` or `backend="null"`).
-- When session state is restored (e.g. on save load or rollback), `GameSession.notify_state_restored()` invokes `on_state_restored()` on registered lifecycle listeners (such as `BasePlayer`) to synchronize visual presentation cleanly.
 
 ## Bidirectional AST serialization
 
@@ -46,9 +45,9 @@ All 22 AST nodes implement the runtime-checkable `AstNode` protocol and support 
 ## Exception hierarchies
 
 Eager maintains clean domain exception hierarchies:
-- `EagerCoreError` (`eager.core.exceptions`)
+- `EagerCoreError` (`eager.core.types`)
 - `EagerScriptError` (`eager.script`)
-- `EagerBackendError` (`eager.backends.exceptions`)
+- `EagerBackendError` (`eager.backends.types`)
 
 ## Graphics layers
 

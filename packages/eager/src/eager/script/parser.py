@@ -542,7 +542,7 @@ class ScreenplayParser:
                         start_col + m.start(1),
                         start_col + m.end(1),
                         vn,
-                        {"role": "def", "default_value": ec},
+                        {"role": "def", "is_definition": True, "default_value": ec},
                     )
                     e_s = start_col + m.start(2)
                     self._tok("expr", line_0, e_s, start_col + m.end(2), ec)
@@ -631,7 +631,7 @@ class ScreenplayParser:
                     start_col + m.start(1),
                     start_col + m.end(1),
                     vn.strip(),
-                    {"role": "def", "default_value": repr(default_val)},
+                    {"role": "def", "is_definition": True, "default_value": repr(default_val)},
                 )
                 return ParsedInput(
                     vn.strip(), prompt_text, default_val, max_len, idx, start_col, end_col

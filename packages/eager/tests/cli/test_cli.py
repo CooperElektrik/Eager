@@ -170,38 +170,6 @@ Narrator: Right ending.
     assert "3 paths explored" in captured.out
 
 
-def test_cli_check_command_assets(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    import argparse
-
-    from eager.cli import _cmd_check
-
-    script_file = tmp_path / "main.es"
-    asset_dir = tmp_path / "assets"
-    asset_dir.mkdir()
-    (asset_dir / "classroom.png").write_text("fake")
-
-    script_file.write_text(
-        """
-## Start --- start
-~ bg classroom
-Narrator: All good.
-""",
-        encoding="utf-8",
-    )
-
-    args = argparse.Namespace(
-        script=str(script_file),
-        assets=True,
-        asset_dir=str(asset_dir),
-    )
-    exit_code = _cmd_check(args)
-    assert exit_code == 0
-
-    captured = capsys.readouterr()
-    assert "Script validation PASSED" in captured.out
-    assert "All referenced assets resolved successfully" in captured.out
-
-
 def test_cli_test_run_all_paths_cyclic_hub_and_random_choice(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -58,6 +58,7 @@ def validate(
     warn_unknown_hooks: bool = False,
 ) -> ValidationResult:
     """Validate a parsed screenplay AST for broken links, duplicate labels, and issues."""
+    from eager.core.hooks import BUILTIN_HOOK_NAMES
     from eager.script.ast import (
         EagerScriptError,
         ParsedCall,
@@ -79,7 +80,6 @@ def validate(
     )
     from eager.script.expr import ExprError, compile_expr
     from eager.script.graph import to_graph
-    from eager.script.hooks import BUILTIN_HOOK_NAMES
 
     errors: list[ValidationError] = []
     warnings: list[ValidationError] = []
@@ -89,11 +89,11 @@ def validate(
     has_return = has_call = current_label_seen = False
     first_call_line = 0
 
-    def _err(msg: str, line: int) -> None:
-        errors.append(ValidationError(msg, line, "error"))
+    def _err(msg: str, line: int, code: str = "", symbol: str | None = None) -> None:
+        errors.append(ValidationError(msg, line, "error", code=code, symbol=symbol))
 
-    def _warn(msg: str, line: int) -> None:
-        warnings.append(ValidationError(msg, line, "warning"))
+    def _warn(msg: str, line: int, code: str = "", symbol: str | None = None) -> None:
+        warnings.append(ValidationError(msg, line, "warning", code=code, symbol=symbol))
 
     def _check_expr(
         expr_src: str, line: int, context: str, prefix: str = "Invalid expression in "
@@ -101,7 +101,7 @@ def validate(
         try:
             compile_expr(expr_src)
         except ExprError as e:
-            _err(f"{prefix}{context}: {e}", line)
+            _err(f"{prefix}{context}: {e}", line, code="E_INVALID_EXPR")
 
     _PREAMBLE_MSGS = {
         ParsedJump: "Jump statement ('->') must appear inside a scene, not in preamble",
@@ -127,6 +127,7 @@ def validate(
                     _err(
                         f"Unclosed @if block (started at line {if_stack[-1][0]}) before new scene label",
                         item.line_number,
+                        code="E_UNCLOSED_IF",
                     )
                     if_stack.clear()
                 current_label_seen = True
@@ -134,6 +135,8 @@ def validate(
                     _err(
                         f"Duplicate label identifier '{item.name}' (previously defined at line {labels[item.name]})",
                         item.line_number,
+                        code="E_DUPLICATE_LABEL",
+                        symbol=item.name,
                     )
                 else:
                     labels[item.name] = item.line_number
@@ -148,16 +151,20 @@ def validate(
                 if is_inline:
                     term_info = None
                 if not is_inline and not current_label_seen:
-                    _err("@if block must appear inside a scene, not in preamble", item.line_number)
+                    _err(
+                        "@if block must appear inside a scene, not in preamble",
+                        item.line_number,
+                        code="E_PREAMBLE_STMT",
+                    )
                 _check_expr(item.expr_src, item.line_number, "condition" if is_inline else "@if")
                 if_stack.append([item.line_number, False])
                 continue
             if isinstance(item, ParsedElif):
                 term_info = if_term_stack[-1] if if_term_stack else None
                 if not if_stack:
-                    _err("@elif without matching @if", item.line_number)
+                    _err("@elif without matching @if", item.line_number, code="E_UNMATCHED_BRANCH")
                 elif if_stack[-1][1]:
-                    _err("@elif cannot follow @else", item.line_number)
+                    _err("@elif cannot follow @else", item.line_number, code="E_UNMATCHED_BRANCH")
                 else:
                     _check_expr(
                         item.expr_src, item.line_number, "condition" if is_inline else "@elif"
@@ -166,7 +173,7 @@ def validate(
             if isinstance(item, ParsedElse):
                 term_info = if_term_stack[-1] if if_term_stack else None
                 if not if_stack:
-                    _err("@else without matching @if", item.line_number)
+                    _err("@else without matching @if", item.line_number, code="E_UNMATCHED_BRANCH")
                 elif if_stack[-1][1]:
                     _err("Multiple @else clauses in single @if block", item.line_number)
                 else:
@@ -234,14 +241,23 @@ def validate(
                 _check_expr(item.expr_src, item.line_number, "@default")
 
         for line_num, _ in if_stack:
-            _err(f"Unclosed @if block (started at line {line_num})", line_num)
+            _err(f"Unclosed @if block (started at line {line_num})", line_num, code="E_UNCLOSED_IF")
 
     _validate_block(items, is_inline=False)
     for target, line_num, ref_type in references:
         if target not in labels:
-            _err(f"Undefined target label '{target}' in {ref_type}", line_num)
+            _err(
+                f"Undefined target label '{target}' in {ref_type}",
+                line_num,
+                code="E_UNDEFINED_LABEL",
+                symbol=target,
+            )
     if has_call and not has_return:
-        _warn("Subroutine call ('>>') found, but script contains no return ('<<')", first_call_line)
+        _warn(
+            "Subroutine call ('>>') found, but script contains no return ('<<')",
+            first_call_line,
+            code="W_UNRETURNED_CALL",
+        )
 
     if labels and not errors:
         try:
@@ -258,11 +274,15 @@ def validate(
                     _warn(
                         f"Label '{name}' is defined but never targeted by any jump, call, or choice",
                         line_num,
+                        code="W_UNUSED_LABEL",
+                        symbol=name,
                     )
                 elif name not in reachable:
                     _warn(
                         f"Label '{name}' is unreachable from the script entry point ('{graph.entry}')",
                         line_num,
+                        code="W_UNREACHABLE_LABEL",
+                        symbol=name,
                     )
 
             uncond_exits: dict[str, tuple[str, int]] = {}
@@ -298,6 +318,7 @@ def validate(
                             _warn(
                                 f"Cyclical traversal detected: {' -> '.join(cycle + [curr])} (unconditional loop with no player choices or exit)",
                                 uncond_exits[path[-1]][1],
+                                code="W_CYCLE",
                             )
                         break
                     if curr in visited:

@@ -8,7 +8,7 @@ from typing import ClassVar, Protocol, TypeAlias, runtime_checkable
 
 
 class EagerScriptError(Exception):
-    """Base exception for all errors raised within eager-script."""
+    """Base exception for all errors raised within eager.script."""
 
 
 class ParseError(EagerScriptError):

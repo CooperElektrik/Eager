@@ -1,34 +1,20 @@
-"""Unit tests for SaveManager, CheckpointHistory, SaveData, persistence, and schema migrations."""
+"""Unit tests for SaveManager, CheckpointHistory, SaveData, Backlog, PersistentData, and Preferences."""
+
+from __future__ import annotations
 
 import json
 import time
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
-from eager.core.events import InputAction
 from eager.core.saves import SaveData, SaveManager, SaveMetadata
-from eager.core.state import Checkpoint, CheckpointHistory, StorySnapshot
+from eager.core.state import Backlog, Checkpoint, CheckpointHistory
 from eager.core.storage import PersistentData, Preferences
-from eager.session import GameSession
-
-PERSISTENCE_SAMPLE_SCRIPT = """
-## Start --- start
-Alice: Welcome!
-? Path A (path_a)
-? Path B (path_b)
-
-## Path A --- path_a
-Alice: You took path A.
-
-## Path B --- path_b
-Alice: You took path B.
-"""
-
+from eager.core.types import StorageError
 
 # ---------------------------------------------------------------------------
-# CheckpointHistory
+# CheckpointHistory & Backlog
 # ---------------------------------------------------------------------------
 
 
@@ -78,6 +64,16 @@ def test_checkpoint_history_clear() -> None:
     assert not ch.can_rollback
 
 
+def test_backlog() -> None:
+    bl = Backlog(max_entries=2)
+    bl.add("Alice", "Hello")
+    bl.add("Bob", "Hi")
+    bl.add("Charlie", "Hey")
+    assert len(bl) == 2
+    assert bl.entries[0].speaker == "Bob"
+    assert bl.entries[1].speaker == "Charlie"
+
+
 # ---------------------------------------------------------------------------
 # SaveManager & Persistent System
 # ---------------------------------------------------------------------------
@@ -93,23 +89,19 @@ def test_save_manager_crud(tmp_path: Path) -> None:
         ui={"text": "Welcome to town!"},
     )
 
-    # Save slot
     meta = manager.save_slot("slot_1", cp)
     assert meta.slot_name == "slot_1"
     assert meta.scene_id == "start"
     assert meta.dialogue_snippet == "Welcome to town!"
 
-    # List slots
     slots = manager.list_slots()
     assert len(slots) == 1
     assert slots[0].slot_name == "slot_1"
 
-    # Load slot
     loaded = manager.load_slot("slot_1")
     assert loaded is not None
     assert loaded.story["variables"]["gold"] == 100
 
-    # Delete slot
     assert manager.delete_slot("slot_1") is True
     assert manager.load_slot("slot_1") is None
     assert len(manager.list_slots()) == 0
@@ -123,7 +115,6 @@ def test_save_data_roundtrip() -> None:
         backlog_len=0,
         ui={},
     )
-    # Also test SaveData directly
     save_data = SaveData(
         metadata=SaveMetadata(
             slot_name="test",
@@ -140,29 +131,6 @@ def test_save_data_roundtrip() -> None:
     assert restored.checkpoint.story["current_scene"] == "start"
 
 
-def test_quicksave_and_autosave(tmp_path: Path) -> None:
-    manager = SaveManager(tmp_path)
-    cp = Checkpoint(
-        story={"current_scene": "checkpoint"},
-        visual={},
-        audio={},
-        backlog_len=0,
-        ui={},
-    )
-
-    meta = manager.quicksave(cp)
-    assert meta.slot_name == "quick_1"
-    ql = manager.quickload()
-    assert ql is not None
-    assert ql.story["current_scene"] == "checkpoint"
-
-    meta_auto = manager.autosave(cp)
-    assert meta_auto.slot_name == "auto_1"
-    al = manager.autoload()
-    assert al is not None
-    assert al.story["current_scene"] == "checkpoint"
-
-
 def test_quicksave_circular_rotation(tmp_path: Path) -> None:
     manager = SaveManager(tmp_path, max_quicksaves=3)
     checkpoints = [
@@ -170,7 +138,6 @@ def test_quicksave_circular_rotation(tmp_path: Path) -> None:
         for i in range(1, 6)
     ]
 
-    # 1. Fill 3 slots: quick_1, quick_2, quick_3
     m1 = manager.quicksave(checkpoints[0])
     time.sleep(0.005)
     m2 = manager.quicksave(checkpoints[1])
@@ -182,12 +149,10 @@ def test_quicksave_circular_rotation(tmp_path: Path) -> None:
     assert m2.slot_name == "quick_2"
     assert m3.slot_name == "quick_3"
 
-    # Quickload should load latest (scene_3)
     ql = manager.quickload()
     assert ql is not None
     assert ql.story["current_scene"] == "scene_3"
 
-    # 2. 4th save should rotate and overwrite oldest (quick_1)
     m4 = manager.quicksave(checkpoints[3])
     time.sleep(0.005)
     assert m4.slot_name == "quick_1"
@@ -195,7 +160,6 @@ def test_quicksave_circular_rotation(tmp_path: Path) -> None:
     assert ql is not None
     assert ql.story["current_scene"] == "scene_4"
 
-    # 3. 5th save should rotate and overwrite next oldest (quick_2)
     m5 = manager.quicksave(checkpoints[4])
     time.sleep(0.005)
     assert m5.slot_name == "quick_2"
@@ -227,7 +191,6 @@ def test_autosave_circular_rotation(tmp_path: Path) -> None:
     assert al is not None
     assert al.story["current_scene"] == "auto_scene_2"
 
-    # Overwrite oldest (auto_1)
     m3 = manager.autosave(cp3)
     assert m3.slot_name == "auto_1"
     al = manager.autoload()
@@ -253,7 +216,6 @@ def test_legacy_unindexed_quick_and_auto_slots(tmp_path: Path) -> None:
     assert al_legacy is not None
     assert al_legacy.story["current_scene"] == "legacy_auto"
 
-    # Quicksaving now should write to quick_1 and become the latest
     cp_new = Checkpoint(
         story={"current_scene": "new_quick_1"}, visual={}, audio={}, backlog_len=0, ui={}
     )
@@ -263,11 +225,30 @@ def test_legacy_unindexed_quick_and_auto_slots(tmp_path: Path) -> None:
     assert ql_new.story["current_scene"] == "new_quick_1"
 
 
+def test_save_manager_blocks_reserved_slot_names(tmp_path: Path) -> None:
+    mgr = SaveManager(tmp_path)
+    persistent_file = tmp_path / "persistent.json"
+    prefs_file = tmp_path / "preferences.json"
+    persistent_file.write_text('{"unlocks": true}', encoding="utf-8")
+    prefs_file.write_text('{"volume": 0.5}', encoding="utf-8")
+
+    cp = Checkpoint(story={"current_scene": "s1"}, visual={}, audio={}, ui={}, backlog_len=0)
+    for reserved in ("persistent", "preferences", "Persistent", "../preferences"):
+        with pytest.raises(StorageError, match="Reserved slot name"):
+            mgr.save_slot(reserved, cp)
+        with pytest.raises(StorageError, match="Reserved slot name"):
+            mgr.delete_slot(reserved)
+        with pytest.raises(StorageError, match="Reserved slot name"):
+            mgr.load_slot(reserved)
+
+    assert persistent_file.read_text(encoding="utf-8") == '{"unlocks": true}'
+    assert prefs_file.read_text(encoding="utf-8") == '{"volume": 0.5}'
+
+
 def test_corrupted_persistent_data_backup(tmp_path: Path) -> None:
     p_path = tmp_path / "persistent.json"
     p_path.write_text("{this is corrupted non-json content!!", encoding="utf-8")
 
-    # Loading corrupted file should not crash and should create backup
     p = PersistentData(p_path)
     assert len(p) == 0
 
@@ -275,7 +256,6 @@ def test_corrupted_persistent_data_backup(tmp_path: Path) -> None:
     assert bak_path.exists()
     assert bak_path.read_text(encoding="utf-8") == "{this is corrupted non-json content!!"
 
-    # Now saving new persistent data should succeed and write valid JSON
     p["recovered"] = True
     p.save()
     p2 = PersistentData(p_path)
@@ -289,11 +269,9 @@ def test_load_slot_corrupted_json_creates_backup(tmp_path: Path) -> None:
     corrupt_content = '{"version": 1, "checkpoint": {broken json content...'
     slot_path.write_text(corrupt_content, encoding="utf-8")
 
-    # Loading corrupt slot must return None without raising unhandled JSONDecodeError
     loaded = manager.load_slot("slot_corrupt")
     assert loaded is None
 
-    # Must generate .corrupt.bak backup with exact content
     bak_path = tmp_path / "slot_corrupt.json.corrupt.bak"
     assert bak_path.exists()
     assert bak_path.read_text(encoding="utf-8") == corrupt_content
@@ -320,21 +298,17 @@ def test_save_slot_overwrites_corrupt_slot_retaining_backup(tmp_path: Path) -> N
     slot_path = tmp_path / "slot_overwrite.json"
     slot_path.write_text("{corrupt garbage", encoding="utf-8")
 
-    # Trigger backup via load_slot
     assert manager.load_slot("slot_overwrite") is None
     bak_path = tmp_path / "slot_overwrite.json.corrupt.bak"
     assert bak_path.exists()
 
-    # Now save valid checkpoint into the same slot
     cp = Checkpoint(story={"current_scene": "recovered"}, visual={}, audio={}, backlog_len=0, ui={})
     manager.save_slot("slot_overwrite", cp)
 
-    # Valid slot can be reloaded
     reloaded = manager.load_slot("slot_overwrite")
     assert reloaded is not None
     assert reloaded.story["current_scene"] == "recovered"
 
-    # Backup remains on disk
     assert bak_path.exists()
     assert bak_path.read_text(encoding="utf-8") == "{corrupt garbage"
 
@@ -363,13 +337,11 @@ def test_list_slots_skips_corrupted_metadata_cleanly(tmp_path: Path) -> None:
     """list_slots() and get_slot_metadata() must cleanly handle corrupt metadata without crashing."""
     manager = SaveManager(tmp_path)
 
-    # Populate valid slots
     cp1 = Checkpoint(story={"current_scene": "scene_1"}, visual={}, audio={}, backlog_len=0, ui={})
     cp2 = Checkpoint(story={"current_scene": "scene_2"}, visual={}, audio={}, backlog_len=0, ui={})
     _ = manager.save_slot("valid_1", cp1)
     _ = manager.save_slot("valid_2", cp2)
 
-    # Populate corrupted metadata slots
     corrupt_cases: list[tuple[str, str]] = [
         ("slot_broken_ver", json.dumps({"metadata": {"version": "corrupted"}, "checkpoint": {}})),
         (
@@ -385,18 +357,15 @@ def test_list_slots_skips_corrupted_metadata_cleanly(tmp_path: Path) -> None:
         slot_path = tmp_path / f"{slot_name}.json"
         slot_path.write_text(payload, encoding="utf-8")
 
-    # get_slot_metadata returns None for corrupted slots without crashing
     for slot_name, _ in corrupt_cases:
         meta = manager.get_slot_metadata(slot_name)
         assert meta is None, f"Expected None for get_slot_metadata({slot_name})"
 
-    # get_slot_metadata returns SaveMetadata for valid slots
     valid_meta = manager.get_slot_metadata("valid_1")
     assert valid_meta is not None
     assert isinstance(valid_meta, SaveMetadata)
     assert valid_meta.slot_name == "valid_1"
 
-    # list_slots() returns only valid slots, cleanly skipping corrupt ones
     slots = manager.list_slots()
     assert len(slots) == 2
     slot_names = {s.slot_name for s in slots}
@@ -411,7 +380,6 @@ def test_persistent_data(tmp_path: Path) -> None:
     p.unlocked_gallery = True
     p.save()
 
-    # Reload in new instance
     p2 = PersistentData(p_path)
     assert p2["seen_endings"] == ["good_end"]
     assert p2.unlocked_gallery is True
@@ -429,123 +397,23 @@ def test_preferences(tmp_path: Path) -> None:
     assert loaded.sfx_volume == 1.0  # default preserved
 
 
-def test_game_session_save_and_load(tmp_path: Path) -> None:
-    script_path = tmp_path / "game_story.es"
-    script_path.write_text(PERSISTENCE_SAMPLE_SCRIPT, encoding="utf-8")
-
-    session = GameSession(script_path, save_dir=tmp_path / "saves")
-    session.advance()  # Dialogue beat: Alice: Welcome!
-    session.advance()  # Choice prompt beat
-    assert session.active_choice_prompt is not None
-
-    # Save game to slot 1
-    session.save_game("slot_1")
-
-    # Make choice
-    session.choose(0)
-    assert session.vm.current_scene_id == "path_a"
-
-    # Load back slot 1
-    assert session.load_game("slot_1") is True
-    assert session.vm.current_scene_id == "start"
-    assert session.active_choice_prompt is not None
-
-
-def test_game_session_playtime_and_screenshot(tmp_path: Path) -> None:
-    script_path = tmp_path / "game_story.es"
-    script_path.write_text(PERSISTENCE_SAMPLE_SCRIPT, encoding="utf-8")
-
-    custom_dir = tmp_path / "playtime_test"
-    custom_dir.mkdir(parents=True, exist_ok=True)
-    session = GameSession(script_path, save_dir=custom_dir)
-
-    # Playtime starts at 0.0
-    assert session.playtime == 0.0
-
-    # Update accumulates dt
-    session.update(2.5)
-    session.update(3.5)
-    assert session.playtime == pytest.approx(6.0)
-
-    # Save preserves playtime in metadata
-    meta = session.save_game("play_slot")
-    assert meta.playtime_seconds == pytest.approx(6.0)
-    assert meta.playtime_formatted == "00:06"
-
-    # Loading slot restores playtime
-    session2 = GameSession(script_path, save_dir=custom_dir)
-    assert session2.playtime == 0.0
-    assert session2.load_game("play_slot") is True
-    assert session2.playtime == pytest.approx(6.0)
-
-    # Screenshot handling with renderer.save_frame()
-    mock_renderer = MagicMock()
-    session.renderer = mock_renderer
-    shot_path = session.handle_input(InputAction.SCREENSHOT)
-    assert mock_renderer.save_frame.called
-    assert shot_path.parent == custom_dir / "screenshots"
-    assert shot_path.name.endswith(".png")
-
-    # Headless screenshot fallback without renderer creates real valid PNG
-    session_headless = GameSession(script_path, save_dir=custom_dir, headless=True)
-    shot_headless = session_headless.handle_input(InputAction.SCREENSHOT)
-    assert shot_headless.is_file()
-    assert shot_headless.stat().st_size > 0
-
-
-# ---------------------------------------------------------------------------
-# Schema Migrations
-# ---------------------------------------------------------------------------
-
-
-def test_story_snapshot_version_declaration() -> None:
-    snap = StorySnapshot(
-        current_scene="scene_1",
-        beat_index=0,
-        call_stack=(),
-        variables={"coins": 10},
-        visited_scenes=("scene_1",),
+def test_preferences_load_rejects_methods_and_invalid_types(tmp_path: Path) -> None:
+    p = tmp_path / "prefs.json"
+    p.write_text(
+        json.dumps(
+            {
+                "load": "evil",
+                "__class__": "bad",
+                "master_volume": "loud",
+                "text_speed": None,
+                "fullscreen": "yes",
+                "music_volume": 0.4,
+            }
+        ),
+        encoding="utf-8",
     )
-    assert snap.version == 1
-    d = snap.to_dict()
-    assert d["version"] == 1
-
-    restored = StorySnapshot.from_dict(d)
-    assert restored.version == 1
-
-    snap_v2 = StorySnapshot(
-        current_scene="scene_1",
-        beat_index=0,
-        call_stack=(),
-        variables={"coins": 10},
-        visited_scenes=("scene_1",),
-        version=2,
-    )
-    assert snap_v2.version == 2
-    assert snap_v2.to_dict()["version"] == 2
-
-
-def test_save_data_version_declaration() -> None:
-    cp = Checkpoint(
-        story={"current_scene": "start", "version": 1},
-        visual={},
-        audio={},
-        backlog_len=0,
-        ui={},
-    )
-    meta = SaveMetadata(
-        slot_name="test_slot",
-        timestamp="2026-10-22T00:00:00",
-        scene_id="start",
-        scene_name="Start",
-        dialogue_snippet="Hello",
-    )
-    save_data = SaveData(metadata=meta, checkpoint=cp)
-    assert save_data.version == 2
-    d = save_data.to_dict()
-    assert d["version"] == 2
-    assert d["metadata"]["version"] == 2
-
-    restored = SaveData.from_dict(d)
-    assert restored.version == 2
-    assert restored.metadata.version == 2
+    prefs = Preferences.load(p)
+    assert prefs.master_volume == 1.0
+    assert prefs.text_speed == 50.0
+    assert prefs.fullscreen is False
+    assert prefs.music_volume == 0.4

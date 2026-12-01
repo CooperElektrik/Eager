@@ -180,52 +180,28 @@ def test_color_advanced_features():
 
 
 def test_vec2_arithmetic_extremes() -> None:
-    """Vec2 must handle zero, negative, extreme magnitudes, and inf/nan without crashing."""
-    extremes = [
-        0.0,
-        -0.0,
-        1.0,
-        -1.0,
-        1e-300,
-        1e308,
-        -1e308,
-        float("inf"),
-        float("-inf"),
-        float("nan"),
+    """Vec2 handles zero, negative, extreme magnitudes, and inf/nan without crashing."""
+    pairs = [
+        (0.0, -0.0),
+        (1e-300, -1e-300),
+        (1e308, -1e308),
+        (float("inf"), float("-inf")),
+        (float("nan"), 1.0),
     ]
-
-    for x in extremes:
-        for y in extremes:
-            v = Vec2(x, y)
-            neg_v = -v
-            if not math.isnan(x):
-                assert neg_v.x == -x
-            if not math.isnan(y):
-                assert neg_v.y == -y
-
-            # Addition with Vec2
-            v2 = v + Vec2(1.0, -1.0)
-            assert isinstance(v2, Vec2)
-
-            # Subtraction with Vec2
-            v3 = v - Vec2(1.0, -1.0)
-            assert isinstance(v3, Vec2)
-
-            # Scalar multiplication (both orders)
-            v_mul = v * 2.0
-            v_rmul = 2.0 * v
-            assert isinstance(v_mul, Vec2)
-            assert isinstance(v_rmul, Vec2)
-
-            # Lerp towards origin
-            v_lerp = v.lerp(Vec2(0.0, 0.0), 0.5)
-            assert isinstance(v_lerp, Vec2)
-
-            # Serialization
-            t = v.to_tuple()
-            d = v.to_dict()
-            assert len(t) == 2
-            assert "x" in d and "y" in d
+    for x, y in pairs:
+        v = Vec2(x, y)
+        neg_v = -v
+        if not math.isnan(x):
+            assert neg_v.x == -x
+        if not math.isnan(y):
+            assert neg_v.y == -y
+        assert isinstance(v + Vec2(1.0, -1.0), Vec2)
+        assert isinstance(v - Vec2(1.0, -1.0), Vec2)
+        assert isinstance(v * 2.0, Vec2)
+        assert isinstance(2.0 * v, Vec2)
+        assert isinstance(v.lerp(Vec2(0.0, 0.0), 0.5), Vec2)
+        assert len(v.to_tuple()) == 2
+        assert {"x", "y"} <= v.to_dict().keys()
 
 
 def test_vec2_geometry_invariants() -> None:

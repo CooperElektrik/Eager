@@ -6,10 +6,10 @@ import re
 from typing import Any
 
 import eager.script
-from eager.core.assets import check_assets
 from eager.core.hooks import BUILTIN_HOOK_NAMES, BUILTIN_HOOK_USAGE, BUILTIN_HOOKS
 from eager.core.layout import LayoutResolver
 from eager.core.types import TransitionKind, resolve_character_id
+from eager.script.assets import check_assets
 from eager.script.expr import BUILTIN_EXPR_FUNCTIONS
 from lsprotocol.types import (
     CompletionItem,
@@ -91,7 +91,8 @@ def _resolve_symbol_at(
         sid = tok.metadata.get("scene_id", tok.value) if tok.metadata else tok.value
         return (tok, "scene", workspace.get_scene(sid))
     if tok.kind in _CHAR_KINDS or (tok.kind == "hook_arg" and tok.metadata.get("character")):
-        cid = (tok.metadata.get("character") or tok.value).lower()
+        raw = tok.metadata.get("character_id") or tok.metadata.get("character") or tok.value
+        cid = resolve_character_id(raw, workspace.characters) or raw.lower()
         return (tok, "char", workspace.get_character(cid))
     if tok.kind == "variable":
         return (tok, "var", workspace.get_variable(tok.value))
@@ -209,8 +210,11 @@ def compute_definition(
         return _loc(sym.uri, sym.range)
     if kind == "char" and sym is not None and sym.is_defined and sym.range is not None:
         return _loc(sym.uri, sym.range)
-    if kind == "var" and sym is not None and sym.uri is not None and sym.range is not None:
-        return _loc(sym.uri, sym.range)
+    if kind == "var" and sym is not None:
+        if sym.uri is not None and sym.range is not None:
+            return _loc(sym.uri, sym.range)
+        if sym.mutations:
+            return _loc(sym.mutations[0][0], sym.mutations[0][1])
     if kind == "include" and sym is not None:
         return _loc(path_to_uri(sym))
     if (asset_path := resolve_span_asset(tok, workspace)) is not None:
@@ -236,12 +240,18 @@ def compute_references(
             locs = [loc for loc in locs if not (loc.uri == sym.uri and loc.range == sym.range)]
         return locs
     if kind == "char":
-        cid = (tok.metadata.get("character") or tok.value).lower()
+        raw = tok.metadata.get("character_id") or tok.metadata.get("character") or tok.value
+        cid = (
+            sym.id if sym is not None else resolve_character_id(raw, workspace.characters)
+        ) or raw.lower()
         return [
             _loc(uri, s.range)
             for uri, d in workspace.documents.items()
             for s in d.spans
-            if (s.kind == "speaker" and s.value.lower() == cid)
+            if (
+                s.kind == "speaker"
+                and (resolve_character_id(s.value, workspace.characters) or s.value.lower()) == cid
+            )
             or (s.kind == "character_id" and include_declaration and s.value.lower() == cid)
             or (s.kind == "hook_arg" and (s.metadata.get("character") or "").lower() == cid)
         ]
@@ -255,49 +265,101 @@ def compute_references(
 
 def compute_document_symbols(doc: ScriptDocument) -> list[DocumentSymbol]:
     symbols: list[DocumentSymbol] = []
+    preamble_children: list[DocumentSymbol] = []
     cur_scene: DocumentSymbol | None = None
+    cur_children: list[DocumentSymbol] = []
     for span in doc.spans:
         rng = span.range
-        if span.kind == "label_id":
-            cur_scene = _doc_sym(
-                span.metadata.get("display_name", span.value),
-                SymbolKind.Namespace,
-                rng,
-                detail=span.value,
-            )
-            cur_scene.children = []
-            symbols.append(cur_scene)
-        elif span.kind == "character_id":
-            symbols.append(
+        if span.kind == "character_id":
+            preamble_children.append(
                 _doc_sym(
-                    span.metadata.get("name", span.value),
+                    span.metadata.get("name") or span.value,
                     SymbolKind.Class,
                     rng,
                     detail=f"@{span.value}",
                 )
             )
-        elif span.kind == "variable" and span.metadata.get("is_definition"):
-            symbols.append(
+        elif (
+            span.kind == "variable"
+            and cur_scene is None
+            and (
+                span.metadata.get("is_definition")
+                or span.metadata.get("role") in ("def", "default")
+            )
+        ):
+            preamble_children.append(
                 _doc_sym(
                     f"${span.value}",
                     SymbolKind.Variable,
                     rng,
-                    detail=span.metadata.get("default_val"),
+                    detail=span.metadata.get("default_value", span.metadata.get("default_val")),
                 )
             )
-        elif cur_scene is not None and isinstance(cur_scene.children, list):
-            if span.kind == "choice_target":
-                cur_scene.children.append(
-                    _doc_sym(f"* -> {span.value}", SymbolKind.EnumMember, rng)
+        elif span.kind == "label_title":
+            if cur_scene is not None:
+                prev_end_line = max(cur_scene.range.start.line, span.start_line - 1)
+                prev_end_char = (
+                    len(doc.lines[prev_end_line]) if prev_end_line < len(doc.lines) else 0
                 )
+                cur_scene.range = Range(
+                    start=cur_scene.range.start,
+                    end=Position(line=prev_end_line, character=prev_end_char),
+                )
+                cur_scene.children = cur_children
+                symbols.append(cur_scene)
+            id_span = next(
+                (s for s in doc.spans if s.kind == "label_id" and s.start_line == span.start_line),
+                span,
+            )
+            end_line = max(span.start_line, len(doc.lines) - 1)
+            end_char = len(doc.lines[end_line]) if end_line < len(doc.lines) else 0
+            cur_scene = DocumentSymbol(
+                name=span.value,
+                kind=SymbolKind.Namespace,
+                range=Range(
+                    start=Position(line=span.start_line, character=0),
+                    end=Position(line=end_line, character=end_char),
+                ),
+                selection_range=id_span.range,
+                detail=id_span.value,
+            )
+            cur_children = []
+        elif cur_scene is not None:
+            if span.kind == "choice_text":
+                cur_children.append(_doc_sym(f"? {span.value}", SymbolKind.EnumMember, rng))
             elif span.kind in ("jump_target", "call_target"):
-                cur_scene.children.append(
+                cur_children.append(
                     _doc_sym(
-                        f"{'->' if span.kind == 'jump_target' else '=>'} {span.value}",
+                        f"{'->' if span.kind == 'jump_target' else '>>'} {span.value}",
                         SymbolKind.Function,
                         rng,
                     )
                 )
+            elif (
+                span.kind == "variable"
+                and span.start_line > cur_scene.selection_range.start.line
+                and span.metadata.get("role") in ("mutation", "def", "default")
+            ):
+                cur_children.append(
+                    _doc_sym(f"${span.value}", SymbolKind.Variable, rng, detail="Variable mutation")
+                )
+    if cur_scene is not None:
+        cur_scene.children = cur_children
+        symbols.append(cur_scene)
+    if preamble_children:
+        symbols.insert(
+            0,
+            DocumentSymbol(
+                name="Preamble",
+                kind=SymbolKind.Namespace,
+                range=Range(
+                    start=Position(line=0, character=0),
+                    end=preamble_children[-1].range.end,
+                ),
+                selection_range=_ZERO_RANGE,
+                children=preamble_children,
+            ),
+        )
     return symbols
 
 
@@ -399,47 +461,39 @@ def compute_diagnostics(
             doc.ast_items, known_hooks=workspace.config.custom_hooks.keys(), warn_unknown_hooks=True
         )
         for err in val_result.errors:
-            target_m = re.search(
-                r"Undefined target label ['\"]?([A-Za-z0-9_-]+)['\"]?", err.message
-            )
-            if target_m and target_m.group(1) in workspace.labels:
+            if err.code == "E_UNDEFINED_LABEL" and err.symbol and err.symbol in workspace.labels:
                 continue
             diagnostics.append(
                 _diag(
-                    _find_best_range(
-                        doc, max(0, err.line_number - 1), target_m.group(1) if target_m else None
-                    ),
+                    _find_best_range(doc, max(0, err.line_number - 1), err.symbol),
                     err.message,
                     DiagnosticSeverity.Error,
                     "eager-validator",
                 )
             )
         for warn in val_result.warnings:
-            if "Subroutine call" in warn.message and any(
+            if warn.code == "W_UNRETURNED_CALL" and any(
                 any(s.kind == "return_keyword" for s in d.spans)
                 for d in workspace.documents.values()
             ):
                 continue
             if (
-                m := re.search(
-                    r"Label ['\"]?([A-Za-z0-9_-]+)['\"]? is defined but never targeted",
-                    warn.message,
-                )
-            ) and workspace.references.get(m.group(1)):
+                warn.code == "W_UNUSED_LABEL"
+                and warn.symbol
+                and workspace.references.get(warn.symbol)
+            ):
                 continue
             if (
-                (
-                    m := re.search(
-                        r"Label ['\"]?([A-Za-z0-9_-]+)['\"]? is unreachable from the script entry",
-                        warn.message,
-                    )
-                )
-                and (sym := workspace.get_scene(m.group(1)))
+                warn.code == "W_UNREACHABLE_LABEL"
+                and warn.symbol
+                and (sym := workspace.get_scene(warn.symbol))
                 and sym.predecessors
             ):
                 continue
             is_unreach = (
-                "unreachable" in warn.message.lower() or "dead code" in warn.message.lower()
+                warn.code == "W_UNREACHABLE_LABEL"
+                or "unreachable" in warn.message.lower()
+                or "dead code" in warn.message.lower()
             )
             diagnostics.append(
                 _diag(
@@ -547,14 +601,17 @@ def _ci(
 def compute_completions(
     doc: ScriptDocument, workspace: WorkspaceIndex, position: Position
 ) -> CompletionList:
-    if not doc.text.strip():
+    if not doc.text or position.line >= len(doc.lines):
         return CompletionList(is_incomplete=False, items=[])
-    line = doc.lines[position.line] if position.line < len(doc.lines) else ""
+    line = doc.lines[position.line]
     prefix = line[: position.character]
     stripped = prefix.lstrip()
     items: list[CompletionItem] = []
 
-    if m := re.search(r"(?:->|=>|>>|>)\s*([A-Za-z0-9_-]*)$", prefix):
+    if m := (
+        re.search(r"(?:->|=>|>>|>)\s*([A-Za-z0-9_-]*)$", prefix)
+        or re.search(r"^\s*\?\s*[^()]*\(\s*([A-Za-z0-9_-]*)$", prefix)
+    ):
         typed = m.group(1)
         replace_rng = Range(
             start=Position(line=position.line, character=position.character - len(typed)),
@@ -572,7 +629,36 @@ def compute_completions(
                 )
         return CompletionList(is_incomplete=False, items=items)
 
-    if re.search(r"\[[^\]]*$", prefix) or re.match(r"^\s*(?:\$\s*|@(?:if|elif)\s+)", prefix):
+    if re.search(r"\[[A-Za-z0-9_.]*$", prefix):
+        bracket_col = prefix.rfind("[")
+        edit_range = Range(
+            start=Position(line=position.line, character=bracket_col),
+            end=Position(line=position.line, character=position.character),
+        )
+        for v, sym in workspace.variables.items():
+            items.append(
+                CompletionItem(
+                    label=v,
+                    kind=CompletionItemKind.Variable,
+                    detail=f"Default: {sym.default_val or 'unset'}",
+                    text_edit=TextEdit(range=edit_range, new_text=f"[{v}]"),
+                    filter_text=f"[{v}",
+                )
+            )
+        for cv, desc in workspace.config.computed_vars.items():
+            if cv not in workspace.variables:
+                items.append(
+                    CompletionItem(
+                        label=cv,
+                        kind=CompletionItemKind.Variable,
+                        detail=desc or "Computed variable (game.toml)",
+                        text_edit=TextEdit(range=edit_range, new_text=f"[{cv}]"),
+                        filter_text=f"[{cv}",
+                    )
+                )
+        return CompletionList(is_incomplete=False, items=items)
+
+    if re.match(r"^\s*(?:\$\s*|@(?:if|elif)\s+)", prefix):
         if m := re.search(r"\b(?:visited|seen)\s*\(\s*['\"]([^'\"]*)$", prefix):
             return CompletionList(
                 is_incomplete=False,
@@ -596,8 +682,9 @@ def compute_completions(
         )
         return CompletionList(is_incomplete=False, items=items)
 
-    if m := re.search(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*([A-Za-z0-9_]*)$", stripped):
-        cid = resolve_character_id(m.group(1), workspace.characters) or m.group(1).lower()
+    if m := re.search(r"^([A-Za-z_][A-Za-z0-9_\s]*?)\s*\(\s*([A-Za-z0-9_]*)$", stripped):
+        speaker = m.group(1).strip()
+        cid = resolve_character_id(speaker, workspace.characters) or speaker.lower()
         return CompletionList(
             is_incomplete=False,
             items=[
@@ -736,14 +823,34 @@ def compute_completions(
             ],
         )
 
-    if prefix.endswith("{"):
-        return CompletionList(
-            is_incomplete=False,
-            items=[
-                _ci(name, CompletionItemKind.Snippet, desc, snip, snippet=True)
-                for name, snip, desc in INLINE_TAGS
-            ],
+    if re.search(r"\{[a-zA-Z0-9_:]*$", prefix):
+        brace_col = prefix.rfind("{")
+        edit_range = Range(
+            start=Position(line=position.line, character=brace_col),
+            end=Position(line=position.line, character=position.character),
         )
+        for name, snip, desc in INLINE_TAGS:
+            items.append(
+                CompletionItem(
+                    label=name,
+                    kind=CompletionItemKind.Snippet,
+                    detail=desc,
+                    text_edit=TextEdit(range=edit_range, new_text=snip),
+                    filter_text=f"{{{name.lstrip('{')}",
+                    insert_text_format=InsertTextFormat.Snippet,
+                )
+            )
+        for v in sorted(set(workspace.asset_index.voice)):
+            items.append(
+                CompletionItem(
+                    label=f"voice:{v}",
+                    kind=CompletionItemKind.File,
+                    detail="Voice Clip Asset",
+                    text_edit=TextEdit(range=edit_range, new_text=f"{{voice:{v}}}"),
+                    filter_text=f"{{voice:{v}",
+                )
+            )
+        return CompletionList(is_incomplete=False, items=items)
 
     if not stripped or re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", stripped):
         items.extend(
@@ -818,7 +925,11 @@ def compute_semantic_tokens(doc: ScriptDocument) -> SemanticTokens:
         ) == 0:
             continue
         mod = (
-            1 if s.kind in ("label_id", "character_id") or s.metadata.get("is_definition") else 0
+            1
+            if s.kind in ("label_id", "character_id")
+            or s.metadata.get("is_definition")
+            or s.metadata.get("role") == "def"
+            else 0
         ) | (8 if s.kind == "builtin_func" else 0)
         dl = s.start_line - prev_line
         dc = s.start_col - prev_char if dl == 0 else s.start_col

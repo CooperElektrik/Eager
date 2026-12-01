@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from eager.backends.renderers.null import NullRenderBackend, NullRenderer
+from eager.backends.renderers.null import NullRenderer
 from eager.core.types import make_lazy_getattr
 
 __all__ = [
-    "NullRenderBackend",
     "NullRenderer",
     "PygletAssetResolver",
     "PygletRenderer",

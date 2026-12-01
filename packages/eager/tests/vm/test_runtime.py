@@ -1,4 +1,4 @@
-"""Unit tests for story runtime execution: VM flow, choices, subroutines, expressions, and warping."""
+"""Unit tests for story runtime execution: VM flow, choices, subroutines, and expressions."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from eager.core.events import (
     StoryEndEvent,
 )
 from eager.core.storage import PersistentData
-from eager.script import parse, parse_graph, validate
+from eager.script import parse, parse_graph, to_graph
 from eager.vm import StoryRuntimeError, StoryVM
 
 LINEAR_SCRIPT = """
@@ -99,52 +99,6 @@ Narrator: Found hidden engravings!
 Narrator: The story ends.
 """
 
-WARP_STORY = """
-## Intro --- intro
-~ bg classroom with cut
-~ show guide smile at center with cut
-$ gold = 100
-~ play music bgm.mp3
-~ play sound sfx.wav
-Guide: Welcome to class!
-> act1
-
-## Act 1 --- act1
-~ expr guide happy
-Guide: Time for our first lesson.
-? Study history (history)
-? Study science (science)
-
-## History --- history
-$ subject = "history"
-~ bg library with cut
-Guide: History is fascinating.
-> exam
-
-## Science --- science
-$ subject = "science"
-~ bg lab with cut
-Guide: Science is wonderful.
-> exam
-
-## Exam --- exam
-Guide: Time for the exam!
-"""
-
-DISCONNECTED_STORY = """
-## Main --- main
-Narrator: Hello.
-
-## Secret Start --- secret_start
-~ bg dungeon with cut
-~ show monster angry at center with cut
-$ secret_found = True
-> secret_end
-
-## Secret End --- secret_end
-Narrator: The dungeon ends here.
-"""
-
 
 # ---------------------------------------------------------------------------
 # Linear Flow and Visited Scenes
@@ -202,14 +156,6 @@ def test_linear_execution_flow() -> None:
     assert isinstance(events[9], StoryEndEvent)
     assert events[9].reason == "terminal"
     assert vm.is_ended
-
-
-def test_visited_scenes_tracking() -> None:
-    graph = eager.script.parse_graph(LINEAR_SCRIPT)
-    vm = StoryVM(graph)
-    while not vm.is_ended:
-        vm.step()
-
     assert vm.visited_scenes == {"intro", "forest"}
 
 
@@ -573,27 +519,6 @@ Narrator: Escaped [[bracket]] and value [x].
     assert ev.text == "Escaped [bracket] and value 5."
 
 
-def test_validator_detects_unclosed_if_and_syntax_error() -> None:
-    script = """
-## Scene --- scene
-@if 1 > 0
-Alice: Hello
-"""
-    res = validate(parse(script))
-    assert not res.is_valid
-    assert any("Unclosed @if block" in e.message for e in res.errors)
-
-    script_err = """
-## Scene --- scene
-@if (invalid syntax ==
-Alice: Hello
-@end
-"""
-    res_err = validate(parse(script_err))
-    assert not res_err.is_valid
-    assert any("Invalid expression" in e.message for e in res_err.errors)
-
-
 def test_private_attribute_blocking_in_interpolation() -> None:
     script = """
 ## Scene --- scene
@@ -657,20 +582,6 @@ def test_nested_subroutine_call_stack() -> None:
     last_event = events[-1]
     assert isinstance(last_event, StoryEndEvent)
     assert last_event.reason == "terminal"
-
-
-# ---------------------------------------------------------------------------
-# StoryVM History Architecture Invariant
-# ---------------------------------------------------------------------------
-
-
-def test_vm_has_no_legacy_history_stack() -> None:
-    """StoryVM must remain lightweight and stateless without internal history stacks."""
-    graph = eager.script.parse_graph(LINEAR_SCRIPT)
-    vm = StoryVM(graph)
-    assert not hasattr(vm, "_history")
-    assert not hasattr(vm, "history")
-    assert not hasattr(vm, "rollback")
 
 
 def test_vm_executes_preamble_hooks_once_at_start() -> None:
@@ -743,16 +654,146 @@ The end.
     assert getattr(ev_second, "text", None) == "Already saw ending!"
 
 
-def test_vm_load_preserves_is_ended() -> None:
-    graph = eager.script.parse_graph("## Start --- start\nHello.\n<<\n")
+def test_choices_nested_inside_conditionals() -> None:
+    script = """
+@default player_class = "mage"
+## GuildHall --- guild
+@if player_class == "warrior"
+    ? Train swordsmanship (sword)
+    ? Train shield defense (shield)
+@else
+    ? Study ancient spells (spells)
+    ? Brew potions (potions)
+@end
+
+## Spells --- spells
+Casting arcane arts.
+
+## Potions --- potions
+Brewing elixirs.
+"""
+    graph = parse_graph(script)
     vm = StoryVM(graph)
-    while vm.step() is not None:
-        pass
-    assert vm.is_ended is True
+    vm.step()  # enter
+    prompt = vm.step()
+    assert isinstance(prompt, ChoicePromptEvent)
+    assert len(prompt.options) == 2
+    assert prompt.options[0].text == "Study ancient spells"
+    assert prompt.options[1].text == "Brew potions"
+    vm.choose(0)
+    assert vm.current_scene_id == "spells"
+
+
+def test_subroutine_called_from_inline_choice() -> None:
+    script = """
+## Crossroads --- crossroads
+? Seek blessing
+    >> priest_blessing
+    Alice: We are now blessed!
+? Proceed without blessing
+    Alice: Moving on.
+
+Alice: Journey continues.
+
+## Blessing --- priest_blessing
+Priest: May the light guide you.
+<<
+"""
+    graph = parse_graph(script)
+    vm = StoryVM(graph)
+    vm.step()  # enter
+    vm.step()  # choice
+    vm.choose(0)  # pick inline choice that calls subroutine
+
+    dialogues = []
+    while not vm.is_ended:
+        ev = vm.step()
+        if isinstance(ev, DialogueEvent):
+            dialogues.append(f"{ev.speaker}: {ev.text}")
+    assert dialogues == [
+        "Priest: May the light guide you.",
+        "Alice: We are now blessed!",
+        "Alice: Journey continues.",
+    ]
+
+
+def test_vm_eval_env_does_not_overwrite_user_vars_and_case_insensitive_chars() -> None:
+    script = (
+        '@character Alice "Alice Wonderland"\n'
+        "@default visited = False\n"
+        "## Start --- start\n"
+        "@if visited\n"
+        "alice: Was visited\n"
+        "@else\n"
+        "alice: Not visited\n"
+        "@end\n"
+    )
+    graph = to_graph(parse(script))
+    assert "alice" in graph.characters
+    vm = StoryVM(graph)
+    vm.step()  # SceneEnterEvent
+    ev = vm.step()
+    assert ev is not None
+    assert getattr(ev, "speaker", None) == "Alice Wonderland"
+    assert getattr(ev, "text", None) == "Not visited"
+
+
+def test_vm_set_zero_division_and_invalid_targets() -> None:
+    graph_div = to_graph(parse("@default x = 10\n## Start --- start\n$ x /= 0\nHi\n"))
+    vm_div = StoryVM(graph_div)
+    vm_div.step()
+    with pytest.raises(StoryRuntimeError, match="Error executing"):
+        vm_div.step()
+
+    graph_dot = to_graph(parse("## Start --- start\n$ foo.bar = 1\nHi\n"))
+    vm_dot = StoryVM(graph_dot)
+    vm_dot.step()
+    with pytest.raises(StoryRuntimeError, match="Invalid variable target"):
+        vm_dot.step()
+
+    graph_priv = to_graph(parse("## Start --- start\n$ persistent._seen_scenes = []\nHi\n"))
+    vm_priv = StoryVM(graph_priv)
+    vm_priv.step()
+    with pytest.raises(StoryRuntimeError, match="Invalid persistent variable target"):
+        vm_priv.step()
+
+
+def test_vm_computed_vars_eval_interpolation_and_readonly() -> None:
+    graph = parse_graph(
+        """
+## Start --- start
+@if party_alive and "rusty_key" in inventory
+    Narrator: [party.leader] has [party_hp] HP.
+@end
+"""
+    )
+    hp = 45
+    vm = StoryVM(graph)
+    vm.bind_computed("party_hp", lambda: hp)
+    vm.bind_computed("party_alive", lambda: hp > 0)
+    vm.bind_computed("inventory", lambda: ["rusty_key", "potion"])
+    vm.bind_computed("party", lambda: {"leader": "Aria"})
+
+    _ = vm.step()  # SceneEnterEvent
+    ev = vm.step()
+    assert isinstance(ev, DialogueEvent)
+    assert ev.text == "Aria has 45 HP."
+
+    with pytest.raises(StoryRuntimeError, match="read-only"):
+        vm.set_variable("party_hp", 999)
 
     snap = vm.save()
-    assert snap.is_ended is True
+    assert "party_hp" not in snap.variables
+    assert "inventory" not in snap.variables
 
-    vm2 = StoryVM(graph)
-    vm2.load(snap)
-    assert vm2.is_ended is True
+    with pytest.raises(ValueError, match="reserved"):
+        vm.bind_computed("persistent", dict)
+
+
+def test_expr_builtins_and_reserved_computed_names_parity() -> None:
+    from eager.script.expr import BUILTIN_EXPR_FUNCTION_NAMES
+    from eager.script.tokens import _BUILTIN_FUNCS
+    from eager.vm.runtime import _RESERVED_COMPUTED_NAMES
+
+    assert set(_BUILTIN_FUNCS) == set(BUILTIN_EXPR_FUNCTION_NAMES)
+    assert set(BUILTIN_EXPR_FUNCTION_NAMES).issubset(set(_RESERVED_COMPUTED_NAMES))

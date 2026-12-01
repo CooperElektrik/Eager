@@ -2,9 +2,11 @@
 
 from eager.script import (
     ParsedChoiceSet,
+    ParsedDialogue,
     ParsedHook,
     ParsedNarration,
     ParsedReturn,
+    parse,
     parse_graph,
     parse_iter,
     to_graph,
@@ -292,11 +294,6 @@ def test_inline_choice_anon_ids_stable_across_line_edits() -> None:
     assert parse_graph(base).anonymous_scenes() == parse_graph(edited).anonymous_scenes()
 
 
-def test_empty_graph_unaffected() -> None:
-    graph = to_graph([])
-    assert graph.anonymous_scenes() == []
-
-
 def test_graph_elif_else_cumulative_condition_accumulation() -> None:
     script = """
 ## Main --- main
@@ -334,21 +331,8 @@ Alice: Hello
     assert any(getattr(b, "text", "") == "Inside unclosed if" for b in dialogues)
 
 
-def test_edge_kind_enum_parity() -> None:
-    from eager.script import EdgeKind
-
-    script = """
-## Main --- main
-? Opt 1 (scene_a)
-> scene_b
->> scene_c
-"""
-    graph = parse_graph(script)
-    kinds = [e.kind for e in graph.edges]
-    assert EdgeKind.CHOICE in kinds
-    assert EdgeKind.JUMP in kinds
-    assert EdgeKind.CALL in kinds
-    # String parity
-    assert "choice" in kinds
-    assert "jump" in kinds
-    assert "call" in kinds
+def test_stray_top_level_elif_else_end_do_not_truncate_scene() -> None:
+    script = "## Start --- start\n@elif True\n@else\n@end\nAlice: Still here!\n"
+    graph = to_graph(parse(script))
+    body = graph.nodes["start"].body
+    assert any(isinstance(item, ParsedDialogue) and item.text == "Still here!" for item in body)

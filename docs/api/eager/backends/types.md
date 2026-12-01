@@ -1,5 +1,5 @@
 # eager.backends.types
 
-RenderItem, RenderBackend, and UIDrawBackend protocols.
+RenderItem, Renderer, and UIDrawBackend protocols.
 
 ::: eager.backends.types

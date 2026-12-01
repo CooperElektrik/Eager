@@ -4,22 +4,22 @@
 For every module (a ``.py`` file) the report prints one line describing what the
 module *contains* (the classes and functions it defines) and what it *uses*
 (the symbols it imports), with the used symbols grouped by their source module.
-For example, the line for ``eager_graphics.director`` looks roughly like::
+For example, the line for ``eager.stage.director`` looks roughly like::
 
-    [eager_graphics.director]: contains [CharacterConfig, StageDirector],
-    using [from eager_core.events: [AppendEvent, DialogueEvent],
-    from eager_script: [HookArgs, parse_hook_args]]
+    [eager.stage.director]: contains [CharacterConfig, StageDirector],
+    using [from eager.core.events: [AppendEvent, DialogueEvent],
+    from eager.core.hooks: [HookArgs, parse_hook_args]]
 
 Module identity is the dotted import path derived from the ``src/`` layout used
-by this workspace (``packages/eager-graphics/src/eager_graphics/director.py`` ->
-``eager_graphics.director``).  Import discovery is static (AST based): it does
+by this workspace (``packages/eager/src/eager/stage/director.py`` ->
+``eager.stage.director``).  Import discovery is static (AST based): it does
 not execute the code, and it finds imports nested inside functions and
 ``if TYPE_CHECKING:`` blocks.
 
 Usage::
 
     python scripts/analyze_deps.py                       # scan ./packages
-    python scripts/analyze_deps.py packages/eager-graphics
+    python scripts/analyze_deps.py packages/eager
     python scripts/analyze_deps.py --internal-only --methods
     python scripts/analyze_deps.py --json > deps.json
 """

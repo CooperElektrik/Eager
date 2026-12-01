@@ -1,4 +1,4 @@
-"""Unit tests for semantic tokens, document colors, and folding ranges."""
+"""Unit tests for semantic tokens and folding ranges."""
 
 from __future__ import annotations
 
@@ -9,9 +9,40 @@ from eager_script_lsp.features import (
 from eager_script_lsp.workspace import ScriptDocument
 
 
-def test_semantic_tokens():
-    text = """## Start --- start
-Narrator: Hello
+def test_folding_ranges_scenes_if_and_choices() -> None:
+    text = """\
+## Intro --- intro
+@if score > 0
+    Narrator: High
+@end
+? "Go left"
+    Narrator: You went left.
+    ? "Open door"
+        Narrator: Inside.
+? "Go right"
+    Narrator: You went right.
+"""
+    doc = ScriptDocument("file:///choices.es", text)
+    ranges = compute_folding_ranges(doc)
+    spans = {(r.start_line, r.end_line) for r in ranges}
+    # Scene + @if/@end + outer choice 1 + inner choice + outer choice 2
+    assert (0, 9) in spans
+    assert (1, 3) in spans
+    assert (4, 7) in spans
+    assert (6, 7) in spans
+    assert (8, 9) in spans
+
+
+def test_two_space_indented_choice_folding() -> None:
+    text = "## Start --- start\n? Option A\n  Alice: Line 1\n  Alice: Line 2\nAlice: After\n"
+    doc = ScriptDocument("file:///main.es", text)
+    folds = compute_folding_ranges(doc)
+    assert any(f.start_line == 1 and f.end_line == 3 for f in folds)
+
+
+def test_semantic_tokens_no_overlap() -> None:
+    text = """## Implicit Title
+Narrator: Hello {voice:audio/clip.ogg} world!
 ~ bg classroom_day
 Hoshiko (smile): Hi!
 > other
@@ -19,35 +50,8 @@ Hoshiko (smile): Hi!
     doc = ScriptDocument("file:///test.es", text)
     tokens = compute_semantic_tokens(doc)
     assert len(tokens.data) > 0
-    # Data is encoded in multiples of 5 integers: [deltaLine, deltaStartChar, length, tokenType, tokenModifiers]
     assert len(tokens.data) % 5 == 0
 
-
-def test_folding_ranges():
-    text = """## Scene 1 --- s1
-Narrator: Line 1
-Narrator: Line 2
-@if score > 0
-Narrator: High
-@end
-
-## Scene 2 --- s2
-Narrator: Done
-"""
-    doc = ScriptDocument("file:///test.es", text)
-    folds = compute_folding_ranges(doc)
-    assert len(folds) >= 2
-
-
-def test_semantic_tokens_no_overlap():
-    text = """## Implicit Title
-Narrator: Hello {voice:audio/clip.ogg} world!
-"""
-    doc = ScriptDocument("file:///test.es", text)
-    tokens = compute_semantic_tokens(doc)
-    assert len(tokens.data) % 5 == 0
-
-    # Verify no delta_col on same line is negative and tokens don't overlap
     current_line = 0
     current_col = 0
     for i in range(0, len(tokens.data), 5):

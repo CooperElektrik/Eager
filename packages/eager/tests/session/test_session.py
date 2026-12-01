@@ -4,19 +4,19 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
 import eager.script
 from eager.core.audio import NullAudioBackend
 from eager.core.events import (
-    AppendEvent,
-    ChoiceOption,
     ChoicePromptEvent,
     DialogueEvent,
     InputAction,
     NarrationEvent,
 )
+from eager.core.state import Checkpoint
 from eager.core.storage import PersistentData
 from eager.core.types import Color
 from eager.session import GameSession
@@ -46,9 +46,9 @@ Narrator: The journey concludes.
 """
 
 
-def test_session_advance_stops_only_on_interactions() -> None:
+def test_session_advance_stops_only_on_interactions(tmp_path: Path) -> None:
     graph = eager.script.parse_graph(SAMPLE_STORY)
-    session = GameSession(graph)
+    session = GameSession(graph, save_dir=tmp_path)
 
     # First advance: moves past ~ bg and ~ show, stops at first dialogue
     evt1 = session.advance()
@@ -79,16 +79,18 @@ def test_session_advance_stops_only_on_interactions() -> None:
     assert len(evt3.options) == 2
 
 
-def test_session_rollback_restores_state_and_visuals() -> None:
+def test_session_rollback_restores_state_and_visuals(tmp_path: Path) -> None:
     graph = eager.script.parse_graph(SAMPLE_STORY)
-    session = GameSession(graph)
+    session = GameSession(graph, save_dir=tmp_path)
 
-    # Advance to Alice
+    # Advance to Alice (first checkpoint: cannot roll back yet)
     session.advance()
+    assert not session.can_rollback
     assert len([it for it in session.compositor.render_list() if it.layer == "characters"]) == 1
 
-    # Advance to Bob (spawns second character)
+    # Advance to Bob (spawns second character; rollback now available)
     session.advance()
+    assert session.can_rollback
     assert len([it for it in session.compositor.render_list() if it.layer == "characters"]) == 2
     assert session.director.ui_state.speaker == "Bob"
 
@@ -102,7 +104,7 @@ def test_session_rollback_restores_state_and_visuals() -> None:
     assert char_items[0].asset_id == "alice/cheerful"
 
 
-def test_session_transitory_animation_on_save_and_rollback() -> None:
+def test_session_transitory_animation_on_save_and_rollback(tmp_path: Path) -> None:
     fade_story = """
 ## Scene 1 --- scene1
 ~ bg garden with cut
@@ -112,7 +114,7 @@ Alice: Welcome to the garden!
 Bob: I followed you here.
 """
     graph = eager.script.parse_graph(fade_story)
-    session = GameSession(graph)
+    session = GameSession(graph, save_dir=tmp_path)
 
     # Advance lands on Alice: Welcome to the garden!
     session.advance()
@@ -134,7 +136,7 @@ Bob: I followed you here.
     assert char_items[0].opacity == 1.0
 
 
-def test_session_fade_in_and_fade_out_live_animation_lifecycle() -> None:
+def test_session_fade_in_and_fade_out_live_animation_lifecycle(tmp_path: Path) -> None:
     fade_story = """
 ## Scene 1 --- scene1
 ~ bg garden with cut
@@ -144,7 +146,7 @@ Alice: Welcome to the world!
 Alice: Goodbye world!
 """
     graph = eager.script.parse_graph(fade_story)
-    session = GameSession(graph)
+    session = GameSession(graph, save_dir=tmp_path)
 
     # 1. Advance lands on first beat
     session.advance()
@@ -198,31 +200,9 @@ Alice: Goodbye world!
     assert len(overlays_rb) == 0
 
 
-def test_session_rollback_onto_choice_reshows_menu() -> None:
+def test_session_handle_input_actions(tmp_path: Path) -> None:
     graph = eager.script.parse_graph(SAMPLE_STORY)
-    session = GameSession(graph)
-
-    session.advance()  # Alice
-    session.advance()  # Bob
-    session.advance()  # Choice prompt
-    assert session.active_choice_prompt is not None
-
-    # Choose option 0 (Castle)
-    session.choose(0)
-    assert session.director.ui_state.speaker == "Alice"
-    assert session.director.ui_state.text == "Welcome to the throne room."
-    assert session.active_choice_prompt is None
-
-    # Roll back onto choice
-    ok = session.rollback()
-    assert ok is True
-    assert session.active_choice_prompt is not None
-    assert len(session.active_choice_prompt.options) == 2
-
-
-def test_session_handle_input_actions() -> None:
-    graph = eager.script.parse_graph(SAMPLE_STORY)
-    session = GameSession(graph)
+    session = GameSession(graph, save_dir=tmp_path)
 
     session.handle_input(InputAction.ADVANCE)
     assert session.director.ui_state.speaker == "Alice"
@@ -233,15 +213,21 @@ def test_session_handle_input_actions() -> None:
     session.handle_input(InputAction.HIDE_UI)
     assert session.ui_hidden is False
 
+    # ui_hidden=True: click unhides without advancing past Alice
+    session.ui_hidden = True
+    assert session.handle_input(InputAction.POINTER_CLICK, x=100.0, y=100.0) is True
+    assert session.ui_hidden is False
+    assert session.director.ui_state.speaker == "Alice"
 
-def test_session_screens_and_extended_inputs() -> None:
+
+def test_session_screens_and_extended_inputs(tmp_path: Path) -> None:
     test_script = """
 ## Start --- start
 Alice: Hello traveler!
 Alice: Another day, another adventure.
 """
     graph = eager.script.parse_graph(test_script)
-    session = GameSession(graph)
+    session = GameSession(graph, save_dir=tmp_path)
 
     # Built-in screens registered
     assert "title" in session.screens.screens
@@ -285,31 +271,31 @@ Alice: Another day, another adventure.
     assert not session.screens.is_active
 
 
-def test_session_typewriter_reveal_and_click_skip() -> None:
+def test_session_typewriter_reveal_and_click_skip(tmp_path: Path) -> None:
     story = """
 ## Start --- start
 Alice: Long dialogue string that takes multiple seconds to reveal fully.
 Bob: Second dialogue beat.
 """
     graph = eager.script.parse_graph(story)
-    session = GameSession(graph)
+    session = GameSession(graph, save_dir=tmp_path)
     session.preferences.text_speed = 10.0  # 10 chars per second
 
     # Step to first dialogue: starts typewriter reveal
     session.advance()
     assert session.director.ui_state.text.startswith("Long dialogue")
-    assert session.text_reveal is not None
-    assert not session.text_reveal.is_complete
+    assert session.pacer.text_reveal is not None
+    assert not session.pacer.text_reveal.is_complete
     assert session.director.ui_state.visible_chars == 0
 
     # Advance 0.5s: 5 chars revealed
     session.update(0.5)
     assert session.director.ui_state.visible_chars == 5
-    assert not session.text_reveal.is_complete
+    assert not session.pacer.text_reveal.is_complete
 
     # First ADVANCE press: should immediately complete reveal without advancing to Bob
     session.handle_input(InputAction.ADVANCE)
-    assert session.text_reveal.is_complete
+    assert session.pacer.text_reveal.is_complete
     assert session.director.ui_state.visible_chars is None
     assert session.director.ui_state.speaker == "Alice"
 
@@ -318,7 +304,7 @@ Bob: Second dialogue beat.
     assert session.director.ui_state.speaker == "Bob"
 
 
-def test_session_typewriter_append_continuation() -> None:
+def test_session_typewriter_append_continuation(tmp_path: Path) -> None:
     story = """
 ## Start --- start
 Alice: Part one.
@@ -326,15 +312,15 @@ Alice: Part one.
 - Part three.
 """
     graph = eager.script.parse_graph(story)
-    session = GameSession(graph)
+    session = GameSession(graph, save_dir=tmp_path)
     session.preferences.text_speed = 10.0  # 10 chars per second
 
     # Step to first dialogue: starts typewriter reveal from 0
     session.advance()
     assert session.director.ui_state.text == "Part one."
     assert session.director.ui_state.visible_chars == 0
-    assert session.text_reveal is not None
-    assert session.text_reveal.current_visible_plain_text == ""
+    assert session.pacer.text_reveal is not None
+    assert session.pacer.text_reveal.current_visible_plain_text == ""
 
     # Advance typewriter to complete
     session.handle_input(InputAction.ADVANCE)
@@ -343,15 +329,15 @@ Alice: Part one.
     # Advance to first append beat: should continue from already present text ("Part one.")
     session.handle_input(InputAction.ADVANCE)
     assert session.director.ui_state.text == "Part one. Part two."
-    assert session.text_reveal is not None
-    assert not session.text_reveal.is_complete
+    assert session.pacer.text_reveal is not None
+    assert not session.pacer.text_reveal.is_complete
     assert session.director.ui_state.visible_chars == len("Part one.")
-    assert session.text_reveal.current_visible_plain_text == "Part one."
+    assert session.pacer.text_reveal.current_visible_plain_text == "Part one."
 
     # Update 0.5s: 5 chars revealed (" Part")
     session.update(0.5)
     assert session.director.ui_state.visible_chars == len("Part one.") + 5
-    assert session.text_reveal.current_visible_plain_text == "Part one. Part"
+    assert session.pacer.text_reveal.current_visible_plain_text == "Part one. Part"
 
     # Complete typewriter for first append
     session.handle_input(InputAction.ADVANCE)
@@ -360,18 +346,18 @@ Alice: Part one.
     # Advance to second append beat: should continue from "Part one. Part two."
     session.handle_input(InputAction.ADVANCE)
     assert session.director.ui_state.text == "Part one. Part two. Part three."
-    assert session.text_reveal is not None
-    assert not session.text_reveal.is_complete
+    assert session.pacer.text_reveal is not None
+    assert not session.pacer.text_reveal.is_complete
     assert session.director.ui_state.visible_chars == len("Part one. Part two.")
-    assert session.text_reveal.current_visible_plain_text == "Part one. Part two."
+    assert session.pacer.text_reveal.current_visible_plain_text == "Part one. Part two."
 
     # Update 0.5s: 5 chars revealed
     session.update(0.5)
     assert session.director.ui_state.visible_chars == len("Part one. Part two.") + 5
-    assert session.text_reveal.current_visible_plain_text == "Part one. Part two. Part"
+    assert session.pacer.text_reveal.current_visible_plain_text == "Part one. Part two. Part"
 
 
-def test_session_choice_keyboard_navigation() -> None:
+def test_session_choice_keyboard_navigation(tmp_path: Path) -> None:
     story = """
 ## Start --- start
 ? Option Alpha (alpha)
@@ -388,7 +374,7 @@ Narrator: Beta chosen.
 Narrator: Gamma chosen.
 """
     graph = eager.script.parse_graph(story)
-    session = GameSession(graph)
+    session = GameSession(graph, save_dir=tmp_path)
     session.advance()  # reaches choice prompt
 
     assert session.active_choice_prompt is not None
@@ -414,7 +400,7 @@ Narrator: Gamma chosen.
     assert session.director.ui_state.text == "Gamma chosen."
 
 
-def test_session_backlog_voice_replay_in_history_screen() -> None:
+def test_session_backlog_voice_replay_in_history_screen(tmp_path: Path) -> None:
     story = """
 ## Main --- main
 Alice: {voice:alice_01.ogg} Line with voice.
@@ -422,7 +408,7 @@ Bob: Line without voice.
 Alice: {voice:alice_02.ogg} Second line with voice.
 """
     graph = eager.script.parse_graph(story)
-    session = GameSession(graph)
+    session = GameSession(graph, save_dir=tmp_path)
 
     # Step through all 3 lines
     session.advance()
@@ -517,7 +503,7 @@ Alice: Line 3
     assert session2.is_current_beat_read() is True
 
     # Enable skip mode
-    session2.skip_mode = True
+    session2.pacer.skip_mode = True
     session2.update(0.1)
 
     # Line 2 was seen, so skip should advance through Line 2.
@@ -525,7 +511,7 @@ Alice: Line 3
     # Therefore skip_mode must automatically drop out at Line 3!
     assert session2.director.ui_state.text == "Line 3"
     assert session2.is_current_beat_read() is False
-    assert session2.skip_mode is False
+    assert session2.pacer.skip_mode is False
 
     # 4. Now Line 3 has been recorded into seen_beats
     assert len(session2.persistent["seen_beats"]) == 3
@@ -534,38 +520,38 @@ Alice: Line 3
     # 5. Playthrough 3: with all lines now seen, skip mode should skip through to the end
     session3 = GameSession(script_file, save_dir=save_dir)
     session3.advance()
-    session3.skip_mode = True
+    session3.pacer.skip_mode = True
     session3.update(0.1)
     assert session3.is_finished is True
 
 
-def test_session_voice_aware_auto_forward() -> None:
+def test_session_voice_aware_auto_forward(tmp_path: Path) -> None:
     test_script = """
 ## Start --- start
 Alice: Hello traveler!
 Alice: Another day, another adventure.
 """
     graph = eager.script.parse_graph(test_script)
-    session = GameSession(graph)
+    session = GameSession(graph, save_dir=tmp_path)
     session.preferences.auto_forward_time = 0.5
 
     # 1. Start dialogue with typewriter reveal active
     session.preferences.text_speed = 10.0  # 10 chars/sec; ~1.5s for 15 chars
     session.advance()
     assert session.director.ui_state.text == "Hello traveler!"
-    assert session.text_reveal is not None
-    assert not session.text_reveal.is_complete
+    assert session.pacer.text_reveal is not None
+    assert not session.pacer.text_reveal.is_complete
 
     # In auto_mode, while reveal is incomplete, auto_timer does not tick
-    session.auto_mode = True
+    session.pacer.auto_mode = True
     session.update(0.5)
-    assert not session.text_reveal.is_complete
-    assert session.auto_timer == 0.0
+    assert not session.pacer.text_reveal.is_complete
+    assert session.pacer.auto_timer == 0.0
     assert session.vm.beat_index == 1
 
     # 2. Complete reveal manually / naturally
-    session.text_reveal.complete_immediately()
-    assert session.text_reveal.is_complete
+    session.pacer.text_reveal.complete_immediately()
+    assert session.pacer.text_reveal.is_complete
 
     # 3. Simulate voice clip playing
     class MockVoiceBackend:
@@ -603,7 +589,7 @@ Alice: Another day, another adventure.
     # While voice clip is playing, auto_timer does NOT tick
     session.update(0.5)
     assert session.audio.is_playing("voice") is True
-    assert session.auto_timer == 0.0
+    assert session.pacer.auto_timer == 0.0
     assert session.vm.beat_index == 1
 
     # 4. Once voice clip finishes, auto_timer ticks and scales by character count
@@ -613,7 +599,7 @@ Alice: Another day, another adventure.
 
     # Threshold = 0.5 (base) + 15 * 0.02 = 0.8s
     session.update(0.5)
-    assert session.auto_timer == 0.5
+    assert session.pacer.auto_timer == 0.5
     assert session.vm.beat_index == 1
 
     # Now step past remaining threshold
@@ -622,7 +608,7 @@ Alice: Another day, another adventure.
     assert session.director.ui_state.text == "Another day, another adventure."
 
 
-def test_session_disabled_choices_ignore_clicks_and_keyboard() -> None:
+def test_session_disabled_choices_ignore_clicks_and_keyboard(tmp_path: Path) -> None:
     test_script = """
 ## Start --- start
 Alice: Choose your path.
@@ -640,7 +626,7 @@ Alice: Path B taken.
 Alice: Path C taken.
 """
     graph = eager.script.parse_graph(test_script)
-    session = GameSession(graph)
+    session = GameSession(graph, save_dir=tmp_path)
 
     # Initially has_key is not set, so second option is disabled (enabled=False)
     ev = session.advance()
@@ -683,29 +669,14 @@ Alice: Path C taken.
     assert session.director.ui_state.text == "Path A taken."
 
 
-def test_session_disables_vm_beat_history() -> None:
-    from eager.vm.runtime import StoryVM
-
-    graph = eager.script.parse_graph(SAMPLE_STORY)
-    session = GameSession(graph)
-    assert not hasattr(session.vm, "_history")
-    assert not hasattr(session.vm, "history_enabled")
-
-    vm_standalone = StoryVM(graph)
-    assert not hasattr(vm_standalone, "_history")
-    assert not hasattr(vm_standalone, "history_enabled")
-    session2 = GameSession(vm_standalone)
-    assert not hasattr(session2.vm, "_history")
-
-
-def test_character_metadata_registration_and_speaker_styling() -> None:
+def test_character_metadata_registration_and_speaker_styling(tmp_path: Path) -> None:
     script = """
 @character alice "Alice" asset_prefix=alice_uniform color="#ff0000" default_expression=smile side_image="alice_side.png"
 ## Start --- start
 alice: Hello there!
 """
     graph = eager.script.parse_graph(script)
-    session = GameSession(graph)
+    session = GameSession(graph, save_dir=tmp_path)
 
     # Check character was registered on director
     assert "alice" in session.director.characters
@@ -723,7 +694,7 @@ alice: Hello there!
     assert session.director.ui_state.speaker_color == Color.from_hex("#ff0000")
 
 
-def test_session_handle_input_delegates_to_ui_protocol_methods() -> None:
+def test_session_handle_input_delegates_to_ui_protocol_methods(tmp_path: Path) -> None:
     """Verify handle_input interacts with UI purely via public UI methods without widget reaching."""
 
     class PureProtocolUI:
@@ -781,6 +752,12 @@ def test_session_handle_input_delegates_to_ui_protocol_methods() -> None:
         def set_hovered_quick_action(self, action: str | None) -> None:
             pass
 
+        def show_toast(self, message: str, duration: float = 2.0) -> None:
+            pass
+
+        def update_toast(self, dt: float) -> None:
+            pass
+
     ui = PureProtocolUI()
     # Verify public UI methods work cleanly without widget reaching
 
@@ -796,7 +773,7 @@ Alice: Chosen 1.
 Alice: Chosen 2.
 """
     graph = eager.script.parse_graph(story)
-    session = GameSession(graph, ui=ui)
+    session = GameSession(graph, ui=ui, save_dir=tmp_path)
     session.advance()
 
     # 1. Choice navigation delegates to get_selected_choice and set_selected_choice
@@ -838,50 +815,7 @@ Narrator: Bonus is [bonus].
     assert ev.text == "Bonus is 100."
 
 
-def test_stage_director_on_append() -> None:
-    from eager.core.events import EventDispatcher
-    from eager.stage.compositor import StageCompositor
-    from eager.stage.director import StageDirector
-
-    stage = StageDirector(StageCompositor())
-    dispatcher = EventDispatcher()
-    stage.bind(dispatcher)
-    stage.ui_state.text = "Hello"
-    stage.ui_state.choices = [
-        ChoiceOption(index=0, text="Option A"),
-        ChoiceOption(index=1, text="Option B"),
-    ]
-
-    dispatcher.dispatch(AppendEvent(text="world!", line_number=1))
-    assert stage.ui_state.text == "Hello world!"
-    assert stage.ui_state.choices == []
-
-
-def test_step_by_step_session_rollback() -> None:
-    story = """
-## Room --- room
-You wake up in a quiet room.
-Alice: Are you ready to choose?
-"""
-    graph = eager.script.parse_graph(story)
-    session = GameSession(graph, headless=True)
-
-    # Step 1: Narration
-    e1 = session.advance()
-    assert isinstance(e1, NarrationEvent)
-    assert not session.can_rollback  # First checkpoint
-
-    # Step 2: Dialogue
-    e2 = session.advance()
-    assert isinstance(e2, DialogueEvent)
-    assert session.can_rollback
-
-    # Rollback reverts to before e2 (Narration)
-    assert session.rollback() is True
-    assert session.director.ui_state.text == "You wake up in a quiet room."
-
-
-def test_session_rollback_across_choice() -> None:
+def test_session_rollback_across_choice(tmp_path: Path) -> None:
     story = """
 ## Room --- room
 You wake up in a quiet room.
@@ -896,7 +830,7 @@ Narrator: The left room is filled with books.
 Narrator: The right room is empty.
 """
     graph = eager.script.parse_graph(story)
-    session = GameSession(graph, headless=True)
+    session = GameSession(graph, headless=True, save_dir=tmp_path)
 
     # Advance through narration and dialogue to choice prompt
     session.advance()  # Narration
@@ -919,7 +853,7 @@ Narrator: The right room is empty.
     assert session.director.ui_state.text == "The right room is empty."
 
 
-def test_injected_stage_and_ui() -> None:
+def test_injected_stage_and_ui(tmp_path: Path) -> None:
 
     class CustomMockUIState:
         def __init__(self) -> None:
@@ -949,6 +883,9 @@ def test_injected_stage_and_ui() -> None:
         def __init__(self) -> None:
             self.ui_state = CustomMockUIState()
             self.stepped_dt: float = 0.0
+            self.unlocks: Any = None
+            self.video_cb: Any = None
+            self.compositor: Any = None
 
         def bind(self, dispatcher: Any) -> None:
             dispatcher.on_event(DialogueEvent)(self._on_dialogue)
@@ -967,7 +904,10 @@ def test_injected_stage_and_ui() -> None:
         def finish_animations(self) -> None:
             pass
 
-        def save_visual_state(self) -> dict[str, Any]:
+        def clear_stage(self) -> None:
+            pass
+
+        def save_visual_state(self, *, include_ui: bool = True) -> dict[str, Any]:
             return {"custom_marker": 42}
 
         def load_visual_state(self, state: dict[str, Any]) -> None:
@@ -982,78 +922,9 @@ def test_injected_stage_and_ui() -> None:
     class CustomMockUI:
         def __init__(self) -> None:
             self.error_overlay: str | None = None
-            self.viewports: list[tuple[int, int]] = []
-            self.draw_calls: int = 0
-            self.handled_inputs: list[InputAction] = []
 
-        def set_viewport(self, width: int, height: int) -> None:
-            self.viewports.append((width, height))
-
-        def draw(self, *args: Any, **kwargs: Any) -> None:
-            self.draw_calls += 1
-
-        def sync(self, *args: Any, **kwargs: Any) -> None:
+        def update_toast(self, dt: float) -> None:
             pass
-
-        def hit_test_choice(self, x: float, y: float) -> int | None:
-            return None
-
-        def hit_test_quick_action(self, x: float, y: float) -> str | None:
-            return None
-
-        def get_selected_choice(self) -> int | None:
-            return None
-
-        def set_selected_choice(self, index: int | None) -> None:
-            pass
-
-        def set_choice_options(self, options: Any) -> None:
-            pass
-
-        def set_input_text(self, text: str) -> None:
-            pass
-
-        def update_input(self, dt: float) -> None:
-            pass
-
-        def set_dialogue_visible_chars(
-            self,
-            visible_chars: int | None = None,
-            *,
-            show_arrow: bool = True,
-        ) -> None:
-            pass
-
-        def complete_dialogue_reveal(self, *, show_arrow: bool = True) -> None:
-            pass
-
-        def get_hovered_quick_action(self) -> str | None:
-            return None
-
-        def set_hovered_quick_action(self, action: str | None) -> None:
-            pass
-
-        def set_history_entries(self, entries: Any) -> None:
-            pass
-
-        def set_history_scroll(self, offset: float) -> None:
-            pass
-
-        def scroll_history(self, delta: float) -> None:
-            pass
-
-        def get_current_screen(self) -> str | None:
-            return None
-
-        def set_current_screen(self, screen_id: str | None) -> None:
-            pass
-
-        def set_error(self, message: str | None) -> None:
-            self.error_overlay = message
-
-        def handle_input(self, action: InputAction, **kwargs: Any) -> bool:
-            self.handled_inputs.append(action)
-            return True
 
     story = """
 ## Start --- start
@@ -1068,9 +939,9 @@ Narrator: Done.
     custom_stage = CustomMockStage()
     custom_ui = CustomMockUI()
 
-    session = GameSession(graph, stage=custom_stage, ui=custom_ui)
-    assert session.stage is custom_stage
-    assert session.ui is custom_ui
+    session = GameSession(graph, stage=custom_stage, ui=custom_ui, save_dir=tmp_path)
+    assert session.director is custom_stage
+    assert session.overlay is custom_ui
 
     ev = session.advance()
     assert isinstance(ev, DialogueEvent)
@@ -1079,29 +950,6 @@ Narrator: Done.
 
     session.update(0.1)
     assert custom_stage.stepped_dt == pytest.approx(0.1)
-
-
-def test_headless_session_wires_concrete_subsystems_with_null_backends() -> None:
-    from eager.backends.renderers.null import NullRenderBackend
-    from eager.core.audio import NullAudioBackend
-    from eager.stage.director import StageDirector
-    from eager.ui.components import UIOverlay
-    from eager.ui.screens import ScreenManager
-
-    story = """## Start --- start\nAlice: Test\n"""
-    graph = eager.script.parse_graph(story)
-
-    session = GameSession(graph, headless=True)
-    assert isinstance(session.stage, StageDirector)
-    assert isinstance(session.ui, UIOverlay)
-    assert isinstance(session.screens, ScreenManager)
-    assert isinstance(session.renderer, NullRenderBackend)
-    assert isinstance(session.audio.backend, NullAudioBackend)
-
-    evt = session.advance()
-    assert evt is not None
-    assert session.has_started is True
-    assert session.director.ui_state.speaker == "Alice"
 
 
 def test_session_project_dir_and_config_dimensions(tmp_path: Path) -> None:
@@ -1114,7 +962,7 @@ def test_session_project_dir_and_config_dimensions(tmp_path: Path) -> None:
     script_file.write_text("## Start --- start\nAlice: Hello\n", encoding="utf-8")
 
     cfg = ProjectConfig(virtual_width=1280, virtual_height=720, title="Test VN")
-    session = GameSession(proj_dir, config=cfg, headless=True)
+    session = GameSession(proj_dir, config=cfg, save_dir=tmp_path / "saves", headless=True)
     assert session.virtual_width == 1280
     assert session.virtual_height == 720
 
@@ -1129,7 +977,7 @@ Alice: Hello from line 3.
 """
     script_file = tmp_path / "game.es"
     script_file.write_text(script, encoding="utf-8")
-    session = GameSession(script_file)
+    session = GameSession(script_file, save_dir=tmp_path / "saves")
 
     session.advance()
     assert session.director.ui_state.text == "Hello from line 1."
@@ -1138,11 +986,13 @@ Alice: Hello from line 3.
     assert len(session.backlog.entries) >= 2
     assert session.checkpoints.can_rollback
 
-    # Return to title
+    # Return to title (clears any active screen history stack)
+    session.screens.show("game_menu", session)
     assert session.return_to_title() is True
     assert session.mode == "title"
     assert session.screens.active_screen is not None
     assert session.screens.active_screen.name == "title"
+    assert len(session.screens._history_stack) == 0
 
     # Restart story from title
     ev = session.restart_story()
@@ -1161,7 +1011,7 @@ Alice: Final words.
 """
     script_file = tmp_path / "game.es"
     script_file.write_text(script, encoding="utf-8")
-    session = GameSession(script_file)
+    session = GameSession(script_file, save_dir=tmp_path / "saves")
 
     session.advance()
     assert session.director.ui_state.text == "Final words."
@@ -1188,23 +1038,23 @@ Alice: Beat 4
 """
     script_file = tmp_path / "game.es"
     script_file.write_text(script, encoding="utf-8")
-    session = GameSession(script_file)
+    session = GameSession(script_file, save_dir=tmp_path / "saves")
     session.preferences.skip_unseen = True
     session.advance()
     assert session.director.ui_state.text == "Beat 1"
 
-    session.skip_mode = True
-    session.skip_interval = 0.05  # 50ms per beat
+    session.pacer.skip_mode = True
+    session.pacer.skip_interval = 0.05  # 50ms per beat
 
     # Update with 0.02s: not enough time to advance a beat
     session.update(0.02)
     assert session.director.ui_state.text == "Beat 1"
-    assert session.skip_mode is True
+    assert session.pacer.skip_mode is True
 
     # Update with additional 0.04s (total 0.06s >= 0.05s): advances exactly 1 beat!
     session.update(0.04)
     assert session.director.ui_state.text == "Beat 2"
-    assert session.skip_mode is True
+    assert session.pacer.skip_mode is True
 
 
 def test_session_save_preferences_and_fullscreen_toggle(tmp_path: Path) -> None:
@@ -1228,31 +1078,6 @@ def test_session_save_preferences_and_fullscreen_toggle(tmp_path: Path) -> None:
     assert session.preferences.fullscreen is True
     loaded_fs = Preferences.load(prefs_file)
     assert loaded_fs.fullscreen is True
-
-
-def test_request_fullscreen_no_double_flip_and_ui_hidden_unhides_on_click(tmp_path: Path) -> None:
-    from eager.core.events import InputAction
-
-    script_file = tmp_path / "story.es"
-    script_file.write_text("## Start --- start\nLine 1\n\nLine 2\n<<\n", encoding="utf-8")
-    session = GameSession(script_file, save_dir=tmp_path / "saves")
-
-    def _toggle_fs() -> None:
-        session.preferences.fullscreen = not session.preferences.fullscreen
-
-    session.set_window_hooks(on_fullscreen=_toggle_fs)
-    assert session.preferences.fullscreen is False
-    session.request_fullscreen()
-    # Must flip only once (False -> True), not twice
-    assert session.preferences.fullscreen is True
-
-    # ui_hidden=True: click unhides without advancing past Line 1
-    session.advance()
-    assert session.director.ui_state.text == "Line 1"
-    session.ui_hidden = True
-    assert session.handle_input(InputAction.POINTER_CLICK, x=100.0, y=100.0) is True
-    assert session.ui_hidden is False
-    assert session.director.ui_state.text == "Line 1"
 
 
 def test_quit_action_works_on_active_screen_and_fullscreen_not_double_toggled(
@@ -1333,7 +1158,7 @@ def test_session_save_dir_per_project_and_modal_pause_and_restart(
 
     sess_a.mode = "game"
     sess_a.screens.show("game_menu", sess_a)
-    sess_a.auto_mode = True
+    sess_a.pacer.auto_mode = True
     sess_a.update(5.0)
     assert sess_a.playtime == pytest.approx(playtime_before)
     assert sess_a.director.ui_state.text == "A1"
@@ -1348,3 +1173,282 @@ def test_session_save_dir_per_project_and_modal_pause_and_restart(
     sess_a.restart_story()
     assert sess_a.director.ui_state.is_finished is False
     assert sess_a.playtime == pytest.approx(0.0)
+
+
+def test_input_router_skip_hold_and_release(tmp_path: Path) -> None:
+    graph = eager.script.parse_graph("## Start --- start\nNarrator: Line 1.\n")
+    session = GameSession(graph, headless=True, save_dir=tmp_path)
+    session.advance()
+
+    assert session.pacer.skip_mode is False
+    assert session.handle_input(InputAction.SKIP_HOLD) is True
+    assert session.pacer.skip_mode is True
+    assert session.handle_input(InputAction.SKIP_RELEASE) is True
+    assert session.pacer.skip_mode is False
+
+
+def test_skip_release_while_modal_screen_active_clears_skip_mode(tmp_path: Path) -> None:
+    graph = eager.script.parse_graph("## Start --- start\nHi\n")
+    session = GameSession(graph, save_dir=tmp_path)
+    session.pacer.skip_mode = True
+    session.screens.show("history", session)
+    session.handle_input(InputAction.SKIP_RELEASE)
+    assert session.pacer.skip_mode is False
+
+
+def test_video_hook_pauses_and_resumes_only_music_and_ambient(tmp_path: Path) -> None:
+    class VideoRenderer:
+        def __init__(self) -> None:
+            self.playing = False
+
+        def play_video(self, asset_id: str, *, skippable: bool = True) -> bool:
+            self.playing = True
+            return True
+
+        def is_video_playing(self) -> bool:
+            return self.playing
+
+    graph = eager.script.parse_graph("## Start --- start\n~ video intro.mp4\nNarrator: Line 1.\n")
+    renderer = VideoRenderer()
+    session = GameSession(graph, headless=True, renderer=renderer, save_dir=tmp_path)
+    session.audio.play("music", "bgm.ogg")
+    session.audio.play("ambient", "rain.ogg")
+    session.audio.play("voice", "v.ogg")
+
+    session.advance()
+    assert session.audio.channels["music"].is_paused is True
+    assert session.audio.channels["ambient"].is_paused is True
+    assert session.audio.channels["voice"].is_paused is False
+
+    renderer.playing = False
+    session.update(0.016)
+    assert session.audio.channels["music"].is_paused is False
+    assert session.audio.channels["ambient"].is_paused is False
+
+
+def test_game_session_save_and_load(tmp_path: Path) -> None:
+    script = """
+## Start --- start
+Alice: Welcome!
+? Path A (path_a)
+? Path B (path_b)
+
+## Path A --- path_a
+Alice: You took path A.
+
+## Path B --- path_b
+Alice: You took path B.
+"""
+    script_path = tmp_path / "game_story.es"
+    script_path.write_text(script, encoding="utf-8")
+
+    session = GameSession(script_path, save_dir=tmp_path / "saves")
+    session.advance()  # Dialogue beat: Alice: Welcome!
+    session.advance()  # Choice prompt beat
+    assert session.active_choice_prompt is not None
+
+    # Save game to slot 1
+    session.save_game("slot_1")
+
+    # Make choice
+    session.choose(0)
+    assert session.vm.current_scene_id == "path_a"
+
+    # Load back slot 1
+    assert session.load_game("slot_1") is True
+    assert session.vm.current_scene_id == "start"
+    assert session.active_choice_prompt is not None
+
+
+def test_game_session_playtime_and_screenshot(tmp_path: Path) -> None:
+    script = """
+## Start --- start
+Alice: Welcome!
+? Path A (path_a)
+
+## Path A --- path_a
+Alice: You took path A.
+"""
+    script_path = tmp_path / "game_story.es"
+    script_path.write_text(script, encoding="utf-8")
+
+    custom_dir = tmp_path / "playtime_test"
+    custom_dir.mkdir(parents=True, exist_ok=True)
+    session = GameSession(script_path, save_dir=custom_dir)
+
+    # Playtime starts at 0.0
+    assert session.playtime == 0.0
+
+    # Update accumulates dt
+    session.update(2.5)
+    session.update(3.5)
+    assert session.playtime == pytest.approx(6.0)
+
+    # Save preserves playtime in metadata
+    meta = session.save_game("play_slot")
+    assert meta.playtime_seconds == pytest.approx(6.0)
+    assert meta.playtime_formatted == "00:06"
+
+    # Loading slot restores playtime
+    session2 = GameSession(script_path, save_dir=custom_dir)
+    assert session2.playtime == 0.0
+    assert session2.load_game("play_slot") is True
+    assert session2.playtime == pytest.approx(6.0)
+
+    # Screenshot handling with renderer.save_frame()
+    mock_renderer = MagicMock()
+    session.renderer = mock_renderer
+    shot_path = session.handle_input(InputAction.SCREENSHOT)
+    assert mock_renderer.save_frame.called
+    assert shot_path.parent == custom_dir / "screenshots"
+    assert shot_path.name.endswith(".png")
+
+    # Headless screenshot fallback without renderer creates real valid PNG
+    session_headless = GameSession(script_path, save_dir=custom_dir, headless=True)
+    shot_headless = session_headless.handle_input(InputAction.SCREENSHOT)
+    assert shot_headless.is_file()
+    assert shot_headless.stat().st_size > 0
+
+
+def test_session_save_load_resilience_and_metadata(tmp_path: Path) -> None:
+    graph = eager.script.parse_graph("## Intro Scene --- intro\nAlice: Hello!\n")
+    session = GameSession(graph, save_dir=tmp_path)
+    session.advance()
+    session._playtime = 12.5
+    meta = session.save_game("slot_1")
+    assert meta.scene_name == "Intro Scene"
+
+    # Quickload missing slot does not clobber _playtime
+    session._playtime = 55.0
+    assert session.quickload() is False
+    assert session._playtime == 55.0
+
+    # Corrupted save referencing deleted scene returns False instead of crashing
+    bad_cp = Checkpoint(
+        story={"current_scene": "nonexistent", "beat_index": 0},
+        visual={},
+        audio={},
+        backlog_len=0,
+        ui={},
+    )
+    session.save_manager.save_slot("bad_slot", bad_cp)
+    assert session.load_game("bad_slot") is False
+
+
+def test_complete_visual_novel_investigation_mystery(tmp_path: Path) -> None:
+    """A complete multi-scene branching visual novel story:
+
+    1. Setup investigator variable state in prologue
+    2. Exploration of manor, gathering clues
+    3. Saving checkpoint to named slot
+    4. Branching routes: investigate library vs interrogate butler
+    5. Climax scene with conditional ending
+    6. Persistent ending unlock verification
+    7. Reloading save slot and playing alternate branch for second ending
+    """
+    script = """
+@character detective "Lead Detective" color="#4a90e2"
+@character butler "Jeeves the Butler" color="#7b8a8b"
+@default clues_found = 0
+
+## Prologue --- prologue
+The rain hammers against the stained glass windows of Blackwood Manor.
+$ detective_name = "Sherlock"
+detective: My name is [detective_name], private investigator.
+detective: Lord Blackwood's signet ring is missing. Let us begin.
+> crime_scene
+
+## CrimeScene --- crime_scene
+detective: Two places warrant immediate inspection.
+? Search the library archives (library)
+? Question the butler in the parlor (parlor)
+
+## Library --- library
+detective: Dusty volumes line the oak shelves.
+$ clues_found += 1
+? Examine the hidden safe behind the painting
+    $ clues_found += 1
+    detective: The safe was opened without forced entry!
+? Inspect the muddy footprint by the window
+    detective: A size 10 boot print.
+> confrontation
+
+## Parlor --- parlor
+butler: Good evening, Detective [detective_name].
+butler: I was polishing the silverware all evening.
+? Press him about the scratches on his hands
+    $ clues_found += 1
+    butler (nervous): An unfortunate gardening mishap!
+? Accept his alibi for now
+    detective: Very well, Jeeves.
+> confrontation
+
+## Confrontation --- confrontation
+detective: All evidence points to a conclusion.
+@if clues_found >= 2
+    detective: The evidence is indisputable. The culprit is unmasked!
+    $ persistent.true_detective_ending = True
+    Case closed - True Mastermind Exposed.
+@else
+    detective: We lack decisive proof. The trail goes cold.
+    $ persistent.cold_case_ending = True
+    Case unresolved - Cold Case.
+@end
+"""
+    graph = eager.script.parse_graph(script)
+    save_dir = tmp_path / "manor_saves"
+
+    # --- Playthrough 1: Gather sufficient clues in Library -> True Ending ---
+    session1 = GameSession(graph, headless=True, save_dir=save_dir)
+    session1.advance()  # Prologue narration
+    session1.advance()  # detective: My name is Sherlock...
+    session1.advance()  # detective: Lord Blackwood's...
+    session1.advance()  # CrimeScene dialogue
+
+    # Choose Library
+    choice_ev = session1.advance()
+    assert isinstance(choice_ev, ChoicePromptEvent)
+
+    # Save game at the branching crossroads
+    save_meta = session1.save_game("branch_point")
+    assert save_meta.scene_id == "crime_scene"
+
+    session1.choose(0)  # library
+
+    session1.advance()  # Library narration/dialogue
+    sub_choice = session1.advance()  # Examine safe
+    assert isinstance(sub_choice, ChoicePromptEvent)
+    session1.choose(0)  # safe -> clues_found becomes 2!
+
+    session1.advance()  # safe dialogue
+    session1.advance()  # Confrontation dialogue
+    end_narration = session1.advance()  # Case Closed
+    assert isinstance(end_narration, NarrationEvent)
+    assert "True Mastermind Exposed" in end_narration.text
+    assert session1.persistent.get("true_detective_ending") is True
+    assert session1.persistent.get("cold_case_ending") is None
+
+    # --- Playthrough 2: Reload branch_point, choose Parlor without pressing -> Cold Case ---
+    session2 = GameSession(graph, headless=True, save_dir=save_dir)
+    load_ok = session2.load_game("branch_point")
+    assert load_ok is True
+    assert session2.vm.current_scene_id == "crime_scene"
+    assert session2.vm.get_variable("detective_name") == "Sherlock"
+
+    # Choose Parlor
+    session2.choose(1)  # parlor
+    session2.advance()  # butler: Good evening...
+    session2.advance()  # butler: I was polishing...
+    parlor_choice = session2.advance()
+    assert isinstance(parlor_choice, ChoicePromptEvent)
+    session2.choose(1)  # Accept alibi -> clues_found remains 0
+
+    session2.advance()  # detective: Very well
+    session2.advance()  # detective: All evidence
+    cold_narration = session2.advance()
+    assert isinstance(cold_narration, NarrationEvent)
+    assert "Cold Case" in cold_narration.text
+
+    # Verify persistent store now contains BOTH unlocked endings!
+    assert session2.persistent.get("true_detective_ending") is True
+    assert session2.persistent.get("cold_case_ending") is True

@@ -13,7 +13,7 @@ try:
     import pyglet
     import pyglet.media
 except ImportError as err:
-    msg = "Pyglet is not installed. Install with 'pip install eager-graphics[hardware]' or 'pip install pyglet'."
+    msg = "Pyglet is not installed. Install with 'pip install eager[pyglet]' or 'pip install pyglet'."
     raise ImportError(msg) from err
 
 __all__ = ["PygletAudioBackend"]

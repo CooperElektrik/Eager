@@ -24,7 +24,7 @@ from eager.session import GameSession
 # eager.stage & eager.ui
 from eager.stage.compositor import StageCompositor
 from eager.stage.director import StageDirector
-from eager.ui.player import BasePlayer
+from eager.ui.pyglet_player import PygletPlayer
 
 # Avoid: legacy package names
 from eager_core.events import DialogueEvent  # Fails: removed in 0.9+

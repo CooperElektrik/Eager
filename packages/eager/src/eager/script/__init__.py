@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from eager.core.hooks import BUILTIN_HOOK_NAMES, BUILTIN_HOOKS, HookArgs, parse_hook_args
 from eager.script.ast import (
     AstNode,
     EagerScriptError,
@@ -33,7 +34,6 @@ from eager.script.ast import (
     ProjectConfig,
 )
 from eager.script.graph import EdgeKind, SceneEdge, SceneGraph, SceneNode, parse_graph, to_graph
-from eager.script.hooks import BUILTIN_HOOK_NAMES, BUILTIN_HOOKS, HookArgs, parse_hook_args
 from eager.script.includes import IncludeError, discover_includes, parse_file, resolve_includes
 from eager.script.parser import (
     CHARACTER_PATTERN,
