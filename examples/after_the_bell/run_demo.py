@@ -19,7 +19,7 @@ from eager.core.events import ChoicePromptEvent, TextInputPromptEvent
 from eager.core.types import ScaleMode
 from eager.script.project import ProjectConfig
 from eager.session import GameSession
-from eager.ui.screens.screen import Screen
+from eager.ui.screens import Screen
 
 DEMO_DIR = Path(__file__).resolve().parent
 
