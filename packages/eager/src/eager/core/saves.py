@@ -120,6 +120,10 @@ class SaveManager:
             raise StorageError(f"Reserved slot name cannot be used: {slot_name!r}")
         return self.save_dir / f"{safe_name}.json"
 
+    def thumbnail_path(self, slot_name: str) -> Path:
+        """Return the sibling PNG thumbnail path for *slot_name*."""
+        return self._slot_path(slot_name).with_suffix(".png")
+
     def save_slot(
         self, slot_name: str, checkpoint: Checkpoint, metadata_extra: dict[str, Any] | None = None
     ) -> SaveMetadata:
@@ -174,6 +178,9 @@ class SaveManager:
     def delete_slot(self, slot_name: str) -> bool:
         if (path := self._slot_path(slot_name)).exists():
             path.unlink()
+            thumb = self.thumbnail_path(slot_name)
+            if thumb.exists():
+                thumb.unlink()
             return True
         return False
 

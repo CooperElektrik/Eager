@@ -32,6 +32,7 @@ from eager.stage.compositor import StageCompositor
 
 logger = logging.getLogger(__name__)
 __all__ = ["CharacterConfig", "StageDirector"]
+_SPEAKER_DIM_TINT = Color(0.75, 0.75, 0.78, 1.0)
 
 
 @overload
@@ -75,6 +76,8 @@ class StageDirector:
         self.characters: dict[str, CharacterConfig] = {}
         self.scene_backgrounds: dict[str, tuple[str, str, float]] = {}
         self.ui_state: UIState = UIState()
+        self.dim_inactive_speakers: bool = True
+        self._dimmed_characters: set[str] = set()
 
     def step(self, dt: float) -> None:
         self.compositor.step(dt)
@@ -84,6 +87,7 @@ class StageDirector:
 
     def clear_stage(self) -> None:
         logger.debug("Clearing stage and resetting UI state")
+        self._dimmed_characters.clear()
         self.compositor.clear()
         self.ui_state.clear_dialogue()
         self.ui_state.clear_choices()
@@ -630,6 +634,49 @@ class StageDirector:
             else:
                 self.audio.stop("voice")
 
+        self._update_speaker_dimming(speaker, character_id=char_id)
+
+    def _set_char_tint(self, elem: Any, target_tint: Color) -> None:
+        if elem.state.tint == target_tint:
+            return
+        if self._is_skip_active():
+            self.compositor.timeline.cancel_tweens_for(elem.state, "tint")
+            elem.state.tint = target_tint
+        else:
+            self.compositor.timeline.add_tween(elem.state, "tint", target_tint, duration=0.15)
+
+    def _restore_dimmed_speakers(self) -> None:
+        if not self._dimmed_characters:
+            return
+        char_layer = self.compositor.stage.get_layer("characters")
+        if char_layer is not None:
+            for eid in list(self._dimmed_characters):
+                if (elem := char_layer.elements.get(eid)) is not None:
+                    self._set_char_tint(elem, WHITE)
+        self._dimmed_characters.clear()
+
+    def _update_speaker_dimming(
+        self, speaker: str | None, *, character_id: str | None = None
+    ) -> None:
+        if not self.dim_inactive_speakers:
+            return
+        char_layer = self.compositor.stage.get_layer("characters")
+        if char_layer is None or len(char_layer.elements) < 2:
+            self._restore_dimmed_speakers()
+            return
+        active_id = self._resolve_speaker_element_id(speaker, character_id=character_id)
+        if active_id is None:
+            self._restore_dimmed_speakers()
+            return
+        for eid, elem in char_layer.elements.items():
+            if eid == active_id:
+                if eid in self._dimmed_characters:
+                    self._dimmed_characters.discard(eid)
+                    self._set_char_tint(elem, WHITE)
+            elif elem.state.tint == WHITE or eid in self._dimmed_characters:
+                self._dimmed_characters.add(eid)
+                self._set_char_tint(elem, _SPEAKER_DIM_TINT)
+
     def _resolve_speaker_element_id(
         self, speaker: str | None, *, character_id: str | None = None
     ) -> str | None:
@@ -668,6 +715,7 @@ class StageDirector:
         self.ui_state.speaker = self.ui_state.emotion = self.ui_state.side_image = None
         self.ui_state.text = event.text
         self.ui_state.clear_choices()
+        self._restore_dimmed_speakers()
         if self.audio is not None:
             self.audio.stop("voice")
 

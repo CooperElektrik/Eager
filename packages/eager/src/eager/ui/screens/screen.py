@@ -25,6 +25,7 @@ class Screen:
         self.name: str = name
         self.viewport_width: int = viewport_width
         self.viewport_height: int = viewport_height
+        self._bounds: Rect | None = None
         self.buttons: list[Button] = []
         self.sliders: list[Slider] = []
         self.labels: list[Label] = []
@@ -34,17 +35,30 @@ class Screen:
         self._focused_slider_index: int = -1
         self._dragging_slider: Slider | None = None
 
+    def _content_rect(self) -> Rect:
+        return (
+            self._bounds
+            if self._bounds is not None
+            else Rect(0.0, 0.0, float(self.viewport_width), float(self.viewport_height))
+        )
+
     def sx(self, x: float) -> float:
-        return x * (self.viewport_width / 1280.0)
+        return x * (self._content_rect().width / 1280.0)
 
     def sy(self, y: float) -> float:
-        return y * (self.viewport_height / 720.0)
+        return y * (self._content_rect().height / 720.0)
+
+    def px(self, x: float) -> float:
+        return self._content_rect().x + self.sx(x)
+
+    def py(self, y: float) -> float:
+        return self._content_rect().y + self.sy(y)
 
     def sfont(self, size: int) -> int:
         return max(10, round(self.sy(size)))
 
     def srect(self, x: float, y: float, w: float, h: float) -> Rect:
-        return Rect(self.sx(x), self.sy(y), self.sx(w), self.sy(h))
+        return Rect(self.px(x), self.py(y), self.sx(w), self.sy(h))
 
     def draw_buttons(
         self,
@@ -69,11 +83,12 @@ class Screen:
         elif self._focused_button_index >= len(self.buttons):
             self._focused_button_index = -1
 
-    def set_viewport(self, width: int, height: int) -> None:
+    def set_viewport(self, width: int, height: int, *, bounds: Rect | None = None) -> None:
         """Update viewport dimensions and recompute layout."""
-        if self.viewport_width != width or self.viewport_height != height:
+        if self.viewport_width != width or self.viewport_height != height or self._bounds != bounds:
             self.viewport_width = width
             self.viewport_height = height
+            self._bounds = bounds
             self.rebuild_layout()
 
     def rebuild_layout(self) -> None:
@@ -87,6 +102,7 @@ class Screen:
         if ov is not None and hasattr(ov, "width") and hasattr(ov, "height"):
             self.viewport_width = ov.width
             self.viewport_height = ov.height
+            self._bounds = getattr(ov, "_bounds", None)
         self.rebuild_layout()
 
     def on_exit(self, session: GameSessionProtocol) -> None:
@@ -234,18 +250,40 @@ class ScreenManager:
         self._history_stack: list[str] = []
         self.viewport_width: int = viewport_width
         self.viewport_height: int = viewport_height
+        self._bounds: Rect | None = None
+        self.ui_sounds: dict[str, str] = {}
+        self.transition_duration: float = 0.15
+        self._transition_timer: float = 0.0
 
-    def set_viewport(self, width: int, height: int) -> None:
+    def set_ui_sounds(
+        self, *, hover: str | None = None, click: str | None = None, back: str | None = None
+    ) -> None:
+        """Configure optional UI sound effect asset IDs for screen interactions."""
+        for key, val in (("hover", hover), ("click", click), ("back", back)):
+            if val is not None:
+                self.ui_sounds[key] = val
+
+    def _play_ui_sound(self, kind: str, session: GameSessionProtocol | None = None) -> None:
+        asset_id = self.ui_sounds.get(kind)
+        if not asset_id:
+            return
+        sess = session or getattr(self.active_screen, "session", None)
+        audio = getattr(sess, "audio", None) if sess is not None else None
+        if audio is not None and hasattr(audio, "play"):
+            audio.play("ui", asset_id, loop=False)
+
+    def set_viewport(self, width: int, height: int, *, bounds: Rect | None = None) -> None:
         """Update viewport dimensions for all registered screens."""
         self.viewport_width = width
         self.viewport_height = height
+        self._bounds = bounds
         for screen in self.screens.values():
-            screen.set_viewport(width, height)
+            screen.set_viewport(width, height, bounds=bounds)
 
     def register(self, screen: Screen) -> None:
         """Register a Screen instance into the screen registry."""
         self.screens[screen.name] = screen
-        screen.set_viewport(self.viewport_width, self.viewport_height)
+        screen.set_viewport(self.viewport_width, self.viewport_height, bounds=self._bounds)
 
     @property
     def is_active(self) -> bool:
@@ -265,21 +303,27 @@ class ScreenManager:
                 self._history_stack.append(self.active_screen.name)
             self.active_screen.on_exit(session)
         self.active_screen = self.screens[name]
-        self.active_screen.set_viewport(self.viewport_width, self.viewport_height)
+        self.active_screen.set_viewport(
+            self.viewport_width, self.viewport_height, bounds=self._bounds
+        )
         self.active_screen.on_enter(session)
+        self._transition_timer = self.transition_duration
         return True
 
     def hide(self, session: GameSessionProtocol) -> None:
         if self.active_screen is None:
             return
         logger.debug("Hiding screen %r", self.active_screen.name)
+        self._play_ui_sound("back", session)
         self.active_screen.on_exit(session)
         if (
             self._history_stack
             and (prev := self.screens.get(self._history_stack.pop())) is not None
         ):
             self.active_screen = prev
-            self.active_screen.set_viewport(self.viewport_width, self.viewport_height)
+            self.active_screen.set_viewport(
+                self.viewport_width, self.viewport_height, bounds=self._bounds
+            )
             self.active_screen.on_enter(session)
             return
         self.active_screen = None
@@ -292,10 +336,16 @@ class ScreenManager:
         self._history_stack.clear()
 
     def handle_mouse_move(self, x: float, y: float) -> bool:
-        return bool(s.handle_mouse_move(x, y)) if (s := self._active) else False
+        changed = bool(s.handle_mouse_move(x, y)) if (s := self._active) else False
+        if changed:
+            self._play_ui_sound("hover")
+        return changed
 
     def handle_mouse_click(self, x: float, y: float) -> bool:
-        return s.handle_mouse_click(x, y) if (s := self._active) else False
+        clicked = s.handle_mouse_click(x, y) if (s := self._active) else False
+        if clicked:
+            self._play_ui_sound("click")
+        return clicked
 
     def handle_mouse_release(self, x: float, y: float) -> bool:
         return (
@@ -324,13 +374,19 @@ class ScreenManager:
         )
 
     def update(self, dt: float, session: GameSessionProtocol | Any = None) -> None:
+        if self._transition_timer > 0.0:
+            self._transition_timer = max(0.0, self._transition_timer - max(0.0, float(dt)))
         if (s := self._active) and callable(fn := getattr(s, "update", None)):
             fn(dt, session)
 
     def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
         if self.viewport_width != width or self.viewport_height != height:
-            self.set_viewport(width, height)
+            self.set_viewport(width, height, bounds=self._bounds)
         if s := self._active:
             s.draw(backend, width, height)
+            if 0.0 < self._transition_timer < self.transition_duration and self.transition_duration > 0.0:
+                alpha = min(1.0, self._transition_timer / self.transition_duration) * 0.45
+                rect = s._content_rect()
+                backend.draw_rect(rect.x, rect.y, rect.width, rect.height, Color(0.0, 0.0, 0.0, alpha))
 
 

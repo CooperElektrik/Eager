@@ -230,6 +230,8 @@ class GameSession:
         self.backlog = Backlog(max_entries=200)
         self.mode: str = "game"
         self.ui_hidden = self.is_finished = False
+        self.debug_overlay: bool = False
+        self._fps: float = 0.0
         self.active_choice_prompt: ChoicePromptEvent | None = None
         self._last_event: StoryEvent | None = None
         self._on_quit = self._on_fullscreen = None
@@ -668,9 +670,22 @@ class GameSession:
         self.checkpoints.push(cp)
         return True
 
+    def _capture_slot_thumbnail(self, slot_name: str) -> None:
+        r = self.renderer or self._last_renderer
+        if r is None or not hasattr(r, "save_frame"):
+            return
+        thumb_path = self.save_manager.thumbnail_path(slot_name)
+        try:
+            r.save_frame(thumb_path)
+            if hasattr(r, "asset_resolver") and hasattr(r.asset_resolver, "evict"):
+                r.asset_resolver.evict(f"__thumb_{slot_name}")
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Failed to capture thumbnail for %r: %s", slot_name, exc)
+
     def save_game(self, slot_name: str) -> Any:
         """Save current checkpoint to named slot, capturing a thumbnail screenshot."""
         logger.info("Saving game to slot %r", slot_name)
+        self._capture_slot_thumbnail(slot_name)
         return self.save_manager.save_slot(
             slot_name, self._capture_checkpoint(), metadata_extra=self._save_metadata()
         )
@@ -690,6 +705,7 @@ class GameSession:
     def quicksave(self) -> Any:
         """Quicksave current checkpoint."""
         result = self.save_manager.quicksave(self._capture_checkpoint(), **self._save_metadata())
+        self._capture_slot_thumbnail(result.slot_name)
         if self.overlay is not None:
             self.overlay.show_toast("Saved to quickslot", 2.0)
         return result
@@ -708,16 +724,91 @@ class GameSession:
         """True if there is at least one previous checkpoint to restore."""
         return self.checkpoints.can_rollback
 
+    @property
+    def can_roll_forward(self) -> bool:
+        """True if there is at least one rolled-back checkpoint to redo."""
+        return self.checkpoints.can_roll_forward
+
     def rollback(self) -> bool:
         """Roll back to the previous interactive checkpoint."""
-        if not self.checkpoints.can_rollback:
-            return False
-        logger.debug("Rolling back to previous checkpoint")
-        self.checkpoints.pop()
-        prev = self.checkpoints.get_latest()
+        prev = self.checkpoints.step_back()
         if prev is None:
             return False
+        logger.debug("Rolling back to previous checkpoint")
         self._restore_checkpoint(prev)
+        return True
+
+    def roll_forward(self) -> bool:
+        """Roll forward (redo) to the next checkpoint after a rollback."""
+        nxt = self.checkpoints.step_forward()
+        if nxt is None:
+            return False
+        logger.debug("Rolling forward to next checkpoint")
+        self._restore_checkpoint(nxt)
+        return True
+
+    def rollback_to_backlog_index(self, entry_index: int) -> bool:
+        """Roll back to the checkpoint corresponding to *entry_index* in the backlog."""
+        target_idx = self.checkpoints.find_index_for_backlog_len(entry_index + 1)
+        if target_idx is None:
+            return False
+        steps = self.checkpoints.depth - 1 - target_idx
+        if steps <= 0:
+            return False
+        for _ in range(steps):
+            if not self.rollback():
+                return False
+        return True
+
+    def reload_script(self) -> bool:
+        """Hot-reload the screenplay script and clear renderer/wrap caches."""
+        if self.script_path is None or not self.script_path.is_file():
+            if self.overlay is not None:
+                self.overlay.show_toast("Reload unavailable (no script file)", 2.0)
+            return False
+        try:
+            new_graph = to_graph(parse_file(self.script_path))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Hot-reload failed for %s: %s", self.script_path, exc)
+            if self.overlay is not None:
+                self.overlay.show_toast(f"Reload failed: {exc}", 3.0)
+            return False
+
+        from eager.core.text import clear_wrap_cache
+
+        clear_wrap_cache()
+        for r in (self.renderer, self._last_renderer):
+            if r is not None and hasattr(r, "clear_cache"):
+                r.clear_cache()
+
+        self.graph = new_graph
+        self.vm.graph = new_graph
+        register_graph_characters(self.director, new_graph)
+
+        latest = self.checkpoints.get_latest()
+        if latest is not None:
+            scene_id = latest.story.get("current_scene")
+            if scene_id and scene_id in new_graph.nodes:
+                node = new_graph.nodes[scene_id]
+                story_copy = dict(latest.story)
+                beats = getattr(node, "beats", ())
+                max_beat = max(0, len(beats) - 1) if beats else 0
+                if int(story_copy.get("beat_index", 0)) > max_beat:
+                    story_copy["beat_index"] = max_beat
+                cp = Checkpoint(
+                    story=story_copy,
+                    visual=latest.visual,
+                    audio=latest.audio,
+                    backlog_len=latest.backlog_len,
+                    ui=latest.ui,
+                    backlog=latest.backlog,
+                )
+                self._restore_checkpoint(cp)
+            else:
+                self.restart_story()
+
+        if self.overlay is not None:
+            self.overlay.show_toast("Script & Assets Reloaded", 2.0)
         return True
 
     def restart_story(self) -> StoryEvent | None:
@@ -786,6 +877,8 @@ class GameSession:
 
         if safe_dt > 0.0:
             self._playtime += safe_dt
+            inst_fps = 1.0 / safe_dt
+            self._fps = inst_fps if self._fps <= 0.0 else (self._fps * 0.9 + inst_fps * 0.1)
 
         self.director.step(safe_dt)
         self.pacer.update_timers(safe_dt, self)
@@ -813,10 +906,35 @@ class GameSession:
             status_badge = "SKIP >>"
         elif self.pacer.auto_mode:
             status_badge = "AUTO >"
+        elif self.can_roll_forward:
+            status_badge = "ROLLBACK"
+
+        debug_lines: list[str] | None = None
+        if self.debug_overlay:
+            scene_id = self.vm.current_scene_id or "-"
+            beat_idx = self.vm.beat_index
+            elems = (
+                sum(len(layer.elements) for layer in self.compositor.stage.layers.values())
+                if self.compositor is not None
+                else 0
+            )
+            tweens = (
+                self.compositor.timeline.active_count
+                if self.compositor is not None
+                else 0
+            )
+            debug_lines = [
+                f"Scene: {scene_id}  Beat: {beat_idx}",
+                f"FPS: {self._fps:.1f}  Stage: {elems}  Tweens: {tweens}",
+                f"History: {self.checkpoints.depth}  Redo: {self.checkpoints.redo_depth}",
+            ]
+
+        transform = getattr(ui_backend, "_current_transform", None)
+        bounds = transform.dest_rect if transform is not None else None
 
         if not self.ui_hidden:
             is_read = self.is_current_beat_read()
-            self.overlay.set_viewport(width, height)
+            self.overlay.set_viewport(width, height, bounds=bounds)
             timeout_ratio: float | None = None
             if (
                 self.active_choice_prompt is not None
@@ -837,10 +955,12 @@ class GameSession:
                 choice_timeout_ratio=timeout_ratio,
                 text_input_prompt=self.active_text_input.prompt if self.active_text_input else None,
                 text_input_value=self.text_input_buffer,
+                debug_lines=debug_lines,
+                auto_progress=self.pacer.auto_progress(self),
             )
 
         if include_screens and self.screens.active_screen:
-            self.screens.set_viewport(width, height)
+            self.screens.set_viewport(width, height, bounds=bounds)
             self.screens.draw(ui_backend, width, height)
 
         if hasattr(ui_backend, "flush_ui"):

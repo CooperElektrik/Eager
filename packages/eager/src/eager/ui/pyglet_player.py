@@ -60,8 +60,13 @@ class PygletPlayer(pyglet.window.Window):
             window=self,
             ui_batch=self._ui_batch,
         )
+        bounds = (
+            self.renderer._current_transform.dest_rect
+            if self.renderer._current_transform is not None
+            else None
+        )
         if getattr(session, "overlay", None) is not None:
-            session.overlay.set_viewport(width, height)
+            session.overlay.set_viewport(width, height, bounds=bounds)
         session.set_window_hooks(
             on_quit=self._on_session_quit, on_fullscreen=self.toggle_fullscreen
         )
@@ -121,13 +126,16 @@ class PygletPlayer(pyglet.window.Window):
 
     def on_resize(self, width: int, height: int) -> None:
         super().on_resize(width, height)
-        if getattr(self.session, "overlay", None) is not None:
-            self.session.overlay.set_viewport(width, height)
-        screens = getattr(self.session, "screens", None)
-        if screens is not None:
-            screens.set_viewport(width, height)
+        bounds = None
         if getattr(self, "renderer", None) is not None:
             self.renderer.on_resize(width, height)
+            if self.renderer._current_transform is not None:
+                bounds = self.renderer._current_transform.dest_rect
+        if getattr(self.session, "overlay", None) is not None:
+            self.session.overlay.set_viewport(width, height, bounds=bounds)
+        screens = getattr(self.session, "screens", None)
+        if screens is not None:
+            screens.set_viewport(width, height, bounds=bounds)
 
     def _on_session_quit(self) -> None:
         self._quit_dispatched = True
@@ -182,6 +190,13 @@ class PygletPlayer(pyglet.window.Window):
         self.session.handle_key_press(
             key.symbol_string(symbol), is_shift=bool(modifiers & key.MOD_SHIFT)
         )
+
+    def on_text(self, text: str) -> None:
+        if getattr(self.session, "active_text_input", None) is None:
+            return
+        for ch in text:
+            if ch.isprintable() and ch not in ("\r", "\n"):
+                self.session.handle_input(InputAction.TEXT_CHAR, text=ch)
 
     def on_key_release(self, symbol: int, modifiers: int) -> None:
         keymap = getattr(self.session, "keymap", None)

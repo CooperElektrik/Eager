@@ -88,6 +88,15 @@ class PlaybackPacer:
             self.auto_mode = False
             self.auto_timer = 0.0
 
+    def auto_progress(self, session: GameSession) -> float | None:
+        """Return normalized auto-forward progress [0.0, 1.0] when auto_mode is active."""
+        if not self.auto_mode:
+            return None
+        base_time = float(getattr(session.preferences, "auto_forward_time", 3.0))
+        cur_text = session.director.ui_state.text or ""
+        threshold = max(0.001, base_time + min(2.0, len(cur_text) * 0.02))
+        return max(0.0, min(1.0, self.auto_timer / threshold))
+
     def update_timers(self, safe_dt: float, session: GameSession) -> None:
         """Advance choice timeouts, typewriter reveal, skip mode, and auto-forward timers."""
         if session.active_choice_prompt is not None and self._choice_timeout_remaining is not None:

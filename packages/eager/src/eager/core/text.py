@@ -19,7 +19,9 @@ __all__ = [
     "TextSegment",
     "clear_wrap_cache",
     "get_wrapped_lines",
+    "measure_text_advance",
     "parse_text_tags",
+    "wrap_formatted_text",
     "wrap_text",
 ]
 logger = logging.getLogger(__name__)
@@ -332,3 +334,129 @@ def get_wrapped_lines(
         _WRAP_CACHE.popitem(last=False)
     _WRAP_CACHE[key] = res
     return res
+
+
+def _call_measure(
+    measure: Any,
+    text: str,
+    *,
+    font_size: int = 14,
+    bold: bool = False,
+    italic: bool = False,
+    cache: bool = True,
+) -> float:
+    try:
+        return float(
+            measure(text, font_size=font_size, bold=bold, italic=italic, cache=cache)[0]
+        )
+    except TypeError:
+        return float(measure(text, font_size=font_size)[0])
+
+
+def measure_text_advance(
+    text: str,
+    measure: Any,
+    *,
+    font_size: int = 14,
+    bold: bool = False,
+    italic: bool = False,
+    cache: bool = True,
+) -> float:
+    """Measure horizontal advance of *text*, preserving leading/trailing space widths."""
+    if not text:
+        return 0.0
+    stripped = text.strip(" ")
+    if len(stripped) == len(text):
+        return _call_measure(
+            measure, text, font_size=font_size, bold=bold, italic=italic, cache=cache
+        )
+    space_w = max(
+        0.0,
+        _call_measure(
+            measure, "a a", font_size=font_size, bold=bold, italic=italic, cache=cache
+        )
+        - _call_measure(
+            measure, "aa", font_size=font_size, bold=bold, italic=italic, cache=cache
+        ),
+    )
+    if space_w <= 0.0:
+        space_w = _call_measure(
+            measure, " ", font_size=font_size, bold=bold, italic=italic, cache=cache
+        )
+    if not stripped:
+        return len(text) * space_w
+    leading = len(text) - len(text.lstrip(" "))
+    trailing = len(text) - len(text.rstrip(" "))
+    core_w = _call_measure(
+        measure, stripped, font_size=font_size, bold=bold, italic=italic, cache=cache
+    )
+    return (leading + trailing) * space_w + core_w
+
+
+def wrap_formatted_text(
+    formatted: FormattedText,
+    max_width: float,
+    measure: Any,
+    *,
+    font_size: int = 14,
+) -> list[tuple[str, int, int]]:
+    """Wrap *formatted.plain_text* accounting for per-segment bold/italic/size_mult."""
+    text = formatted.plain_text
+    if not text or max_width <= 0:
+        return []
+    seg_spans: list[tuple[int, int, TextSegment]] = []
+    pos = 0
+    for seg in formatted.segments:
+        seg_spans.append((pos, pos + len(seg.text), seg))
+        pos += len(seg.text)
+
+    def _mw(start: int, end: int) -> float:
+        total = 0.0
+        for s_start, s_end, seg in seg_spans:
+            o_start, o_end = max(start, s_start), min(end, s_end)
+            if o_start < o_end:
+                piece = seg.text[o_start - s_start : o_end - s_start]
+                seg_fs = max(1, round(font_size * seg.size_mult))
+                total += measure_text_advance(
+                    piece, measure, font_size=seg_fs, bold=seg.bold, italic=seg.italic, cache=True
+                )
+        return total
+
+    lines: list[tuple[str, int, int]] = []
+    para_pos, paragraphs = 0, []
+    for m in re.finditer(r"\r\n|\r|\n", text):
+        paragraphs.append((text[para_pos : m.start()], para_pos, m.start()))
+        para_pos = m.end()
+    paragraphs.append((text[para_pos:], para_pos, len(text)))
+
+    for para_text, para_start, para_end in paragraphs:
+        if not para_text or not (word_matches := list(re.finditer(r"\S+", para_text))):
+            lines.append((para_text, para_start, para_end))
+            continue
+        cur: list[tuple[str, int, int]] = []
+        for wm in word_matches:
+            w_text, w_start, w_end = wm.group(), para_start + wm.start(), para_start + wm.end()
+            if cur and _mw(cur[0][1], w_end) <= max_width:
+                cur.append((w_text, w_start, w_end))
+                continue
+            if cur:
+                lines.append((text[cur[0][1] : cur[-1][2]], cur[0][1], cur[-1][2]))
+                cur = []
+            if _mw(w_start, w_end) <= max_width:
+                cur.append((w_text, w_start, w_end))
+            else:
+                sub_start = w_start
+                sub_end = w_start
+                for i in range(w_start, w_end):
+                    if _mw(sub_start, i + 1) <= max_width:
+                        sub_end = i + 1
+                    else:
+                        if sub_end > sub_start:
+                            lines.append((text[sub_start:sub_end], sub_start, sub_end))
+                            sub_start = sub_end
+                        sub_end = i + 1
+                if sub_end > sub_start:
+                    cur.append((text[sub_start:sub_end], sub_start, sub_end))
+        if cur:
+            lines.append((text[cur[0][1] : cur[-1][2]], cur[0][1], cur[-1][2]))
+    return lines

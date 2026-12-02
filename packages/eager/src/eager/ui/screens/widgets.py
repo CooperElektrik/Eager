@@ -93,6 +93,9 @@ class Button:
 class SaveSlotButton(Button):
     """Specialized button for displaying save/load slot cards with metadata formatting."""
 
+    thumbnail: str | None = None
+    thumbnail_path: Any | None = None
+
     def draw(
         self,
         backend: UIDrawBackend,
@@ -102,7 +105,7 @@ class SaveSlotButton(Button):
         text_color: Color,
         font_size: int = 16,
     ) -> None:
-        """Render save slot button rectangle and formatted metadata lines."""
+        """Render save slot button rectangle, optional thumbnail, and formatted metadata lines."""
         lines = self.text.split("\n")
         if len(lines) <= 1:
             super().draw(
@@ -110,7 +113,22 @@ class SaveSlotButton(Button):
             )
             return
         self._draw_bg(backend, fill_color, hover_color, border_color)
+        pad = max(8.0, 10.0 * (font_size / 16.0))
         tx = self.rect.x + max(12.0, 16.0 * (font_size / 16.0))
+        if self.thumbnail is not None:
+            thumb_h = max(16.0, self.rect.height - pad * 2)
+            thumb_w = min(self.rect.width * 0.36, thumb_h * (16.0 / 9.0))
+            resolver = getattr(backend, "asset_resolver", None)
+            if (
+                self.thumbnail_path is not None
+                and resolver is not None
+                and hasattr(resolver, "register_external_asset")
+            ):
+                resolver.register_external_asset(self.thumbnail, self.thumbnail_path)
+            backend.draw_image(
+                self.thumbnail, self.rect.x + pad, self.rect.y + pad, thumb_w, thumb_h
+            )
+            tx = self.rect.x + pad + thumb_w + pad
         line_spacing = font_size * 1.35
         start_y = (
             self.rect.y + (self.rect.height - len(lines) * line_spacing) / 2.0 + (font_size * 0.4)
@@ -187,11 +205,48 @@ class Slider:
         if self.on_change:
             self.on_change(self.value)
 
-    def draw(self, backend: UIDrawBackend, bar_color: Color, fill_color: Color) -> None:
-        """Render slider track background bar and filled value segment."""
-        backend.draw_rect(self.rect.x, self.rect.y, self.rect.width, self.rect.height, bar_color)
+    def draw(
+        self,
+        backend: UIDrawBackend,
+        bar_color: Color,
+        fill_color: Color,
+        *,
+        focused: bool = False,
+        focus_color: Color | None = None,
+        thumb_color: Color | None = None,
+    ) -> None:
+        """Render slider track, filled value segment, focus border, and thumb knob."""
+        border_col = (
+            (focus_color or Color(0.95, 0.86, 0.62, 1.0))
+            if focused
+            else Color(1.0, 1.0, 1.0, 0.16)
+        )
+        backend.draw_rect(
+            self.rect.x,
+            self.rect.y,
+            self.rect.width,
+            self.rect.height,
+            bar_color,
+            border_color=border_col,
+            border_width=2.0 if focused else 1.0,
+        )
         backend.draw_rect(
             self.rect.x, self.rect.y, self.rect.width * self.value, self.rect.height, fill_color
+        )
+        knob_w = max(8.0, self.rect.height * 0.45)
+        knob_h = self.rect.height + 4.0
+        knob_x = max(
+            self.rect.x,
+            min(self.rect.x + self.rect.width - knob_w, self.rect.x + self.rect.width * self.value - knob_w / 2.0),
+        )
+        backend.draw_rect(
+            knob_x,
+            self.rect.y - 2.0,
+            knob_w,
+            knob_h,
+            thumb_color or Color(0.95, 0.96, 0.98, 1.0),
+            border_color=border_col,
+            border_width=1.0,
         )
 
 

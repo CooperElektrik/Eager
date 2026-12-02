@@ -131,13 +131,14 @@ class TitleScreen(Screen):
     def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
         """Render title screen background, title text, and menu buttons."""
         super().draw(backend, width, height)
-        backend.draw_rect(0, 0, width, height, _BG_COLOR)
+        rect = self._content_rect()
+        backend.draw_rect(rect.x, rect.y, rect.width, rect.height, _BG_COLOR)
         backend.draw_text(
-            self.viewport_width / 2.0,
-            self.sy(160.0),
+            rect.x + rect.width / 2.0,
+            self.py(160.0),
             self.title,
             color=_ACCENT_COLOR,
-            font_size=scale_font_size(_TITLE_FONT_SIZE, self.viewport_height),
+            font_size=scale_font_size(_TITLE_FONT_SIZE, max(1, round(rect.height))),
             anchor_x=TextAnchor.CENTER,
             anchor_y=TextAnchor.TOP,
         )
@@ -183,13 +184,14 @@ class GameMenuScreen(Screen):
     def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
         """Render darkened modal scrim, menu header, and navigation buttons."""
         super().draw(backend, width, height)
-        backend.draw_rect(0, 0, width, height, Color(0.04, 0.05, 0.08, 0.88))
+        rect = self._content_rect()
+        backend.draw_rect(rect.x, rect.y, rect.width, rect.height, Color(0.04, 0.05, 0.08, 0.88))
         backend.draw_text(
-            self.viewport_width / 2.0,
-            self.sy(100.0),
+            rect.x + rect.width / 2.0,
+            self.py(100.0),
             "Game Menu",
             color=_ACCENT_COLOR,
-            font_size=scale_font_size(_TITLE_FONT_SIZE, self.viewport_height),
+            font_size=scale_font_size(_TITLE_FONT_SIZE, max(1, round(rect.height))),
             anchor_x=TextAnchor.CENTER,
             anchor_y=TextAnchor.TOP,
         )
@@ -212,6 +214,8 @@ class SaveLoadScreen(Screen):
         super().__init__(mode, viewport_width=viewport_width, viewport_height=viewport_height)
         self.mode: str = mode
         self.current_tab: str = "slots"
+        self.current_page: int = 0
+        self.total_pages: int = 5
         self.delete_mode: bool = False
         self.session: GameSessionProtocol | None = None
         self.rebuild_layout()
@@ -274,15 +278,26 @@ class SaveLoadScreen(Screen):
         save_mgr = getattr(self.session, "save_manager", None)
         prefix, count = self._TAB_SPECS.get(self.current_tab, ("Slot", 6))
         tag = self.current_tab if self.current_tab != "slots" else "slot"
+        page_offset = self.current_page * count if self.current_tab == "slots" else 0
 
         for i in range(count):
-            sname = f"{tag}_{i + 1}"
+            slot_num = page_offset + i + 1
+            sname = f"{tag}_{slot_num}"
             meta = save_mgr.get_slot_metadata(sname) if save_mgr else None
+            thumb_id: str | None = None
+            thumb_path: Any | None = None
+            if meta is not None and save_mgr is not None and hasattr(save_mgr, "thumbnail_path"):
+                tp = save_mgr.thumbnail_path(sname)
+                if tp.is_file():
+                    thumb_id = f"__thumb_{sname}"
+                    thumb_path = tp
             self.buttons.append(
                 SaveSlotButton(
                     grid.cell_rect_by_index(i),
-                    self._format_slot_label(prefix, i + 1, meta),
+                    self._format_slot_label(prefix, slot_num, meta),
                     action=self._make_slot_action(sname, meta is not None),
+                    thumbnail=thumb_id,
+                    thumbnail_path=thumb_path,
                 )
             )
 
@@ -290,6 +305,7 @@ class SaveLoadScreen(Screen):
 
             def _tab_cb(k: str = t_key) -> None:
                 self.current_tab = k
+                self.current_page = 0
                 self.delete_mode = False
                 self.rebuild_layout()
 
@@ -299,6 +315,23 @@ class SaveLoadScreen(Screen):
                     f"[{t_label}]" if self.current_tab == t_key else t_label,
                     action=_tab_cb,
                 )
+            )
+
+        if self.current_tab == "slots":
+
+            def _prev_page() -> None:
+                self.current_page = (self.current_page - 1) % self.total_pages
+                self.rebuild_layout()
+
+            def _next_page() -> None:
+                self.current_page = (self.current_page + 1) % self.total_pages
+                self.rebuild_layout()
+
+            self.buttons.append(
+                Button(self.srect(780.0, 520.0, 100.0, 40.0), "< Prev", action=_prev_page)
+            )
+            self.buttons.append(
+                Button(self.srect(960.0, 520.0, 100.0, 40.0), "Next >", action=_next_page)
             )
 
         def toggle_delete() -> None:
@@ -320,16 +353,27 @@ class SaveLoadScreen(Screen):
     def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
         """Render save/load screen slot buttons and navigation chrome."""
         super().draw(backend, width, height)
-        backend.draw_rect(0, 0, width, height, _BG_COLOR)
+        rect = self._content_rect()
+        backend.draw_rect(rect.x, rect.y, rect.width, rect.height, _BG_COLOR)
         backend.draw_text(
-            self.sx(220.0),
-            self.sy(40.0),
+            self.px(220.0),
+            self.py(40.0),
             "Save Game" if self.mode == "save" else "Load Game",
             color=_TEXT_COLOR,
-            font_size=scale_font_size(28, self.viewport_height),
+            font_size=scale_font_size(28, max(1, round(rect.height))),
             anchor_x=TextAnchor.LEFT,
             anchor_y=TextAnchor.TOP,
         )
+        if self.current_tab == "slots":
+            backend.draw_text(
+                self.px(920.0),
+                self.py(540.0),
+                f"{self.current_page + 1}/{self.total_pages}",
+                color=_MUTED_TEXT_COLOR,
+                font_size=scale_font_size(14, max(1, round(rect.height))),
+                anchor_x=TextAnchor.CENTER,
+                anchor_y=TextAnchor.MIDDLE,
+            )
         _draw_std_buttons(self, backend)
 
 
@@ -364,12 +408,13 @@ class PreferencesScreen(Screen):
         self.sliders.clear()
         self.labels.clear()
         prefs = getattr(self.session, "preferences", None)
-        fs16 = scale_font_size(16, self.viewport_height)
+        vh = max(1, round(self._content_rect().height))
+        fs16 = scale_font_size(16, vh)
 
         def _add_slider(idx: int, title: str, norm_val: float, cb: Callable[[float], None]) -> None:
             y = 110.0 + idx * 46.0
             self.labels.append(
-                Label(title, self.sx(100.0), self.sy(y + 2.0), color=_TEXT_COLOR, font_size=fs16)
+                Label(title, self.px(100.0), self.py(y + 2.0), color=_TEXT_COLOR, font_size=fs16)
             )
             self.sliders.append(
                 Slider(
@@ -416,10 +461,10 @@ class PreferencesScreen(Screen):
         self.labels.append(
             Label(
                 "Options",
-                self.sx(680.0),
-                self.sy(112.0),
+                self.px(680.0),
+                self.py(112.0),
                 color=_TEXT_COLOR,
-                font_size=scale_font_size(18, self.viewport_height),
+                font_size=scale_font_size(18, vh),
             )
         )
 
@@ -488,20 +533,44 @@ class PreferencesScreen(Screen):
     def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
         """Render preferences screen controls, labels, and sliders."""
         super().draw(backend, width, height)
-        backend.draw_rect(0, 0, width, height, _BG_COLOR)
+        rect = self._content_rect()
+        backend.draw_rect(rect.x, rect.y, rect.width, rect.height, _BG_COLOR)
         backend.draw_text(
-            self.sx(100.0),
-            self.sy(40.0),
+            self.px(100.0),
+            self.py(40.0),
             "Preferences",
             color=_TEXT_COLOR,
-            font_size=scale_font_size(28, self.viewport_height),
+            font_size=scale_font_size(28, max(1, round(rect.height))),
             anchor_x=TextAnchor.LEFT,
             anchor_y=TextAnchor.TOP,
         )
         for lbl in self.labels:
             lbl.draw(backend)
-        for s in self.sliders:
-            s.draw(backend, bar_color=_BUTTON_FILL, fill_color=_PRIMARY_COLOR)
+        vh = max(1, round(rect.height))
+        val_fs = scale_font_size(14, vh)
+        for idx, s in enumerate(self.sliders):
+            s.draw(
+                backend,
+                bar_color=_BUTTON_FILL,
+                fill_color=_PRIMARY_COLOR,
+                focused=(idx == self._focused_slider_index),
+                focus_color=_ACCENT_COLOR,
+            )
+            if idx < 5:
+                val_text = f"{round(s.value * 100)}%"
+            elif idx == 5:
+                val_text = "Instant" if s.value >= 0.99 else f"{round(20.0 + (s.value / 0.99) * 180.0)} cps"
+            else:
+                val_text = f"{1.0 + s.value * 9.0:.1f}s"
+            backend.draw_text(
+                s.rect.x + s.rect.width + self.sx(14.0),
+                s.rect.y + s.rect.height / 2.0,
+                val_text,
+                color=_MUTED_TEXT_COLOR,
+                font_size=val_fs,
+                anchor_x=TextAnchor.LEFT,
+                anchor_y=TextAnchor.MIDDLE,
+            )
         _draw_std_buttons(self, backend)
 
 
@@ -515,6 +584,8 @@ class HistoryScreen(Screen):
         self._last_built_scroll_offset: int | None = None
         self._last_built_entry_count: int | None = None
         self._last_built_viewport: tuple[int, int] | None = None
+        self._dragging_scrollbar: bool = False
+        self._entry_rects: list[tuple[Rect, int]] = []
         self._rebuild_buttons()
 
     def on_enter(self, session: GameSessionProtocol) -> None:
@@ -578,6 +649,56 @@ class HistoryScreen(Screen):
             self.scroll_offset -= 1
             self._rebuild_buttons()
 
+    def _scrollbar_rect(self) -> Rect:
+        return self.srect(1072.0, 110.0, 12.0, 490.0)
+
+    def _set_scroll_from_y(self, y: float) -> None:
+        backlog = getattr(self.session, "backlog", None) if self.session is not None else None
+        total = len(backlog.entries) if backlog else 0
+        max_offset = max(0, total - 7)
+        if max_offset <= 0:
+            return
+        track = self._scrollbar_rect()
+        ratio = max(0.0, min(1.0, (y - track.y) / max(1.0, track.height)))
+        new_offset = round((1.0 - ratio) * max_offset)
+        if new_offset != self.scroll_offset:
+            self.scroll_offset = new_offset
+            self._rebuild_buttons()
+
+    def handle_mouse_click(self, x: float, y: float) -> bool:
+        if super().handle_mouse_click(x, y):
+            return True
+        track = self._scrollbar_rect()
+        if (
+            track.x <= x <= track.x + track.width
+            and track.y <= y <= track.y + track.height
+        ):
+            self._dragging_scrollbar = True
+            self._set_scroll_from_y(y)
+            return True
+        for er, abs_idx in self._entry_rects:
+            if er.x <= x <= er.x + er.width and er.y <= y <= er.y + er.height:
+                jump_fn = getattr(self.session, "rollback_to_backlog_index", None)
+                if callable(jump_fn) and jump_fn(abs_idx):
+                    screens = getattr(self.session, "screens", None)
+                    if screens is not None:
+                        screens.hide(self.session)
+                    return True
+        return False
+
+    def handle_mouse_move(self, x: float, y: float) -> bool:
+        changed = super().handle_mouse_move(x, y)
+        if self._dragging_scrollbar:
+            self._set_scroll_from_y(y)
+            return True
+        return changed
+
+    def handle_mouse_release(self, x: float, y: float) -> bool:
+        if self._dragging_scrollbar:
+            self._dragging_scrollbar = False
+            return True
+        return super().handle_mouse_release(x, y)
+
     def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
         """Render dialogue history lines, speaker labels, and navigation buttons."""
         super().draw(backend, width, height)
@@ -590,15 +711,17 @@ class HistoryScreen(Screen):
         ):
             self._rebuild_buttons()
 
-        backend.draw_rect(0, 0, width, height, _BG_COLOR)
-        title_x = self.sx(100.0)
-        entry_fs = scale_font_size(14, self.viewport_height)
+        rect = self._content_rect()
+        vh = max(1, round(rect.height))
+        backend.draw_rect(rect.x, rect.y, rect.width, rect.height, _BG_COLOR)
+        title_x = self.px(100.0)
+        entry_fs = scale_font_size(14, vh)
         backend.draw_text(
             title_x,
-            self.sy(40.0),
+            self.py(40.0),
             "Dialogue History",
             color=_TEXT_COLOR,
-            font_size=scale_font_size(28, self.viewport_height),
+            font_size=scale_font_size(28, vh),
             anchor_x=TextAnchor.LEFT,
             anchor_y=TextAnchor.TOP,
         )
@@ -606,25 +729,28 @@ class HistoryScreen(Screen):
         if not entries:
             backend.draw_text(
                 title_x,
-                self.sy(120.0),
+                self.py(120.0),
                 "No dialogue recorded yet.",
                 color=_MUTED_TEXT_COLOR,
-                font_size=scale_font_size(16, self.viewport_height),
+                font_size=scale_font_size(16, vh),
             )
             _draw_std_buttons(self, backend)
             return
 
-        curr_y, step_y, max_y = self.sy(110.0), self.sy(65.0), self.sy(600.0)
+        curr_y, step_y, max_y = self.py(110.0), self.sy(65.0), self.py(600.0)
         max_w, line_h = self.sx(960.0), float(entry_fs) * 1.35
         voice_btns = [b for b in self.buttons if getattr(b, "voice", None)]
         v_idx = 0
+        self._entry_rects.clear()
+        start_abs_idx = max(0, len(entries) - self.scroll_offset - len(displayed))
 
-        for entry in displayed:
+        for disp_idx, entry in enumerate(displayed):
             if curr_y + line_h > max_y:
                 break
+            entry_top = curr_y
             if getattr(entry, "voice", None) and v_idx < len(voice_btns):
                 voice_btns[v_idx].rect = Rect(
-                    self.sx(60.0), curr_y - self.sy(4.0), self.sx(32.0), self.sy(28.0)
+                    self.px(60.0), curr_y - self.sy(4.0), self.sx(32.0), self.sy(28.0)
                 )
                 v_idx += 1
             plain_text = parse_text_tags(entry.text).plain_text
@@ -658,7 +784,22 @@ class HistoryScreen(Screen):
                 backend.draw_text(
                     text_x, curr_y + line_idx * line_h, line_str, color=text_col, font_size=entry_fs
                 )
-            curr_y += max(step_y, min(len(lines), 3) * line_h + self.sy(15.0))
+            row_advance = max(step_y, min(len(lines), 3) * line_h + self.sy(15.0))
+            self._entry_rects.append(
+                (Rect(title_x, entry_top, max_w, row_advance), start_abs_idx + disp_idx)
+            )
+            curr_y += row_advance
+
+        if len(entries) > 7:
+            track = self._scrollbar_rect()
+            backend.draw_rect(
+                track.x, track.y, track.width, track.height, Color(1.0, 1.0, 1.0, 0.08)
+            )
+            max_offset = max(1, len(entries) - 7)
+            thumb_h = max(self.sy(28.0), track.height * (7.0 / len(entries)))
+            ratio = 1.0 - (self.scroll_offset / max_offset)
+            thumb_y = track.y + (track.height - thumb_h) * ratio
+            backend.draw_rect(track.x, thumb_y, track.width, thumb_h, _ACCENT_COLOR)
 
         for unused_btn in voice_btns[v_idx:]:
             unused_btn.enabled = False
@@ -697,7 +838,8 @@ class ConfirmModalScreen(Screen):
 
     def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
         super().draw(backend, width, height)
-        backend.draw_rect(0, 0, width, height, Color.from_bytes(0, 0, 0, 175))
+        rect = self._content_rect()
+        backend.draw_rect(rect.x, rect.y, rect.width, rect.height, Color.from_bytes(0, 0, 0, 175))
         box = self.srect(380.0, 250.0, 520.0, 220.0)
         backend.draw_rect(
             box.x,
@@ -709,11 +851,11 @@ class ConfirmModalScreen(Screen):
             border_width=2.0,
         )
         backend.draw_text(
-            self.viewport_width / 2.0,
+            rect.x + rect.width / 2.0,
             box.y + self.sy(54.0),
             self.message,
             color=_TEXT_COLOR,
-            font_size=scale_font_size(_FONT_SIZE, self.viewport_height),
+            font_size=scale_font_size(_FONT_SIZE, max(1, round(rect.height))),
             anchor_x=TextAnchor.CENTER,
             anchor_y=TextAnchor.TOP,
         )
@@ -734,6 +876,7 @@ class ExtrasScreen(Screen):
         super().__init__("extras", viewport_width=viewport_width, viewport_height=viewport_height)
         self.session: GameSessionProtocol | None = None
         self.current_tab: str = "gallery"
+        self.current_page: int = 0
         self.preview_cg: str | None = None
         self.rebuild_layout()
 
@@ -747,9 +890,23 @@ class ExtrasScreen(Screen):
         label_fn: Callable[[str], str],
         action_fn: Callable[[str], Callable[[], None]],
     ) -> None:
-        for i, item_id in enumerate(items[:12]):
+        page_items = items[self.current_page * 12 : (self.current_page + 1) * 12]
+        for i, item_id in enumerate(page_items):
             rect = self.srect(120.0 + (i % cols) * 264.0, 180.0 + (i // cols) * 68.0, 240.0, 52.0)
             self.buttons.append(Button(rect, label_fn(item_id), action=action_fn(item_id)))
+        if len(items) > 12:
+            total_pages = (len(items) + 11) // 12
+
+            def _prev() -> None:
+                self.current_page = (self.current_page - 1) % total_pages
+                self.rebuild_layout()
+
+            def _next() -> None:
+                self.current_page = (self.current_page + 1) % total_pages
+                self.rebuild_layout()
+
+            self.buttons.append(Button(self.srect(920.0, 644.0, 100.0, 44.0), "< Prev", action=_prev))
+            self.buttons.append(Button(self.srect(1080.0, 644.0, 100.0, 44.0), "Next >", action=_next))
 
     def rebuild_layout(self) -> None:
         self.buttons = []
@@ -769,6 +926,7 @@ class ExtrasScreen(Screen):
 
             def _sel(k: str = t_key) -> None:
                 self.current_tab = k
+                self.current_page = 0
                 self.rebuild_layout()
 
             self.buttons.append(
@@ -833,37 +991,40 @@ class ExtrasScreen(Screen):
 
     def on_enter(self, session: GameSessionProtocol) -> None:
         self.preview_cg = None
+        self.current_page = 0
         super().on_enter(session)
 
     def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
         super().draw(backend, width, height)
-        backend.draw_rect(0, 0, width, height, _BG_COLOR)
+        rect = self._content_rect()
+        vh = max(1, round(rect.height))
+        backend.draw_rect(rect.x, rect.y, rect.width, rect.height, _BG_COLOR)
         if self.preview_cg is not None:
-            backend.draw_image(self.preview_cg, 0, 0, width, height)
+            backend.draw_image(self.preview_cg, rect.x, rect.y, rect.width, rect.height)
             _draw_std_buttons(self, backend)
             return
 
         backend.draw_text(
-            self.viewport_width / 2.0,
-            self.sy(40.0),
+            rect.x + rect.width / 2.0,
+            self.py(40.0),
             "Extras",
             color=_ACCENT_COLOR,
-            font_size=scale_font_size(_TITLE_FONT_SIZE, self.viewport_height),
+            font_size=scale_font_size(_TITLE_FONT_SIZE, vh),
             anchor_x=TextAnchor.CENTER,
             anchor_y=TextAnchor.TOP,
         )
         unlocks = self._get_unlocks()
-        fs16 = scale_font_size(_FONT_SIZE, self.viewport_height)
+        fs16 = scale_font_size(_FONT_SIZE, vh)
         empty_msg: str | None = None
         if self.current_tab == "achievements":
             achs = unlocks.achievements if unlocks is not None else ()
             if not achs:
                 empty_msg = "No achievements unlocked yet."
             else:
-                for i, ach_id in enumerate(achs[:12]):
+                for i, ach_id in enumerate(achs[self.current_page * 12 : (self.current_page + 1) * 12]):
                     backend.draw_text(
-                        self.sx(140.0),
-                        self.sy(190.0 + i * 36.0),
+                        self.px(140.0),
+                        self.py(190.0 + i * 36.0),
                         f"[Unlocked] {ach_id}",
                         color=_TEXT_COLOR,
                         font_size=fs16,
@@ -880,8 +1041,8 @@ class ExtrasScreen(Screen):
 
         if empty_msg is not None:
             backend.draw_text(
-                self.viewport_width / 2.0,
-                self.sy(240.0),
+                rect.x + rect.width / 2.0,
+                self.py(240.0),
                 empty_msg,
                 color=_MUTED_TEXT_COLOR,
                 font_size=fs16,

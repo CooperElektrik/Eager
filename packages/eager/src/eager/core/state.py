@@ -126,26 +126,59 @@ class CheckpointHistory:
     def __init__(self, max_history: int = 100) -> None:
         self.max_history = max_history
         self._history: collections.deque[Checkpoint] = collections.deque(maxlen=max_history)
+        self._redo: list[Checkpoint] = []
 
     def push(self, checkpoint: Checkpoint) -> None:
         self._history.append(checkpoint)
+        self._redo.clear()
 
     def pop(self) -> Checkpoint | None:
         return self._history.pop() if self._history else None
 
     def clear(self) -> None:
         self._history.clear()
+        self._redo.clear()
 
     @property
     def can_rollback(self) -> bool:
         return len(self._history) > 1
 
     @property
+    def can_roll_forward(self) -> bool:
+        return bool(self._redo)
+
+    @property
     def depth(self) -> int:
         return len(self._history)
 
+    @property
+    def redo_depth(self) -> int:
+        return len(self._redo)
+
     def get_latest(self) -> Checkpoint | None:
         return self._history[-1] if self._history else None
+
+    def step_back(self) -> Checkpoint | None:
+        """Pop the current checkpoint onto the redo stack and return the previous one."""
+        if not self.can_rollback:
+            return None
+        self._redo.append(self._history.pop())
+        return self._history[-1]
+
+    def step_forward(self) -> Checkpoint | None:
+        """Pop a checkpoint from the redo stack back onto history and return it."""
+        if not self._redo:
+            return None
+        cp = self._redo.pop()
+        self._history.append(cp)
+        return cp
+
+    def find_index_for_backlog_len(self, target_len: int) -> int | None:
+        """Return the latest history index whose backlog_len matches *target_len*."""
+        for idx in range(len(self._history) - 1, -1, -1):
+            if self._history[idx].backlog_len == target_len:
+                return idx
+        return None
 
 
 @dataclass(frozen=True, slots=True)

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import colorsys
 import functools
+import hashlib
 import logging
 from collections import OrderedDict
 from collections.abc import Callable
@@ -76,8 +78,17 @@ class PygletAssetResolver:
         self.asset_dir = Path(asset_dir) if asset_dir is not None else None
         self.max_cache_size = max(1, max_cache_size)
         self._cache: OrderedDict[str, pyglet.image.AbstractImage] = OrderedDict()
+        self._external_paths: dict[str, Path] = {}
         self._catalog = AssetCatalog(self.asset_dir)
         self._cache_generation: int = 0
+
+    def register_external_asset(self, asset_id: str, path: Path) -> None:
+        """Register an explicit filesystem path (e.g. save slot thumbnail) for *asset_id*."""
+        self._external_paths[asset_id] = path
+
+    def evict(self, asset_id: str) -> None:
+        """Remove *asset_id* from the texture cache so it is reloaded on next access."""
+        self._cache.pop(asset_id, None)
 
     def _cache_put(self, key: str, tex: pyglet.image.AbstractImage) -> None:
         self._cache[key] = tex
@@ -113,6 +124,8 @@ class PygletAssetResolver:
         return tex
 
     def _find_asset_file(self, asset_id: str) -> Path | None:
+        if (ext_path := self._external_paths.get(asset_id)) is not None and ext_path.is_file():
+            return ext_path
         return self._catalog.resolve_visual(asset_id, error_cls=AssetSecurityError)
 
     def get_texture(
@@ -127,8 +140,8 @@ class PygletAssetResolver:
             self._cache_put(asset_id, tex)
             return tex
         if (
-            self.asset_dir is not None
-            and (file_path := self._find_asset_file(asset_id)) is not None
+            (file_path := self._find_asset_file(asset_id)) is not None
+            and (self.asset_dir is not None or asset_id in self._external_paths)
         ):
             try:
                 tex = self._clamp_texture(pyglet.image.load(str(file_path)).get_texture())
@@ -138,11 +151,22 @@ class PygletAssetResolver:
                 pass
         w, h = max(1, int(default_width)), max(1, int(default_height))
         logger.warning(
-            "Missing visual asset %r; using %dx%d solid fallback texture", asset_id, w, h
+            "Missing visual asset %r; using %dx%d procedural fallback texture", asset_id, w, h
         )
-        tex = self._clamp_texture(
-            pyglet.image.ImageData(w, h, "RGBA", bytes([48, 56, 72, 255]) * (w * h)).get_texture()
-        )
+        digest = hashlib.md5(asset_id.encode("utf-8"), usedforsecurity=False).digest()
+        hue = digest[0] / 255.0
+        r_f, g_f, b_f = colorsys.hsv_to_rgb(hue, 0.38, 0.36)
+        fill_px = bytes((round(r_f * 255), round(g_f * 255), round(b_f * 255), 255))
+        br_f, bg_f, bb_f = colorsys.hsv_to_rgb(hue, 0.45, 0.62)
+        border_px = bytes((round(br_f * 255), round(bg_f * 255), round(bb_f * 255), 255))
+        bw = min(4, w // 2, h // 2)
+        if bw > 0:
+            full_border_row = border_px * w
+            mid_row = (border_px * bw) + (fill_px * (w - 2 * bw)) + (border_px * bw)
+            buf = (full_border_row * bw) + (mid_row * (h - 2 * bw)) + (full_border_row * bw)
+        else:
+            buf = fill_px * (w * h)
+        tex = self._clamp_texture(pyglet.image.ImageData(w, h, "RGBA", buf).get_texture())
         self._cache_put(asset_id, tex)
         return tex
 

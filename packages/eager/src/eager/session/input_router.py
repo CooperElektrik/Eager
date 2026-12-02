@@ -180,7 +180,12 @@ class InputRouter:
             if action not in (InputAction.QUIT, InputAction.GAME_MENU):
                 return True
         if action == InputAction.SCROLL:
-            return self.session.rollback() if float(payload.get("dy", 0.0)) > 0 else None
+            dy = float(payload.get("dy", 0.0))
+            if dy > 0:
+                return self.session.rollback()
+            if dy < 0:
+                return self.session.roll_forward()
+            return None
         if self.session.active_choice_prompt is not None and self.session.active_choice_prompt.options:
             handled, result = self._handle_choice_nav_input(action)
             if handled:
@@ -195,6 +200,8 @@ class InputRouter:
             return None
         if action in (InputAction.ROLLBACK, InputAction.NAV_LEFT):
             return self.session.rollback()
+        if action == InputAction.ROLL_FORWARD:
+            return self.session.roll_forward()
         if action == InputAction.CHOOSE:
             idx = payload.get("index")
             return self.session.choose(idx) if idx is not None else None
@@ -214,6 +221,8 @@ class InputRouter:
             ),
             InputAction.HISTORY: lambda: self.session.screens.show("history", self.session),
             InputAction.FULLSCREEN: lambda: self.session.request_fullscreen() or True,
+            InputAction.RELOAD: self.session.reload_script,
+            InputAction.DEBUG_OVERLAY: lambda: self._toggle_attr(self.session, "debug_overlay"),
             InputAction.QUIT: self.session.request_quit,
             InputAction.SCREENSHOT: lambda: self.session.take_screenshot(**payload),
             InputAction.POINTER_RELEASE: lambda: (
@@ -241,6 +250,17 @@ class InputRouter:
             and getattr(screens, "is_active", False) is True
             and screens.handle_key(combo, self.session) is True
         ):
+            return True
+        if getattr(self.session, "active_text_input", None) is not None:
+            if keysym in ("enter", "return"):
+                self.session.handle_input(InputAction.CONFIRM)
+                return True
+            if keysym == "backspace":
+                self.session.handle_input(InputAction.TEXT_BACKSPACE)
+                return True
+            if keysym == "escape":
+                self.session.handle_input(InputAction.GAME_MENU)
+                return True
             return True
         prompt = self.session.active_choice_prompt
         if (
