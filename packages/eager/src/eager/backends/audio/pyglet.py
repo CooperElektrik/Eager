@@ -99,15 +99,22 @@ class PygletAudioBackend:
                         else None
                     )
 
+                    backend_ref = weakref.ref(self)
+
                     @player.event
                     def on_player_eos() -> None:
                         if (active := player_ref()) is None:
+                            return
+                        if (
+                            (backend := backend_ref()) is None
+                            or backend._players.get(channel) is not active
+                        ):
                             return
                         try:
                             nxt = (
                                 static_ref()
                                 if static_ref is not None
-                                else pyglet.media.load(path_str, streaming=True)
+                                else backend._load_source(channel, path_str)
                             )
                             if nxt is None:
                                 return

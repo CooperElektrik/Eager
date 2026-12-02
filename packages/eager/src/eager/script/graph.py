@@ -260,7 +260,13 @@ def _process_scene_body(
 
 def to_graph(items: Sequence[ParsedItem] | Iterable[ParsedItem]) -> SceneGraph:
     """Build a SceneGraph from a sequence or iterator of parsed AST items."""
-    from eager.script.ast import ParsedCharacter, ParsedDefault, ParsedInclude, ParsedLabel
+    from eager.script.ast import (
+        ParsedCharacter,
+        ParsedDefault,
+        ParsedInclude,
+        ParsedLabel,
+        ParseError,
+    )
 
     preamble: list[ParsedItem] = []
     characters: dict[str, Any] = {}
@@ -277,14 +283,14 @@ def to_graph(items: Sequence[ParsedItem] | Iterable[ParsedItem]) -> SceneGraph:
                 scene_order.append((first_label, current_body))
                 current_body = []
             first_label = item
-        elif isinstance(item, ParsedCharacter):
+        elif isinstance(item, ParsedCharacter) and first_label is None:
             characters[item.id.lower()] = {
                 "name": item.name,
                 "attrs": dict(item.attrs),
                 "line_number": item.line_number,
             }
             preamble.append(item)
-        elif isinstance(item, ParsedDefault):
+        elif isinstance(item, ParsedDefault) and first_label is None:
             defaults.append(item)
             preamble.append(item)
         elif first_label is None:
@@ -306,6 +312,13 @@ def to_graph(items: Sequence[ParsedItem] | Iterable[ParsedItem]) -> SceneGraph:
     nodes: dict[str, SceneNode] = {}
     edges: list[SceneEdge] = []
     for label, body in scene_order:
+        if label.name in nodes:
+            raise ParseError(
+                f"Duplicate scene label '{label.name}'",
+                label.line_number,
+                label.start_col,
+                label.end_col,
+            )
         lowered, speakers, hooks = _process_scene_body(body, label.name, nodes, edges)
         nodes[label.name] = SceneNode(
             label.name, label.display_name, label.line_number, lowered, speakers, hooks

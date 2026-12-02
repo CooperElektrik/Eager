@@ -468,13 +468,13 @@ class StoryVM:
             for k, v in snapshot.variables.items()
             if k != "persistent" and not k.startswith("persistent.")
         }
-        self.apply_graph_defaults()
         self._visited_scenes = set(snapshot.visited_scenes)
         if snapshot.rng_state is not None:
             try:
                 self._rng.setstate(snapshot.rng_state)
             except (TypeError, ValueError) as exc:
                 logger.warning("Failed to restore PRNG state: %s", exc)
+        self.apply_graph_defaults()
         self._pending_choice = self._pending_text_input = None
         self._next_transition_target, self._just_entered_scene = (
             snapshot.next_transition_target,
@@ -518,7 +518,10 @@ class StoryVM:
     def submit_text_input(self, value: str) -> None:
         if self._pending_text_input is None:
             raise StoryRuntimeError("No text input prompt currently active.")
-        cleaned = value[: self._pending_text_input.max_length] or self._pending_text_input.default
+        sanitized = "".join(
+            ch for ch in value if ch not in "{}" and ord(ch) >= 32
+        )[: self._pending_text_input.max_length]
+        cleaned = sanitized if sanitized.strip() else self._pending_text_input.default
         self.set_variable(self._pending_text_input.var_name, cleaned)
         self._pending_text_input = None
 

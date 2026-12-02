@@ -105,6 +105,7 @@ class StageDirector:
             "scene_backgrounds": {
                 k: [v[0], v[1], float(v[2])] for k, v in self.scene_backgrounds.items()
             },
+            "dimmed_characters": sorted(self._dimmed_characters),
         }
         if include_ui:
             state["ui_state"] = self.save_ui_state()
@@ -119,6 +120,7 @@ class StageDirector:
                 for k, v in bg_state.items()
                 if isinstance(v, (list, tuple)) and len(v) == 3
             }
+        self._dimmed_characters = {str(x) for x in state.get("dimmed_characters", ())}
         if ui_state := state.get("ui_state"):
             self.ui_state = UIState.from_dict(ui_state)
 

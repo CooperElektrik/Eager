@@ -786,3 +786,33 @@ class TestDirectorAudioHooks:
 
         dispatcher.dispatch(HookEvent(hook_name="play_sfx", args="click.ogg", line_number=7))
         assert audio.channels["sound"].is_playing
+
+    def test_stage_director_persists_dimmed_characters_across_save_load(self) -> None:
+        comp = StageCompositor(1920, 1080)
+        director = StageDirector(comp)
+        dispatcher = EventDispatcher()
+        director.bind(dispatcher)
+
+        comp.show_character("alice", "neutral", position="left", duration=0.0)
+        comp.show_character("bob", "neutral", position="right", duration=0.0)
+        dispatcher.dispatch(
+            DialogueEvent(speaker="Alice", text="Hi Bob", voice=None, emotion=None, line_number=1)
+        )
+        assert "bob" in director._dimmed_characters
+
+        saved = director.save_visual_state()
+        assert saved["dimmed_characters"] == ["bob"]
+
+        director2 = StageDirector(StageCompositor(1920, 1080))
+        director2.load_visual_state(saved)
+        assert "bob" in director2._dimmed_characters
+        dispatcher2 = EventDispatcher()
+        director2.bind(dispatcher2)
+        dispatcher2.dispatch(
+            DialogueEvent(speaker="Bob", text="My turn!", voice=None, emotion=None, line_number=2)
+        )
+        director2.compositor.step(1.0)
+        assert "bob" not in director2._dimmed_characters
+        bob_elem = director2.compositor.stage.layers["characters"].get_element("bob")
+        assert bob_elem is not None
+        assert bob_elem.state.tint == Color(1.0, 1.0, 1.0, 1.0)

@@ -88,22 +88,22 @@ class PygletAssetResolver:
 
     def evict(self, asset_id: str) -> None:
         """Remove *asset_id* from the texture cache so it is reloaded on next access."""
-        self._cache.pop(asset_id, None)
+        if self._cache.pop(asset_id, None) is not None:
+            self._cache_generation += 1
 
     def _cache_put(self, key: str, tex: pyglet.image.AbstractImage) -> None:
         self._cache[key] = tex
         self._cache.move_to_end(key)
         while len(self._cache) > self.max_cache_size:
-            evict_key, _ = self._cache.popitem(last=False)
-            if evict_key == "__builtin_color_rect__" and len(self._cache) >= self.max_cache_size:
+            evict_key, evict_val = self._cache.popitem(last=False)
+            if evict_key == "__builtin_color_rect__":
                 # Re-insert pinned builtin rect and evict the next oldest entry instead
-                pinned = tex if key == "__builtin_color_rect__" else None
-                if pinned is None:
-                    self._cache["__builtin_color_rect__"] = self._cache.get(
-                        "__builtin_color_rect__", tex
-                    )
+                if self._cache:
+                    self._cache["__builtin_color_rect__"] = evict_val
                     self._cache.popitem(last=False)
-                break
+                else:
+                    self._cache["__builtin_color_rect__"] = evict_val
+                    break
 
     def clear_cache(self) -> None:
         self._cache.clear()
@@ -405,6 +405,10 @@ class PygletRenderer(Renderer):
                 round(texture.height * (1.0 - fy)),
             )
             self._region_cache[region_key] = region
+            while len(self._region_cache) > self._max_region_cache:
+                self._region_cache.popitem(last=False)
+        else:
+            self._region_cache.move_to_end(region_key)
 
         sx_dir = (-1.0 if item.flip_h else 1.0) * (-1.0 if item.scale_x < 0 else 1.0)
         sy_dir = (-1.0 if item.flip_v else 1.0) * (-1.0 if item.scale_y < 0 else 1.0)

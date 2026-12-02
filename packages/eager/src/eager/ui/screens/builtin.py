@@ -760,9 +760,9 @@ class HistoryScreen(Screen):
                 spk_text = f"{entry.speaker} ({emo})" if emo else entry.speaker
                 spk_w = backend.measure_text(spk_text, font_size=entry_fs, bold=True)[0] or len(
                     spk_text
-                ) * 9.0 * (self.viewport_width / 1280.0)
+                ) * 9.0 * (self._content_rect().width / 1280.0)
                 col_w = backend.measure_text(": ", font_size=entry_fs)[0] or 12.0 * (
-                    self.viewport_width / 1280.0
+                    self._content_rect().width / 1280.0
                 )
                 backend.draw_text(
                     title_x, curr_y, spk_text, color=_ACCENT_COLOR, font_size=entry_fs, bold=True

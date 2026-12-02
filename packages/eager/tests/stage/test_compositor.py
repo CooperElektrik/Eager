@@ -484,3 +484,19 @@ def test_camera_partial_tween_preserves_inflight_pan() -> None:
     comp.step(0.6)
     assert comp.camera_x == 200.0
     assert comp.camera_zoom == 1.5
+
+
+def test_save_state_resets_iris_bg_incoming_geometry() -> None:
+    from eager.core.types import Anchor
+
+    comp = StageCompositor(1920, 1080)
+    comp.set_background("bg/old", duration=0.0)
+    comp.set_background("bg/new", transition="iris", duration=1.0)
+    comp.step(0.25)
+
+    saved = comp.save_state()
+    bg_main = saved["stage"]["layers"]["background"]["elements"]["bg_main"]
+    st = bg_main["state"]
+    assert st["position"] == {"x": 0.0, "y": 0.0}
+    assert st["anchor"] == Anchor.TOP_LEFT.value
+    assert st["scale"] == {"x": 1.0, "y": 1.0}

@@ -220,7 +220,7 @@ class ScriptDocument:
                 )
             elif span.kind == "variable":
                 role = span.metadata.get("role", "read")
-                k = "variable_mutation" if role in ("default", "mutation") else "variable_read"
+                k = "variable_mutation" if role in ("def", "default", "mutation") else "variable_read"
                 self.occurrences.append(SymbolOccurrence(k, span.value, span, span.metadata))
             elif span.kind in ("hook_arg", "emotion", "voice_path") and (
                 ak := span.metadata.get("asset_kind")
@@ -474,11 +474,14 @@ def _extract_doc_symbols(uri: str, doc: ScriptDocument) -> _DocSymbols:
             vs = ds.variables.setdefault(span.value, VariableSymbol(span.value))
             role = span.metadata.get("role", "read")
             if role in ("def", "default"):
-                vs.uri, vs.range, vs.default_val = (
-                    uri,
-                    span.range,
-                    span.metadata.get("default_value", span.metadata.get("default")),
-                )
+                if vs.uri is None or vs.range is None or vs.range.start.line == span.start_line:
+                    vs.uri, vs.range, vs.default_val = (
+                        uri,
+                        span.range,
+                        span.metadata.get("default_value", span.metadata.get("default")),
+                    )
+                else:
+                    vs.mutations.append((uri, span.range))
             elif role == "mutation":
                 vs.mutations.append((uri, span.range))
             else:

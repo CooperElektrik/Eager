@@ -113,8 +113,8 @@ class PygletPlayer(pyglet.window.Window):
         self.session.advance()
         self.session.overlay.sync(self.session.director.ui_state, self.session.active_choice_prompt)
 
-    def toggle_fullscreen(self) -> None:
-        """Toggle fullscreen mode."""
+    def toggle_fullscreen(self) -> bool:
+        """Toggle fullscreen mode and return True on success."""
         self._fullscreen_toggle_failed = False
         try:
             self.set_fullscreen(not self.fullscreen)
@@ -123,6 +123,7 @@ class PygletPlayer(pyglet.window.Window):
                 self.session.save_preferences()
         except Exception:  # noqa: BLE001
             self._fullscreen_toggle_failed = True
+        return not self._fullscreen_toggle_failed
 
     def on_resize(self, width: int, height: int) -> None:
         super().on_resize(width, height)

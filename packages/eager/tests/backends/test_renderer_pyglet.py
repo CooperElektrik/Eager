@@ -370,6 +370,21 @@ def test_pyglet_asset_resolver_preindexing(tmp_path: Path) -> None:
     assert resolver._find_asset_file("forest") == sample_file
 
 
+def test_pyglet_asset_resolver_cache_put_pins_builtin_color_rect(tmp_path: Path) -> None:
+    resolver = PygletAssetResolver(asset_dir=tmp_path, max_cache_size=2)
+    builtin_tex = cast(Any, object())
+    tex_a = cast(Any, object())
+    tex_b = cast(Any, object())
+
+    resolver._cache_put("__builtin_color_rect__", builtin_tex)
+    resolver._cache_put("a", tex_a)
+    resolver._cache_put("b", tex_b)
+
+    assert resolver._cache["__builtin_color_rect__"] is builtin_tex
+    assert "a" not in resolver._cache
+    assert resolver._cache["b"] is tex_b
+
+
 def test_pyglet_asset_resolver_path_traversal(tmp_path: Path) -> None:
     asset_dir = tmp_path / "assets"
     asset_dir.mkdir()

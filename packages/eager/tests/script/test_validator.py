@@ -365,3 +365,14 @@ computed_vars = ["party_hp", "inventory"]
     res_strict = validate(items, known_hooks=cfg.custom_hooks.keys(), warn_unknown_hooks=True)
     assert len(res_strict.warnings) == 1
     assert "unknown_typo" in res_strict.warnings[0].message
+
+
+def test_validator_flags_misplaced_directives_and_uses_gt_for_jump() -> None:
+    res_jump = validate(parse("> missing\n## Start --- start\nHi\n"))
+    assert any("('>')" in e.message for e in res_jump.errors)
+
+    res_misplaced = validate(
+        parse("## Start --- start\n@default x = 1\n@character a \"A\"\nHi\n")
+    )
+    codes = [e.code for e in res_misplaced.errors]
+    assert codes.count("E_MISPLACED_DIRECTIVE") == 2

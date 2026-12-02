@@ -797,3 +797,40 @@ def test_expr_builtins_and_reserved_computed_names_parity() -> None:
 
     assert set(_BUILTIN_FUNCS) == set(BUILTIN_EXPR_FUNCTION_NAMES)
     assert set(BUILTIN_EXPR_FUNCTION_NAMES).issubset(set(_RESERVED_COMPUTED_NAMES))
+
+
+def test_vm_load_restores_visited_and_rng_before_applying_defaults() -> None:
+    g1 = parse_graph("## Start --- start\nHi\n## Next --- next\nBye\n")
+    vm1 = StoryVM(g1, rng_seed=12345)
+    vm1.step()  # enters start
+    snap = vm1.save()
+
+    g2 = parse_graph(
+        "@default was_seen = visited('start')\n@default roll = random(1, 100)\n## Start --- start\nHi\n## Next --- next\nBye\n"
+    )
+    vm2 = StoryVM(g2, rng_seed=999)
+    vm2.load(snap)
+    assert vm2.get_variable("was_seen") is True
+
+    vm_ref = StoryVM(g2, rng_seed=12345)
+    vm_ref.step()
+    assert vm2.get_variable("roll") == vm_ref.get_variable("roll")
+
+
+def test_vm_submit_text_input_sanitizes_tags_and_whitespace() -> None:
+    g = parse_graph('## Start --- start\n@input name "Name?" default="Alex"\nHi [name]\n')
+    vm = StoryVM(g)
+    vm.step()  # SceneEnterEvent
+    vm.step()  # TextInputPromptEvent
+    vm.submit_text_input("{color=#ff0000}Kai\n{/color}")
+    ev = vm.step()
+    assert ev is not None
+    assert getattr(ev, "text", None) == "Hi color=#ff0000Kai/color"
+
+    vm2 = StoryVM(g)
+    vm2.step()
+    vm2.step()
+    vm2.submit_text_input("   ")
+    ev2 = vm2.step()
+    assert ev2 is not None
+    assert getattr(ev2, "text", None) == "Hi Alex"

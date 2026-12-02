@@ -791,8 +791,8 @@ class GameSession:
             if scene_id and scene_id in new_graph.nodes:
                 node = new_graph.nodes[scene_id]
                 story_copy = dict(latest.story)
-                beats = getattr(node, "beats", ())
-                max_beat = max(0, len(beats) - 1) if beats else 0
+                beats = getattr(node, "body", ())
+                max_beat = len(beats)
                 if int(story_copy.get("beat_index", 0)) > max_beat:
                     story_copy["beat_index"] = max_beat
                 cp = Checkpoint(

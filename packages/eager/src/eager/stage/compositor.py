@@ -657,6 +657,9 @@ class StageCompositor:
             inc["element_id"] = "bg_main"
             inc_state = inc.get("state", inc)
             inc_state["opacity"], inc_state["z_index"] = 1.0, 0
+            inc_state["position"] = {"x": 0.0, "y": 0.0}
+            inc_state["anchor"] = Anchor.TOP_LEFT.value
+            inc_state["scale"] = {"x": 1.0, "y": 1.0}
             bg_elems.clear()
             bg_elems["bg_main"] = inc
         for lname, eid in to_remove:

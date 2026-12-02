@@ -330,7 +330,7 @@ def compute_document_symbols(doc: ScriptDocument) -> list[DocumentSymbol]:
             elif span.kind in ("jump_target", "call_target"):
                 cur_children.append(
                     _doc_sym(
-                        f"{'->' if span.kind == 'jump_target' else '>>'} {span.value}",
+                        f"{'>' if span.kind == 'jump_target' else '>>'} {span.value}",
                         SymbolKind.Function,
                         rng,
                     )
@@ -570,7 +570,7 @@ DIRECTIVES = [
 ]
 INLINE_TAGS = [
     ("{p=...}", "{p=${1:0.5}}", "Pause typewriter effect"),
-    ("{speed=...}", "{speed=${1:2.0}}", "Multiply typewriter speed"),
+    ("{cps=...}", "{cps=${1:25.0}}${2:text}{/cps}", "Set typewriter speed (chars/sec)"),
     ("{color=#...}", "{color=${1:#ff8800}}${2:text}{/color}", "Colored text span"),
     ("{b}...{/b}", "{b}${1:text}{/b}", "Bold text span"),
     ("{i}...{/i}", "{i}${1:text}{/i}", "Italic text span"),
@@ -609,7 +609,7 @@ def compute_completions(
     items: list[CompletionItem] = []
 
     if m := (
-        re.search(r"(?:->|=>|>>|>)\s*([A-Za-z0-9_-]*)$", prefix)
+        re.search(r"(?:>>|>)\s*([A-Za-z0-9_-]*)$", prefix)
         or re.search(r"^\s*\?\s*[^()]*\(\s*([A-Za-z0-9_-]*)$", prefix)
     ):
         typed = m.group(1)

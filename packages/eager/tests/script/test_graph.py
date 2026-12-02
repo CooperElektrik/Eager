@@ -1,5 +1,7 @@
 """Unit tests for SceneGraph model and transformation."""
 
+import pytest
+
 from eager.script import (
     ParsedChoiceSet,
     ParsedDialogue,
@@ -336,3 +338,18 @@ def test_stray_top_level_elif_else_end_do_not_truncate_scene() -> None:
     graph = to_graph(parse(script))
     body = graph.nodes["start"].body
     assert any(isinstance(item, ParsedDialogue) and item.text == "Still here!" for item in body)
+
+
+def test_duplicate_scene_labels_raise_parse_error() -> None:
+    from eager.script.ast import ParseError
+
+    script = "## Intro --- intro\nFirst\n## Intro Again --- intro\nSecond\n"
+    with pytest.raises(ParseError, match="Duplicate scene label 'intro'"):
+        parse_graph(script)
+
+
+def test_misplaced_default_and_character_not_hoisted_from_scene() -> None:
+    script = "## Start --- start\n@default x = 1\n@character alice \"Alice\"\nHi\n"
+    graph = parse_graph(script)
+    assert graph.defaults == ()
+    assert graph.characters == {}

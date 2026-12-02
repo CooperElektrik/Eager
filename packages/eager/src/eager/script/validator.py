@@ -62,6 +62,7 @@ def validate(
     from eager.script.ast import (
         EagerScriptError,
         ParsedCall,
+        ParsedCharacter,
         ParsedChoiceSet,
         ParsedCondJump,
         ParsedDefault,
@@ -104,7 +105,7 @@ def validate(
             _err(f"{prefix}{context}: {e}", line, code="E_INVALID_EXPR")
 
     _PREAMBLE_MSGS = {
-        ParsedJump: "Jump statement ('->') must appear inside a scene, not in preamble",
+        ParsedJump: "Jump statement ('>') must appear inside a scene, not in preamble",
         ParsedCall: "Call statement ('>>') must appear inside a scene, not in preamble",
         ParsedReturn: "Return statement ('<<') must appear inside a scene, not in preamble",
         ParsedDialogue: "Dialogue and narration must appear inside a scene, not in preamble",
@@ -200,6 +201,17 @@ def validate(
                 and (p_msg := _PREAMBLE_MSGS.get(type(item)))
             ):
                 _err(p_msg, item.line_number)
+            if (
+                not is_inline
+                and current_label_seen
+                and isinstance(item, (ParsedDefault, ParsedCharacter))
+            ):
+                directive = "@default" if isinstance(item, ParsedDefault) else "@character"
+                _err(
+                    f"{directive} directive must appear in preamble before any scene label",
+                    item.line_number,
+                    code="E_MISPLACED_DIRECTIVE",
+                )
 
             if isinstance(item, ParsedJump):
                 references.append((item.target, item.line_number, "jump"))
