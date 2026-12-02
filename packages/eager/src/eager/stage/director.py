@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import Any, Protocol, overload
+from typing import Any, ClassVar, Protocol, overload
 
 from eager.core.audio import AudioMixer
 from eager.core.events import (
@@ -39,6 +39,10 @@ _SPEAKER_DIM_TINT = Color(0.75, 0.75, 0.78, 1.0)
 def _parse_hook_color(args: HookArgs, key: str, default: Color) -> Color: ...
 @overload
 def _parse_hook_color(args: HookArgs, key: str, default: None) -> Color | None: ...
+
+
+def _opt_float(args: HookArgs, key: str) -> float | None:
+    return args.get_float(key) if key in args.kwargs else None
 
 
 def _parse_hook_color(args: HookArgs, key: str, default: Color | None) -> Color | None:
@@ -340,8 +344,8 @@ class StageDirector:
             flip_h=parsed.get_bool("flip_h", False),
             flip_v=parsed.get_bool("flip_v", False),
             scale=parsed.get_float("scale", 1.0),
-            scale_x=parsed.get_float("scale_x") if "scale_x" in parsed.kwargs else None,
-            scale_y=parsed.get_float("scale_y") if "scale_y" in parsed.kwargs else None,
+            scale_x=_opt_float(parsed, "scale_x"),
+            scale_y=_opt_float(parsed, "scale_y"),
             rotation=parsed.get_float("rotation", 0.0),
             tint=_parse_hook_color(parsed, "tint", WHITE),
             z_index=parsed.get_int("z", 0),
@@ -430,9 +434,9 @@ class StageDirector:
             self.compositor.reset_camera(duration=dur, easing=easing)
             return
         self.compositor.set_camera(
-            x=parsed.get_float("x") if "x" in parsed.kwargs else None,
-            y=parsed.get_float("y") if "y" in parsed.kwargs else None,
-            zoom=parsed.get_float("zoom") if "zoom" in parsed.kwargs else None,
+            x=_opt_float(parsed, "x"),
+            y=_opt_float(parsed, "y"),
+            zoom=_opt_float(parsed, "zoom"),
             duration=dur,
             easing=easing,
         )
@@ -442,21 +446,24 @@ class StageDirector:
         if parsed.positional and self.video_cb is not None:
             self.video_cb(parsed.positional[0], parsed.get_bool("skippable", True))
 
+    _UNLOCK_METHODS: ClassVar[dict[str, str]] = {
+        "cg": "unlock_cg",
+        "track": "unlock_track",
+        "music": "unlock_track",
+        "bgm": "unlock_track",
+        "scene": "unlock_scene",
+        "achievement": "unlock_achievement",
+    }
+
     def handle_unlock(self, args: str) -> None:
         if self.unlocks is None:
             return
         parsed = parse_hook_args(args)
         if len(parsed.positional) < 2:
             return
-        kind, item_id = parsed.positional[0].lower(), parsed.positional[1]
-        if kind == "cg":
-            self.unlocks.unlock_cg(item_id)
-        elif kind in ("track", "music", "bgm"):
-            self.unlocks.unlock_track(item_id)
-        elif kind == "scene":
-            self.unlocks.unlock_scene(item_id)
-        elif kind == "achievement":
-            self.unlocks.unlock_achievement(item_id)
+        method = self._UNLOCK_METHODS.get(parsed.positional[0].lower())
+        if method is not None:
+            getattr(self.unlocks, method)(parsed.positional[1])
 
     def handle_achievement(self, args: str) -> None:
         if self.unlocks is not None and (pos := parse_hook_args(args).positional):
@@ -472,9 +479,9 @@ class StageDirector:
         self.audio.crossfade_bgm(
             asset_id,
             duration=parsed.get_float("duration", 1.0),
-            volume=parsed.get_float("volume") if "volume" in parsed.kwargs else None,
-            loop_start=parsed.get_float("loop_start") if "loop_start" in parsed.kwargs else None,
-            loop_end=parsed.get_float("loop_end") if "loop_end" in parsed.kwargs else None,
+            volume=_opt_float(parsed, "volume"),
+            loop_start=_opt_float(parsed, "loop_start"),
+            loop_end=_opt_float(parsed, "loop_end"),
         )
         if self.unlocks is not None:
             self.unlocks.unlock_track(asset_id)

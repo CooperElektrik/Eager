@@ -86,6 +86,89 @@ def _draw_std_buttons(screen: Screen, backend: UIDrawBackend) -> None:
     )
 
 
+def _draw_screen_header(
+    screen: Screen,
+    backend: UIDrawBackend,
+    width: int,
+    height: int,
+    title: str,
+    *,
+    bg: Color = _BG_COLOR,
+    title_x: float | None = None,
+    title_y: float = 40.0,
+    title_size: int = 28,
+    title_color: Color = _TEXT_COLOR,
+    center: bool = False,
+) -> Rect:
+    Screen.draw(screen, backend, width, height)
+    rect = screen._content_rect()
+    backend.draw_rect(rect.x, rect.y, rect.width, rect.height, bg)
+    backend.draw_text(
+        rect.x + rect.width / 2.0 if center else screen.px(title_x or 100.0),
+        screen.py(title_y),
+        title,
+        color=title_color,
+        font_size=scale_font_size(title_size, max(1, round(rect.height))),
+        anchor_x=TextAnchor.CENTER if center else TextAnchor.LEFT,
+        anchor_y=TextAnchor.TOP,
+    )
+    return rect
+
+
+def _make_column_buttons(
+    screen: Screen,
+    items: list[tuple[str, Callable[[], None]]],
+    *,
+    x: float,
+    y0: float,
+    step_y: float,
+    w: float,
+    h: float,
+) -> list[Button]:
+    return [
+        Button(screen.srect(x, y0 + i * step_y, w, h), label, action=cb)
+        for i, (label, cb) in enumerate(items)
+    ]
+
+
+def _make_tab_buttons(
+    screen: Screen,
+    tabs: tuple[tuple[str, str], ...],
+    current_tab: str,
+    on_select: Callable[[str], None],
+    *,
+    x0: float,
+    y: float,
+    step_x: float,
+    w: float,
+    h: float,
+) -> list[Button]:
+    return [
+        Button(
+            screen.srect(x0 + i * step_x, y, w, h),
+            f"[{label}]" if current_tab == key else label,
+            action=lambda k=key: on_select(k),
+        )
+        for i, (key, label) in enumerate(tabs)
+    ]
+
+
+def _make_pager_buttons(
+    screen: Screen,
+    on_page: Callable[[int], None],
+    *,
+    prev_x: float,
+    next_x: float,
+    y: float,
+    w: float = 100.0,
+    h: float = 40.0,
+) -> list[Button]:
+    return [
+        Button(screen.srect(prev_x, y, w, h), "< Prev", action=lambda: on_page(-1)),
+        Button(screen.srect(next_x, y, w, h), "Next >", action=lambda: on_page(1)),
+    ]
+
+
 class TitleScreen(Screen):
     """Main menu screen (Start Game, Load Game, Preferences, Quit)."""
 
@@ -123,24 +206,22 @@ class TitleScreen(Screen):
             ("Extras", _show_screen_cb(self, "extras")),
             ("Quit", lambda: _quit_action(self.session)),
         ]
-        self.buttons = [
-            Button(self.srect(490.0, 280.0 + i * 60.0, 300.0, 48.0), label, action=cb)
-            for i, (label, cb) in enumerate(items)
-        ]
+        self.buttons = _make_column_buttons(
+            self, items, x=490.0, y0=280.0, step_y=60.0, w=300.0, h=48.0
+        )
 
     def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
         """Render title screen background, title text, and menu buttons."""
-        super().draw(backend, width, height)
-        rect = self._content_rect()
-        backend.draw_rect(rect.x, rect.y, rect.width, rect.height, _BG_COLOR)
-        backend.draw_text(
-            rect.x + rect.width / 2.0,
-            self.py(160.0),
+        _draw_screen_header(
+            self,
+            backend,
+            width,
+            height,
             self.title,
-            color=_ACCENT_COLOR,
-            font_size=scale_font_size(_TITLE_FONT_SIZE, max(1, round(rect.height))),
-            anchor_x=TextAnchor.CENTER,
-            anchor_y=TextAnchor.TOP,
+            title_y=160.0,
+            title_size=_TITLE_FONT_SIZE,
+            title_color=_ACCENT_COLOR,
+            center=True,
         )
         _draw_std_buttons(self, backend)
 
@@ -176,24 +257,23 @@ class GameMenuScreen(Screen):
             ("Main Menu", return_to_title),
             ("Quit Game", lambda: _quit_action(self.session)),
         ]
-        self.buttons = [
-            Button(self.srect(490.0, 175.0 + i * 52.0, 300.0, 44.0), label, action=cb)
-            for i, (label, cb) in enumerate(items)
-        ]
+        self.buttons = _make_column_buttons(
+            self, items, x=490.0, y0=175.0, step_y=52.0, w=300.0, h=44.0
+        )
 
     def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
         """Render darkened modal scrim, menu header, and navigation buttons."""
-        super().draw(backend, width, height)
-        rect = self._content_rect()
-        backend.draw_rect(rect.x, rect.y, rect.width, rect.height, Color(0.04, 0.05, 0.08, 0.88))
-        backend.draw_text(
-            rect.x + rect.width / 2.0,
-            self.py(100.0),
+        _draw_screen_header(
+            self,
+            backend,
+            width,
+            height,
             "Game Menu",
-            color=_ACCENT_COLOR,
-            font_size=scale_font_size(_TITLE_FONT_SIZE, max(1, round(rect.height))),
-            anchor_x=TextAnchor.CENTER,
-            anchor_y=TextAnchor.TOP,
+            bg=Color(0.04, 0.05, 0.08, 0.88),
+            title_y=100.0,
+            title_size=_TITLE_FONT_SIZE,
+            title_color=_ACCENT_COLOR,
+            center=True,
         )
         _draw_std_buttons(self, backend)
 
@@ -301,38 +381,24 @@ class SaveLoadScreen(Screen):
                 )
             )
 
-        for t_idx, (t_key, t_label) in enumerate(self._TABS):
+        def _select_tab(k: str) -> None:
+            self.current_tab, self.current_page, self.delete_mode = k, 0, False
+            self.rebuild_layout()
 
-            def _tab_cb(k: str = t_key) -> None:
-                self.current_tab = k
-                self.current_page = 0
-                self.delete_mode = False
-                self.rebuild_layout()
-
-            self.buttons.append(
-                Button(
-                    self.srect(220.0 + t_idx * 142.0, 65.0, 130.0, 32.0),
-                    f"[{t_label}]" if self.current_tab == t_key else t_label,
-                    action=_tab_cb,
-                )
+        self.buttons.extend(
+            _make_tab_buttons(
+                self, self._TABS, self.current_tab, _select_tab,
+                x0=220.0, y=65.0, step_x=142.0, w=130.0, h=32.0,
             )
+        )
 
         if self.current_tab == "slots":
 
-            def _prev_page() -> None:
-                self.current_page = (self.current_page - 1) % self.total_pages
+            def _page(delta: int) -> None:
+                self.current_page = (self.current_page + delta) % self.total_pages
                 self.rebuild_layout()
 
-            def _next_page() -> None:
-                self.current_page = (self.current_page + 1) % self.total_pages
-                self.rebuild_layout()
-
-            self.buttons.append(
-                Button(self.srect(780.0, 520.0, 100.0, 40.0), "< Prev", action=_prev_page)
-            )
-            self.buttons.append(
-                Button(self.srect(960.0, 520.0, 100.0, 40.0), "Next >", action=_next_page)
-            )
+            self.buttons.extend(_make_pager_buttons(self, _page, prev_x=780.0, next_x=960.0, y=520.0))
 
         def toggle_delete() -> None:
             self.delete_mode = not self.delete_mode
@@ -352,17 +418,13 @@ class SaveLoadScreen(Screen):
 
     def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
         """Render save/load screen slot buttons and navigation chrome."""
-        super().draw(backend, width, height)
-        rect = self._content_rect()
-        backend.draw_rect(rect.x, rect.y, rect.width, rect.height, _BG_COLOR)
-        backend.draw_text(
-            self.px(220.0),
-            self.py(40.0),
+        rect = _draw_screen_header(
+            self,
+            backend,
+            width,
+            height,
             "Save Game" if self.mode == "save" else "Load Game",
-            color=_TEXT_COLOR,
-            font_size=scale_font_size(28, max(1, round(rect.height))),
-            anchor_x=TextAnchor.LEFT,
-            anchor_y=TextAnchor.TOP,
+            title_x=220.0,
         )
         if self.current_tab == "slots":
             backend.draw_text(
@@ -519,10 +581,9 @@ class PreferencesScreen(Screen):
             ),
             (f"Language: {cur_locale.upper()}", _cycle_locale),
         ]
-        for idx, (lbl, cb) in enumerate(toggles):
-            self.buttons.append(
-                Button(self.srect(680.0, 146.0 + idx * 46.0, 220.0, 36.0), lbl, action=cb)
-            )
+        self.buttons.extend(
+            _make_column_buttons(self, toggles, x=680.0, y0=146.0, step_y=46.0, w=220.0, h=36.0)
+        )
         self._restore_focus_highlight()
 
     def on_exit(self, session: GameSessionProtocol) -> None:
@@ -532,18 +593,7 @@ class PreferencesScreen(Screen):
 
     def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
         """Render preferences screen controls, labels, and sliders."""
-        super().draw(backend, width, height)
-        rect = self._content_rect()
-        backend.draw_rect(rect.x, rect.y, rect.width, rect.height, _BG_COLOR)
-        backend.draw_text(
-            self.px(100.0),
-            self.py(40.0),
-            "Preferences",
-            color=_TEXT_COLOR,
-            font_size=scale_font_size(28, max(1, round(rect.height))),
-            anchor_x=TextAnchor.LEFT,
-            anchor_y=TextAnchor.TOP,
-        )
+        rect = _draw_screen_header(self, backend, width, height, "Preferences", title_x=100.0)
         for lbl in self.labels:
             lbl.draw(backend)
         vh = max(1, round(rect.height))
@@ -897,16 +947,13 @@ class ExtrasScreen(Screen):
         if len(items) > 12:
             total_pages = (len(items) + 11) // 12
 
-            def _prev() -> None:
-                self.current_page = (self.current_page - 1) % total_pages
+            def _page(delta: int) -> None:
+                self.current_page = (self.current_page + delta) % total_pages
                 self.rebuild_layout()
 
-            def _next() -> None:
-                self.current_page = (self.current_page + 1) % total_pages
-                self.rebuild_layout()
-
-            self.buttons.append(Button(self.srect(920.0, 644.0, 100.0, 44.0), "< Prev", action=_prev))
-            self.buttons.append(Button(self.srect(1080.0, 644.0, 100.0, 44.0), "Next >", action=_next))
+            self.buttons.extend(
+                _make_pager_buttons(self, _page, prev_x=920.0, next_x=1080.0, y=644.0, h=44.0)
+            )
 
     def rebuild_layout(self) -> None:
         self.buttons = []
@@ -922,20 +969,16 @@ class ExtrasScreen(Screen):
             )
             return
 
-        for idx, (t_key, t_label) in enumerate(self.TABS):
+        def _select_tab(k: str) -> None:
+            self.current_tab, self.current_page = k, 0
+            self.rebuild_layout()
 
-            def _sel(k: str = t_key) -> None:
-                self.current_tab = k
-                self.current_page = 0
-                self.rebuild_layout()
-
-            self.buttons.append(
-                Button(
-                    self.srect(216.0 + idx * 216.0, 110.0, 200.0, 40.0),
-                    f"[{t_label}]" if self.current_tab == t_key else t_label,
-                    action=_sel,
-                )
+        self.buttons.extend(
+            _make_tab_buttons(
+                self, self.TABS, self.current_tab, _select_tab,
+                x0=216.0, y=110.0, step_x=216.0, w=200.0, h=40.0,
             )
+        )
 
         unlocks = self._get_unlocks()
         if unlocks is not None:

@@ -9,7 +9,7 @@ from typing import Any
 
 from eager.backends.types import RenderItem
 from eager.core.layout import LayoutResolver, Timeline, get_easing
-from eager.core.types import BLACK, WHITE, Anchor, Color, TransitionKind, Vec2
+from eager.core.types import BLACK, WHITE, Anchor, Color, TransitionKind, Vec2, dataclass_to_dict
 
 logger = logging.getLogger(__name__)
 __all__ = ["ElementState", "Layer", "Stage", "StageCompositor", "StageElement"]
@@ -724,19 +724,7 @@ class ElementState:
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "asset_id": self.asset_id,
-            "position": self.position.to_dict(),
-            "anchor": self.anchor.value,
-            "opacity": self.opacity,
-            "scale": self.scale.to_dict(),
-            "rotation": self.rotation,
-            "tint": self.tint.to_dict(),
-            "visible": self.visible,
-            "flip_h": self.flip_h,
-            "flip_v": self.flip_v,
-            "z_index": self.z_index,
-        }
+        return dataclass_to_dict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ElementState:
@@ -795,7 +783,7 @@ class StageElement:
         self.state.visible = val
 
     def to_dict(self) -> dict[str, Any]:
-        return {"element_id": self.element_id, "state": self.state.to_dict()}
+        return dataclass_to_dict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> StageElement:
@@ -842,13 +830,7 @@ class Layer:
         return self._sorted_cache
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "name": self.name,
-            "z_order": self.z_order,
-            "visible": self.visible,
-            "opacity": self.opacity,
-            "elements": {k: e.to_dict() for k, e in self.elements.items()},
-        }
+        return dataclass_to_dict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Layer:
