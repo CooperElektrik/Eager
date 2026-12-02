@@ -9,7 +9,8 @@ from typing import Any
 
 from eager.backends.types import RenderItem
 from eager.core.layout import LayoutResolver, Timeline, get_easing
-from eager.core.types import BLACK, WHITE, Anchor, Color, TransitionKind, Vec2, dataclass_to_dict
+from eager.core.storage import dc_to_dict
+from eager.core.types import BLACK, WHITE, Anchor, Color, TransitionKind, Vec2
 
 logger = logging.getLogger(__name__)
 __all__ = ["ElementState", "Layer", "Stage", "StageCompositor", "StageElement"]
@@ -724,7 +725,7 @@ class ElementState:
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return dataclass_to_dict(self)
+        return dc_to_dict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ElementState:
@@ -783,7 +784,7 @@ class StageElement:
         self.state.visible = val
 
     def to_dict(self) -> dict[str, Any]:
-        return dataclass_to_dict(self)
+        return dc_to_dict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> StageElement:
@@ -830,7 +831,7 @@ class Layer:
         return self._sorted_cache
 
     def to_dict(self) -> dict[str, Any]:
-        return dataclass_to_dict(self)
+        return dc_to_dict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Layer:

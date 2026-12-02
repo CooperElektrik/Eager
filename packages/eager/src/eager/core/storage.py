@@ -10,6 +10,7 @@ import math
 import os
 import shutil
 from dataclasses import asdict, dataclass, fields, is_dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any, TypeVar, cast
 
@@ -39,20 +40,27 @@ EMPTY_PNG_1X1: bytes = (
 )
 
 
+def _dc_val(val: Any) -> Any:
+    if isinstance(val, Enum):
+        return val.value
+    if hasattr(val, "to_dict"):
+        return val.to_dict()
+    if isinstance(val, dict):
+        return {k: _dc_val(v) for k, v in val.items()}
+    if isinstance(val, tuple):
+        return [_dc_val(x) for x in val]
+    if isinstance(val, list):
+        return copy.deepcopy(val)
+    return val
+
+
 def dc_to_dict(obj: Any) -> dict[str, Any]:
     """Serialize a dataclass instance to a JSON-safe dict, preserving nested to_dict()."""
-    out: dict[str, Any] = {}
-    for f in fields(obj):
-        val = getattr(obj, f.name)
-        if hasattr(val, "to_dict"):
-            out[f.name] = val.to_dict()
-        elif isinstance(val, tuple):
-            out[f.name] = [x.to_dict() if hasattr(x, "to_dict") else copy.deepcopy(x) for x in val]
-        elif isinstance(val, (dict, list)):
-            out[f.name] = copy.deepcopy(val)
-        else:
-            out[f.name] = val
-    return out
+    return {
+        f.name: _dc_val(getattr(obj, f.name))
+        for f in fields(obj)
+        if not f.name.startswith("_")
+    }
 
 
 def dc_from_dict(cls: type[_T], data: dict[str, Any]) -> _T:

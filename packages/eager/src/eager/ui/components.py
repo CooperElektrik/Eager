@@ -145,25 +145,13 @@ class DialogueBoxLayout:
         return bx <= x <= bx + bw and by <= y <= by + bh
 
 
-class DialogueBox:
-    """Bottom-docked dialogue textbox with a speaker nameplate and advance cue."""
+class _ViewportBox:
+    """Mixin providing viewport dimensions, optional bounds, and content_rect."""
 
-    def __init__(
-        self, width: int = 1280, height: int = 720, *, style: TextboxStyle | None = None
-    ) -> None:
-        self.style = style if style is not None else TextboxStyle()
+    def __init__(self, width: int = 1280, height: int = 720) -> None:
         self.viewport_width = width
         self.viewport_height = height
         self._bounds: Rect | None = None
-        self.speaker: str | None = None
-        self.text: str = ""
-        self.emotion: str | None = None
-        self.side_image: str | None = None
-        self.show_advance_arrow: bool = True
-        self.is_read: bool = False
-        self.visible_chars: int | float | None = None
-        self.speaker_color: Color | None = None
-        self.anim_time: float = 0.0
 
     def set_viewport(self, width: int, height: int, *, bounds: Rect | None = None) -> None:
         """Update the viewport the component lays itself out against."""
@@ -177,6 +165,25 @@ class DialogueBox:
             if self._bounds is not None
             else Rect(0.0, 0.0, float(self.viewport_width), float(self.viewport_height))
         )
+
+
+class DialogueBox(_ViewportBox):
+    """Bottom-docked dialogue textbox with a speaker nameplate and advance cue."""
+
+    def __init__(
+        self, width: int = 1280, height: int = 720, *, style: TextboxStyle | None = None
+    ) -> None:
+        super().__init__(width, height)
+        self.style = style if style is not None else TextboxStyle()
+        self.speaker: str | None = None
+        self.text: str = ""
+        self.emotion: str | None = None
+        self.side_image: str | None = None
+        self.show_advance_arrow: bool = True
+        self.is_read: bool = False
+        self.visible_chars: int | float | None = None
+        self.speaker_color: Color | None = None
+        self.anim_time: float = 0.0
 
     def set_content(
         self,
@@ -383,31 +390,16 @@ class ChoiceMenuStyle:
         return float(min(self.button_width, int(viewport_width * self.button_width_ratio)))
 
 
-class ChoiceMenu:
+class ChoiceMenu(_ViewportBox):
     """Vertically stacked, centre-aligned branch-selection buttons."""
 
     def __init__(
         self, width: int = 1280, height: int = 720, *, style: ChoiceMenuStyle | None = None
     ) -> None:
+        super().__init__(width, height)
         self.style = style if style is not None else ChoiceMenuStyle()
-        self.viewport_width = width
-        self.viewport_height = height
-        self._bounds: Rect | None = None
         self.options: tuple[ChoiceOption, ...] = ()
         self.selected_index: int | None = None
-
-    def set_viewport(self, width: int, height: int, *, bounds: Rect | None = None) -> None:
-        """Update the viewport the component lays itself out against."""
-        self.viewport_width = width
-        self.viewport_height = height
-        self._bounds = bounds
-
-    def _content_rect(self) -> Rect:
-        return (
-            self._bounds
-            if self._bounds is not None
-            else Rect(0.0, 0.0, float(self.viewport_width), float(self.viewport_height))
-        )
 
     def set_options(self, options: Sequence[ChoiceOption] | None) -> None:
         """Set the active options; *None* or an empty sequence clears the menu."""
@@ -492,7 +484,7 @@ class ChoiceMenu:
             )
 
 
-class EndNotice:
+class EndNotice(_ViewportBox):
     """Bottom banner announcing that the story has concluded."""
 
     DEFAULT_MESSAGE = "Story Concluded — Click or Press Enter to Return to Title"
@@ -509,28 +501,13 @@ class EndNotice:
         text_color: Color | None = None,
         font_size: int = 16,
     ) -> None:
-        self.viewport_width = width
-        self.viewport_height = height
-        self._bounds: Rect | None = None
+        super().__init__(width, height)
         self.message = message or self.DEFAULT_MESSAGE
         self.banner_height = banner_height
         self.bottom_gap = bottom_gap
         self.banner_fill = banner_fill if banner_fill is not None else _END_BANNER_FILL
         self.text_color = text_color if text_color is not None else _END_TEXT
         self.font_size = font_size
-
-    def set_viewport(self, width: int, height: int, *, bounds: Rect | None = None) -> None:
-        """Update the viewport the component lays itself out against."""
-        self.viewport_width = width
-        self.viewport_height = height
-        self._bounds = bounds
-
-    def _content_rect(self) -> Rect:
-        return (
-            self._bounds
-            if self._bounds is not None
-            else Rect(0.0, 0.0, float(self.viewport_width), float(self.viewport_height))
-        )
 
     def layout(self) -> tuple[float, float, float, float]:
         """Return the banner ``(x, y, w, h)`` rectangle."""
@@ -563,7 +540,7 @@ class EndNotice:
         )
 
 
-class QuickMenu:
+class QuickMenu(_ViewportBox):
     """Bottom quick-access toolbar (Log, Skip, Auto, Save, Load, Q.Save, Q.Load, Prefs)."""
 
     ACTIONS = (
@@ -578,24 +555,9 @@ class QuickMenu:
     )
 
     def __init__(self, viewport_width: int = 1280, viewport_height: int = 720) -> None:
-        self.viewport_width = viewport_width
-        self.viewport_height = viewport_height
-        self._bounds: Rect | None = None
+        super().__init__(viewport_width, viewport_height)
         self.hovered_action: str | None = None
         self.is_read: bool = False
-
-    def set_viewport(self, width: int, height: int, *, bounds: Rect | None = None) -> None:
-        """Update viewport dimensions for quick menu layout."""
-        self.viewport_width = width
-        self.viewport_height = height
-        self._bounds = bounds
-
-    def _content_rect(self) -> Rect:
-        return (
-            self._bounds
-            if self._bounds is not None
-            else Rect(0.0, 0.0, float(self.viewport_width), float(self.viewport_height))
-        )
 
     def layout(self) -> list[tuple[str, str, float, float, float, float]]:
         """Return list of (action_id, label, x, y, width, height) items."""

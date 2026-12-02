@@ -67,10 +67,7 @@ def ease_in_quad(t: float) -> float:
     return t * t
 
 
-def ease_out_quad(t: float) -> float:
-    return t * (2.0 - t)
-
-
+ease_out_quad = _rev(ease_in_quad)
 ease_in_out_quad = _in_out(ease_in_quad, ease_out_quad)
 
 
@@ -94,36 +91,16 @@ def ease_in_sine(t: float) -> float:
     return 1.0 - math.cos((t * math.pi) / 2.0)
 
 
-def ease_out_sine(t: float) -> float:
-    return math.sin((t * math.pi) / 2.0)
-
-
-def ease_in_out_sine(t: float) -> float:
-    return -(math.cos(math.pi * t) - 1.0) / 2.0
+ease_out_sine = _rev(ease_in_sine)
+ease_in_out_sine = _in_out(ease_in_sine, ease_out_sine)
 
 
 def ease_in_expo(t: float) -> float:
     return 0.0 if t <= 0.0 else math.pow(2.0, 10.0 * (t - 1.0))
 
 
-def ease_out_expo(t: float) -> float:
-    return 1.0 if t >= 1.0 else 1.0 - math.pow(2.0, -10.0 * t)
-
-
-def ease_in_out_expo(t: float) -> float:
-    return (
-        0.0
-        if t <= 0.0
-        else (
-            1.0
-            if t >= 1.0
-            else (
-                math.pow(2.0, 20.0 * t - 10.0) / 2.0
-                if t < 0.5
-                else (2.0 - math.pow(2.0, -20.0 * t + 10.0)) / 2.0
-            )
-        )
-    )
+ease_out_expo = _rev(ease_in_expo)
+ease_in_out_expo = _in_out(ease_in_expo, ease_out_expo)
 
 
 def ease_in_back(t: float, s: float = 1.70158) -> float:

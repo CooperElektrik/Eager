@@ -6,7 +6,7 @@ import logging
 import math
 import string
 from collections.abc import Mapping
-from dataclasses import dataclass, field, fields, is_dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
@@ -25,29 +25,6 @@ __all__ = [
     "Vec2",
 ]
 logger = logging.getLogger(__name__)
-
-
-def _serialize_val(val: Any) -> Any:
-    if isinstance(val, Enum):
-        return val.value
-    if hasattr(val, "to_dict"):
-        return val.to_dict()
-    if is_dataclass(val) and not isinstance(val, type):
-        return dataclass_to_dict(val)
-    if isinstance(val, dict):
-        return {k: _serialize_val(v) for k, v in val.items()}
-    if isinstance(val, (list, tuple)):
-        return [_serialize_val(v) for v in val]
-    return val
-
-
-def dataclass_to_dict(obj: Any) -> dict[str, Any]:
-    """Serialize a dataclass instance to a JSON-compatible dict, skipping private fields."""
-    return {
-        f.name: _serialize_val(getattr(obj, f.name))
-        for f in fields(obj)
-        if not f.name.startswith("_")
-    }
 
 
 def _num(val: object, label: str, err_cls: type[Exception] = ValueError) -> float:

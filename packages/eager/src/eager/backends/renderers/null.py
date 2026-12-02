@@ -87,10 +87,7 @@ class NullRenderer:
     ) -> None:
         self._record(
             "rect",
-            x=float(x),
-            y=float(y),
-            width=float(width),
-            height=float(height),
+            x=float(x), y=float(y), width=float(width), height=float(height),
             color=color.to_hex(),
             border_color=border_color.to_hex() if border_color else None,
             border_width=float(border_width),
@@ -101,12 +98,8 @@ class NullRenderer:
     ) -> None:
         self._record(
             "gradient_rect",
-            x=float(x),
-            y=float(y),
-            width=float(width),
-            height=float(height),
-            top_color=top_color.to_hex(),
-            bottom_color=bottom_color.to_hex(),
+            x=float(x), y=float(y), width=float(width), height=float(height),
+            top_color=top_color.to_hex(), bottom_color=bottom_color.to_hex(),
         )
 
     def draw_text(
@@ -126,17 +119,9 @@ class NullRenderer:
     ) -> None:
         self._record(
             "text",
-            x=float(x),
-            y=float(y),
-            text=text,
-            font_size=int(font_size),
-            color=color.to_hex(),
-            bold=bold,
-            italic=italic,
-            anchor_x=anchor_x,
-            anchor_y=anchor_y,
-            cache=cache,
-            font_family=font_family,
+            x=float(x), y=float(y), text=text, font_size=int(font_size),
+            color=color.to_hex(), bold=bold, italic=italic,
+            anchor_x=anchor_x, anchor_y=anchor_y, cache=cache, font_family=font_family,
         )
 
     def draw_image(
@@ -153,14 +138,8 @@ class NullRenderer:
     ) -> None:
         self._record(
             "image",
-            asset_id=asset_id,
-            x=float(x),
-            y=float(y),
-            width=float(width),
-            height=float(height),
-            tint=tint.to_hex(),
-            anchor_x=anchor_x,
-            anchor_y=anchor_y,
+            asset_id=asset_id, x=float(x), y=float(y), width=float(width), height=float(height),
+            tint=tint.to_hex(), anchor_x=anchor_x, anchor_y=anchor_y,
         )
 
     def measure_text(

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from eager.core.state import Checkpoint
-from eager.core.storage import atomic_write_json, backup_corrupt_file, safe_read_json
+from eager.core.storage import atomic_write_json, backup_corrupt_file, dc_to_dict, safe_read_json
 from eager.core.types import StorageError
 
 __all__ = ["SaveData", "SaveManager", "SaveMetadata"]
@@ -40,15 +40,7 @@ class SaveMetadata:
     version: int = 2
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "version": self.version,
-            "slot_name": self.slot_name,
-            "timestamp": self.timestamp,
-            "scene_id": self.scene_id,
-            "scene_name": self.scene_name,
-            "dialogue_snippet": self.dialogue_snippet,
-            "playtime_seconds": self.playtime_seconds,
-        }
+        return dc_to_dict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SaveMetadata:
@@ -82,11 +74,7 @@ class SaveData:
     version: int = 2
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "version": self.version,
-            "metadata": self.metadata.to_dict(),
-            "checkpoint": self.checkpoint.to_dict(),
-        }
+        return dc_to_dict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SaveData:
