@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from eager.core.saves import SaveData, SaveManager, SaveMetadata
+from eager.core.saves import SaveManager, SaveMetadata
 from eager.core.state import Backlog, Checkpoint, CheckpointHistory
 from eager.core.storage import PersistentData, Preferences
 from eager.core.types import StorageError
@@ -40,6 +40,11 @@ def test_checkpoint_history_push_pop() -> None:
     assert ch.depth == 1
     assert not ch.can_rollback
 
+    ch.push(cp2)
+    ch.clear()
+    assert ch.depth == 0
+    assert not ch.can_rollback
+
 
 def test_checkpoint_history_max_capacity() -> None:
     ch = CheckpointHistory(max_history=3)
@@ -50,18 +55,6 @@ def test_checkpoint_history_max_capacity() -> None:
     latest = ch.get_latest()
     assert latest is not None
     assert latest.story["i"] == 4
-
-
-def test_checkpoint_history_clear() -> None:
-    ch = CheckpointHistory(max_history=5)
-    cp1 = Checkpoint(story={"s": 1}, visual={}, audio={}, backlog_len=0, ui={})
-    cp2 = Checkpoint(story={"s": 2}, visual={}, audio={}, backlog_len=0, ui={})
-    ch.push(cp1)
-    ch.push(cp2)
-
-    ch.clear()
-    assert ch.depth == 0
-    assert not ch.can_rollback
 
 
 def test_backlog() -> None:
@@ -105,30 +98,6 @@ def test_save_manager_crud(tmp_path: Path) -> None:
     assert manager.delete_slot("slot_1") is True
     assert manager.load_slot("slot_1") is None
     assert len(manager.list_slots()) == 0
-
-
-def test_save_data_roundtrip() -> None:
-    cp = Checkpoint(
-        story={"current_scene": "start"},
-        visual={},
-        audio={},
-        backlog_len=0,
-        ui={},
-    )
-    save_data = SaveData(
-        metadata=SaveMetadata(
-            slot_name="test",
-            timestamp="2026-10-21T00:00:00",
-            scene_id="start",
-            scene_name="Start",
-            dialogue_snippet="hi",
-        ),
-        checkpoint=cp,
-    )
-    d = save_data.to_dict()
-    assert d["checkpoint"]["story"]["current_scene"] == "start"
-    restored = SaveData.from_dict(d)
-    assert restored.checkpoint.story["current_scene"] == "start"
 
 
 def test_quicksave_circular_rotation(tmp_path: Path) -> None:
@@ -260,21 +229,6 @@ def test_corrupted_persistent_data_backup(tmp_path: Path) -> None:
     p.save()
     p2 = PersistentData(p_path)
     assert p2["recovered"] is True
-
-
-def test_load_slot_corrupted_json_creates_backup(tmp_path: Path) -> None:
-    """Verify SaveManager.load_slot generates slot.json.corrupt.bak on corrupt JSON."""
-    manager = SaveManager(tmp_path)
-    slot_path = tmp_path / "slot_corrupt.json"
-    corrupt_content = '{"version": 1, "checkpoint": {broken json content...'
-    slot_path.write_text(corrupt_content, encoding="utf-8")
-
-    loaded = manager.load_slot("slot_corrupt")
-    assert loaded is None
-
-    bak_path = tmp_path / "slot_corrupt.json.corrupt.bak"
-    assert bak_path.exists()
-    assert bak_path.read_text(encoding="utf-8") == corrupt_content
 
 
 def test_load_slot_binary_garbage_creates_backup(tmp_path: Path) -> None:

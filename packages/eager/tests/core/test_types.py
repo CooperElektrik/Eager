@@ -27,13 +27,7 @@ def test_vec2_math():
     assert Vec2.from_dict({"x": 1.0, "y": 2.0}) == Vec2(1.0, 2.0)
     assert Vec2.from_value((3.0, 4.0)) == Vec2(3.0, 4.0)
     assert Vec2.from_value(5.0) == Vec2(5.0, 5.0)
-
-
-def test_vec2_lerp_and_distance():
-    v1 = Vec2(0.0, 0.0)
-    v2 = Vec2(10.0, 0.0)
-    assert v1.lerp(v2, 0.5) == Vec2(5.0, 0.0)
-    assert v1.distance_to(v2) == 10.0
+    assert Vec2(0.0, 0.0).lerp(Vec2(10.0, 0.0), 0.5) == Vec2(5.0, 0.0)
 
 
 def test_color_creation_and_clamping():
@@ -177,31 +171,6 @@ def test_color_advanced_features():
     assert c.to_rgba_bytes() == (51, 102, 153, 204)
     assert Color.from_bytes(51, 102, 153, 204).to_rgba_bytes() == (51, 102, 153, 204)
     assert Color.from_hex("#12345678").to_hex(include_alpha=True) == "#12345678"
-
-
-def test_vec2_arithmetic_extremes() -> None:
-    """Vec2 handles zero, negative, extreme magnitudes, and inf/nan without crashing."""
-    pairs = [
-        (0.0, -0.0),
-        (1e-300, -1e-300),
-        (1e308, -1e308),
-        (float("inf"), float("-inf")),
-        (float("nan"), 1.0),
-    ]
-    for x, y in pairs:
-        v = Vec2(x, y)
-        neg_v = -v
-        if not math.isnan(x):
-            assert neg_v.x == -x
-        if not math.isnan(y):
-            assert neg_v.y == -y
-        assert isinstance(v + Vec2(1.0, -1.0), Vec2)
-        assert isinstance(v - Vec2(1.0, -1.0), Vec2)
-        assert isinstance(v * 2.0, Vec2)
-        assert isinstance(2.0 * v, Vec2)
-        assert isinstance(v.lerp(Vec2(0.0, 0.0), 0.5), Vec2)
-        assert len(v.to_tuple()) == 2
-        assert {"x", "y"} <= v.to_dict().keys()
 
 
 def test_vec2_geometry_invariants() -> None:

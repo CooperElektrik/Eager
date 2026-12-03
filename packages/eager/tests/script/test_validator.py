@@ -64,7 +64,10 @@ def test_undefined_target_error() -> None:
     result = validate(items)
     assert not result.is_valid
     assert len(result.errors) == 2
-    assert any("nonexistent_target" in err.message for err in result.errors)
+    assert any(
+        e.code == "E_UNDEFINED_LABEL" and e.symbol == "nonexistent_target"
+        for e in result.errors
+    )
     assert any("missing_label" in err.message for err in result.errors)
 
 
@@ -251,12 +254,6 @@ def test_if_branches_do_not_falsely_trigger_unreachable_or_cycle_warnings() -> N
 
     cycle_warnings = [w for w in result.warnings if "Cyclical traversal detected" in w.message]
     assert cycle_warnings == []
-
-
-def test_validator_populates_structured_code_and_symbol() -> None:
-    items = parse("## Start --- start\n> missing_scene\n## Unused --- unused\nNarrator: Hi.\n")
-    res = validate(items)
-    assert any(e.code == "E_UNDEFINED_LABEL" and e.symbol == "missing_scene" for e in res.errors)
 
 
 def test_validator_inline_blocks() -> None:

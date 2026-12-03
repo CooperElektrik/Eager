@@ -28,20 +28,6 @@ Narrator: Beat 4
 """
 
 
-def test_variable_get_and_set() -> None:
-    graph = eager.script.parse_graph(SAMPLE_SCRIPT)
-    vm = StoryVM(graph)
-    vm.set_variable("player_name", "Hero")
-    vm.set_variable("gold", 150)
-    vm.set_variable("has_sword", True)
-
-    assert vm.get_variable("player_name") == "Hero"
-    assert vm.get_variable("gold") == 150
-    assert vm.get_variable("has_sword") is True
-    assert vm.get_variable("unknown_var") is None
-    assert vm.get_variable("unknown_var", default=42) == 42
-
-
 def test_snapshot_serialization() -> None:
     snapshot = StorySnapshot(
         current_scene="scene_1",

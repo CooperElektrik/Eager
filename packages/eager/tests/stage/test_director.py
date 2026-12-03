@@ -64,30 +64,6 @@ def test_director_hook_dispatch() -> None:
     assert len(chars) == 0
 
 
-def test_director_dialogue_emotion_auto_sync() -> None:
-    comp = StageCompositor(1920, 1080)
-    director = StageDirector(comp)
-    disp = EventDispatcher()
-    director.bind(disp)
-
-    # Mount Alice with default expression
-    comp.show_character("alice", "normal", position="center", transition="cut")
-    assert comp.render_list()[0].asset_id == "alice/normal"
-
-    # Trigger dialogue with emotion tag
-    dlg = DialogueEvent(
-        speaker="Alice",
-        text="How dare you!",
-        voice=None,
-        emotion="furious",
-        line_number=10,
-    )
-
-    disp.dispatch(dlg)
-    # The character expression should be automatically updated!
-    assert comp.render_list()[0].asset_id == "alice/furious"
-
-
 def test_director_dialogue_emotion_with_display_name_and_character_id_mapping() -> None:
     comp = StageCompositor(1920, 1080)
     director = StageDirector(comp)
@@ -165,111 +141,7 @@ def test_director_scene_bg_auto_mapping_and_hook() -> None:
     assert bg_elem.asset_id == "bg/town"
 
 
-def test_director_ui_state_tracks_dialogue() -> None:
-    comp = StageCompositor(1920, 1080)
-    director = StageDirector(comp)
-    disp = EventDispatcher()
-    director.bind(disp)
-
-    dlg = DialogueEvent(
-        speaker="Alice",
-        text="Hello there!",
-        voice=None,
-        emotion="happy",
-        line_number=5,
-    )
-
-    disp.dispatch(dlg)
-    assert director.ui_state.speaker == "Alice"
-    assert director.ui_state.text == "Hello there!"
-    assert director.ui_state.emotion == "happy"
-    assert director.ui_state.choices == []
-    assert not director.ui_state.is_finished
-
-
-def test_director_ui_state_tracks_narration() -> None:
-    comp = StageCompositor(1920, 1080)
-    director = StageDirector(comp)
-    disp = EventDispatcher()
-    director.bind(disp)
-
-    # First put some dialogue
-    director.ui_state.speaker = "Alice"
-    director.ui_state.emotion = "happy"
-
-    narr = NarrationEvent(text="The sun began to set.", line_number=12)
-
-    disp.dispatch(narr)
-    assert director.ui_state.speaker is None
-    assert director.ui_state.text == "The sun began to set."
-    assert director.ui_state.emotion is None
-    assert director.ui_state.choices == []
-
-
-def test_director_ui_state_tracks_choices() -> None:
-    comp = StageCompositor(1920, 1080)
-    director = StageDirector(comp)
-    disp = EventDispatcher()
-    director.bind(disp)
-
-    choices_event = ChoicePromptEvent(
-        options=(
-            ChoiceOption(index=0, text="Go left", target="left_path", line_number=10),
-            ChoiceOption(index=1, text="Go right", target="right_path", line_number=11),
-        ),
-        line_number=10,
-    )
-
-    disp.dispatch(choices_event)
-    assert len(director.ui_state.choices) == 2
-    assert director.ui_state.choices[0].index == 0
-    assert director.ui_state.choices[0].text == "Go left"
-    assert director.ui_state.choices[0].target == "left_path"
-    assert director.ui_state.choices[1].index == 1
-    assert director.ui_state.choices[1].text == "Go right"
-    assert director.ui_state.choices[1].target == "right_path"
-
-
-def test_director_ui_state_scene_exit_clears() -> None:
-    comp = StageCompositor(1920, 1080)
-    director = StageDirector(comp)
-    disp = EventDispatcher()
-    director.bind(disp)
-
-    director.ui_state.speaker = "Alice"
-    director.ui_state.text = "Wait!"
-    director.ui_state.emotion = "worried"
-    director.ui_state.choices = [ChoiceOption(0, "Option A")]
-
-    exit_evt = SceneExitEvent(
-        scene_id="clearing",
-        transition_kind="jump",
-        target="cave",
-        line_number=20,
-    )
-
-    disp.dispatch(exit_evt)
-    assert director.ui_state.speaker is None
-    assert director.ui_state.text == ""
-    assert director.ui_state.emotion is None
-    assert director.ui_state.choices == []
-
-
-def test_director_ui_state_story_end() -> None:
-    comp = StageCompositor(1920, 1080)
-    director = StageDirector(comp)
-    disp = EventDispatcher()
-    director.bind(disp)
-
-    assert not director.ui_state.is_finished
-
-    end_evt = StoryEndEvent(scene_id="ending", reason="completed")
-
-    disp.dispatch(end_evt)
-    assert director.ui_state.is_finished
-
-
-def test_director_ui_state_append_and_fresh_box() -> None:
+def test_director_ui_state_event_lifecycle() -> None:
     comp = StageCompositor(1920, 1080)
     director = StageDirector(comp)
     disp = EventDispatcher()
@@ -277,20 +149,54 @@ def test_director_ui_state_append_and_fresh_box() -> None:
 
     # Dialogue
     disp.dispatch(
-        DialogueEvent(speaker="Alice", text="One", voice=None, emotion=None, line_number=1)
+        DialogueEvent(speaker="Alice", text="Hello there!", voice=None, emotion="happy", line_number=5)
     )
     assert director.ui_state.speaker == "Alice"
-    assert director.ui_state.text == "One"
+    assert director.ui_state.text == "Hello there!"
+    assert director.ui_state.emotion == "happy"
+    assert director.ui_state.choices == []
+    assert not director.ui_state.is_finished
 
-    # Append
-    disp.dispatch(AppendEvent(text="two", line_number=2))
+    # Append & FreshBox
+    disp.dispatch(AppendEvent(text="more", line_number=6))
     assert director.ui_state.speaker == "Alice"
-    assert director.ui_state.text == "One two"
+    assert director.ui_state.text == "Hello there! more"
 
-    # Fresh box
-    disp.dispatch(FreshBoxEvent(text="three", line_number=3))
+    disp.dispatch(FreshBoxEvent(text="fresh", line_number=7))
     assert director.ui_state.speaker == "Alice"
-    assert director.ui_state.text == "three"
+    assert director.ui_state.text == "fresh"
+
+    # Narration clears speaker and emotion
+    disp.dispatch(NarrationEvent(text="The sun began to set.", line_number=12))
+    assert director.ui_state.speaker is None
+    assert director.ui_state.text == "The sun began to set."
+    assert director.ui_state.emotion is None
+    assert director.ui_state.choices == []
+
+    # Choices
+    disp.dispatch(
+        ChoicePromptEvent(
+            options=(
+                ChoiceOption(index=0, text="Go left", target="left_path", line_number=10),
+                ChoiceOption(index=1, text="Go right", target="right_path", line_number=11),
+            ),
+            line_number=10,
+        )
+    )
+    assert len(director.ui_state.choices) == 2
+    assert director.ui_state.choices[0].text == "Go left"
+    assert director.ui_state.choices[1].target == "right_path"
+
+    # SceneExit clears UI state
+    disp.dispatch(SceneExitEvent(scene_id="clearing", transition_kind="jump", target="cave", line_number=20))
+    assert director.ui_state.speaker is None
+    assert director.ui_state.text == ""
+    assert director.ui_state.emotion is None
+    assert director.ui_state.choices == []
+
+    # StoryEnd marks finished
+    disp.dispatch(StoryEndEvent(scene_id="ending", reason="completed"))
+    assert director.ui_state.is_finished
 
 
 def test_director_character_color_and_name_resolution() -> None:

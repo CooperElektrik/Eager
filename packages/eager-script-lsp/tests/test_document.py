@@ -8,6 +8,7 @@ from eager_script_lsp.features import (
     compute_completions,
     compute_definition,
     compute_diagnostics,
+    compute_document_symbols,
     compute_hover,
     compute_references,
 )
@@ -128,6 +129,8 @@ def test_empty_and_whitespace_documents() -> None:
         assert compute_hover(doc, index, pos) is None
         assert compute_definition(doc, index, pos) is None
         assert compute_references(doc, index, pos) == []
+        if label == "empty":
+            assert compute_document_symbols(doc) == []
 
         comp = compute_completions(doc, index, pos)
         if label == "empty":

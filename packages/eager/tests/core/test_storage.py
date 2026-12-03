@@ -14,8 +14,9 @@ def test_atomic_write_and_safe_read(tmp_path: Path):
     atomic_write_json(target, data)
     assert target.exists()
 
-    loaded = safe_read_json(target)
+    loaded = safe_read_json(target, backup_corrupt=True)
     assert loaded == data
+    assert not (tmp_path / "sub" / "data.json.corrupt.bak").exists()
 
 
 def test_storage_error_on_non_serializable(tmp_path: Path):
@@ -71,16 +72,6 @@ def test_safe_read_json_corrupt_backup_os_error_resilience(
     result = safe_read_json(corrupt_file, default="recovered_default", backup_corrupt=True)
     assert result == "recovered_default"
 
-
-def test_safe_read_json_valid_does_not_create_backup(tmp_path: Path):
-    valid_file = tmp_path / "valid.json"
-    valid_file.write_text('{"score": 100}', encoding="utf-8")
-
-    result = safe_read_json(valid_file, default=None, backup_corrupt=True)
-    assert result == {"score": 100}
-
-    expected_bak = tmp_path / "valid.json.corrupt.bak"
-    assert not expected_bak.exists()
 
 
 def test_get_default_save_dir_rejects_traversal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):

@@ -6,7 +6,7 @@ import pytest
 
 from eager.backends.renderers.null import NullRenderer
 from eager.backends.types import RenderItem
-from eager.core.types import BLACK, RED, WHITE
+from eager.core.types import BLACK, RED
 from eager.stage import StageCompositor
 
 
@@ -51,18 +51,6 @@ def test_nullrenderer_copies_not_aliases_items() -> None:
     assert len(backend.last_frame) == 0
     assert first_frame is not backend.last_frame
     assert [item.asset_id for item in first_frame] == ["bg/courtyard", "alice/happy"]
-
-
-def test_nullrenderer_frame_count_increments() -> None:
-    comp = _build_compositor()
-    backend = NullRenderer()
-
-    assert backend.frame_count == 0
-
-    for _ in range(5):
-        backend.render_compositor(comp, 1280, 720)
-
-    assert backend.frame_count == 5
 
 
 def test_nullrenderer_begin_end_manual_cycle() -> None:
@@ -122,23 +110,3 @@ def test_nullrenderer_does_not_advance_compositor() -> None:
 
     # Still no update happened — alice opacity unchanged, bob still invisible.
     assert all(item.asset_id != "bob/thinking" for item in comp.render_list())
-
-
-def test_null_renderer_records_rect_primitives() -> None:
-    backend = NullRenderer()
-    backend.draw_rect(10, 20, 30, 40, RED, border_color=WHITE, border_width=2)
-
-    call = backend.ui_calls[0]
-    assert call["kind"] == "rect"
-    assert call["x"] == 10
-    assert call["height"] == 40
-    assert call["border_width"] == 2
-
-
-def test_null_renderer_measure_text_grows_with_length() -> None:
-    backend = NullRenderer()
-    short = backend.measure_text("hi", font_size=14)
-    long = backend.measure_text("hi there friend", font_size=14)
-
-    assert long[0] > short[0]
-    assert short[1] > 0

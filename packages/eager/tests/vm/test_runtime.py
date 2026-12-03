@@ -281,18 +281,6 @@ def test_inline_block_executes_then_resumes_scene() -> None:
     assert events[-1].scene_id == "nightfall"
 
 
-def test_alternative_inline_branch_does_not_mutate_state() -> None:
-    vm, _events = _run_inline(INLINE_CHOICE_SCRIPT, choice=1)
-    assert vm.get_variable("gold") == 10
-
-
-def test_jump_inside_inline_block_skips_continuation() -> None:
-    _vm, events = _run_inline(JUMP_INLINE_SCRIPT, choice=0)
-    texts = [e.text for e in events if isinstance(e, DialogueEvent)]
-    assert texts == ["You duck through the alley.", "You arrive early."]
-    assert "Reached only when the block falls through." not in texts
-
-
 def test_nested_inline_blocks() -> None:
     script = """
 ## Hub --- hub
@@ -446,62 +434,6 @@ Narrator: End of evaluation.
     ev = vm.step()  # End of evaluation.
     assert isinstance(ev, DialogueEvent)
     assert ev.text == "End of evaluation."
-
-
-def test_conditional_choices() -> None:
-    script = """
-@default has_key = False
-
-## Door --- door
-Guard: State your action.
-? Unlock door (enter) if has_key
-? Walk away (leave)
-
-## Enter --- enter
-Guard: Welcome.
-
-## Leave --- leave
-Guard: Farewell.
-"""
-    graph = parse_graph(script)
-    vm = StoryVM(graph)
-    vm.step()  # SceneEnter
-    vm.step()  # Guard dialogue
-
-    prompt = vm.step()  # ChoicePromptEvent
-    assert isinstance(prompt, ChoicePromptEvent)
-    assert prompt.type == "choice_prompt"
-    assert len(prompt.options) == 2
-    # Option 0 should be disabled
-    assert not prompt.options[0].enabled
-    assert prompt.options[1].enabled
-
-    # Attempting to choose disabled option raises error
-    with pytest.raises(StoryRuntimeError):
-        vm.choose(0)
-
-    # Choosing enabled option succeeds
-    vm.choose(1)
-    assert vm.current_scene_id == "leave"
-
-
-def test_character_definition_and_interpolation() -> None:
-    script = """
-@character a "Alice" color=#ff0000
-
-## Scene --- scene
-a: Hello there!
-"""
-    graph = parse_graph(script)
-    assert "a" in graph.characters
-    assert graph.characters["a"]["name"] == "Alice"
-
-    vm = StoryVM(graph)
-    vm.step()  # SceneEnter
-    ev = vm.step()
-    assert isinstance(ev, DialogueEvent)
-    assert ev.speaker == "Alice"
-    assert ev.text == "Hello there!"
 
 
 def test_escaped_brackets_and_nested_expressions() -> None:

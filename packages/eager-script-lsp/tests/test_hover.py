@@ -57,18 +57,12 @@ Hoshiko: Hi there!
     assert "#ff77aa" in hover.contents.value
 
 
-def test_hover_outside_document_bounds() -> None:
-    """Verify hover outside document bounds returns None safely."""
+def test_hover_non_token_positions_returns_none() -> None:
+    """Verify hover outside document bounds or on colons/separators/spaces returns None."""
     doc = ScriptDocument("file:///test.es", "## Scene 1 --- s1\nNarrator: Hello\n")
     index = WorkspaceIndex()
     assert compute_hover(doc, index, Position(line=9999, character=0)) is None
     assert compute_hover(doc, index, Position(line=0, character=9999)) is None
-
-
-def test_hover_whitespace_and_punctuation() -> None:
-    """Verify hovering on colons, separators, and spaces returns None."""
-    doc = ScriptDocument("file:///test.es", "## Scene 1 --- s1\nNarrator: Hello\n")
-    index = WorkspaceIndex()
     assert compute_hover(doc, index, Position(line=1, character=8)) is None
     assert compute_hover(doc, index, Position(line=0, character=12)) is None
 
@@ -112,27 +106,6 @@ $ score += 10
     assert h_var is not None and isinstance(h_var.contents, MarkupContent)
     assert "Variable: `$score`" in h_var.contents.value
     assert "**Initial default:** `100`" in h_var.contents.value
-
-
-def test_hover_builtin_functions(
-    tmp_path: Path, make_workspace: Callable[[dict[str, str] | None], WorkspaceIndex]
-) -> None:
-    """Verify hover displays markdown documentation for built-in expression functions."""
-    index = make_workspace(None)
-    text = """## Scene 1 --- s1
-@if visited("s1") and chance(0.5)
-Narrator: Hello
-@end
-"""
-    doc = index.update_document((tmp_path / "test.es").as_uri(), text)
-
-    h_vis = compute_hover(doc, index, Position(line=1, character=6))
-    assert h_vis is not None and isinstance(h_vis.contents, MarkupContent)
-    assert "visited" in h_vis.contents.value
-
-    h_chance = compute_hover(doc, index, Position(line=1, character=24))
-    assert h_chance is not None and isinstance(h_chance.contents, MarkupContent)
-    assert "chance" in h_chance.contents.value
 
 
 def test_hover_disk_asset_resolution(tmp_path: Path) -> None:

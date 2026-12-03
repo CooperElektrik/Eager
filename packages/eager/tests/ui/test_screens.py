@@ -105,20 +105,6 @@ class TestScreensAndProject:
         mgr.active_screen.handle_mouse_move(click_x, click_y)
         assert mgr.active_screen.handle_mouse_click(click_x, click_y)
 
-    def test_screen_draw(self):
-        screen = TitleScreen("Awesome Game")
-        backend = NullRenderer()
-
-        class DummySession:
-            def advance(self):
-                pass
-
-        screen.on_enter(_as_session(DummySession()))
-        screen.draw(backend, 1280, 720)
-
-        assert any(c["kind"] == "rect" for c in backend.ui_calls)
-        assert any(c["kind"] == "text" and "Awesome Game" in c["text"] for c in backend.ui_calls)
-
     def test_widgets_grid(self):
         from eager.core.types import Rect
         from eager.ui.screens import Grid
@@ -128,32 +114,6 @@ class TestScreensAndProject:
         assert (c0.x, c0.y, c0.width, c0.height) == (0, 0, 100, 100)
         c4 = grid.cell_rect_by_index(4)
         assert (c4.x, c4.y, c4.width, c4.height) == (100, 100, 100, 100)
-
-    def test_preferences_screen(self):
-        from eager.ui.screens import PreferencesScreen
-
-        class DummyPreferences:
-            master_volume = 1.0
-            music_volume = 0.8
-            sfx_volume = 1.0
-            voice_volume = 1.0
-            text_speed = 50.0
-            auto_forward_time = 3.0
-
-        session = FakeSession(preferences=DummyPreferences())
-        pref_screen = PreferencesScreen()
-        session.screens.register(pref_screen)
-        session.screens.show("preferences", _as_session(session))
-
-        # Hit test slider
-        slider = pref_screen.sliders[0]
-        pref_screen.handle_mouse_click(slider.rect.x + slider.rect.width * 0.5, slider.rect.y + 5)
-        assert session.applied
-
-        # Back button
-        back_btn = pref_screen.buttons[0]
-        assert pref_screen.handle_mouse_click(back_btn.rect.x + 5, back_btn.rect.y + 5)
-        assert not session.screens.is_active
 
     def test_preferences_screen_toggles(self):
         from eager.ui.screens import PreferencesScreen
@@ -193,43 +153,18 @@ class TestScreensAndProject:
         assert "[ ON ]" in pref_screen.buttons[2].text
         assert session.preferences.skip_unseen is True
 
+        # Test slider apply
+        slider = pref_screen.sliders[0]
+        pref_screen.handle_mouse_click(slider.rect.x + slider.rect.width * 0.5, slider.rect.y + 5)
+        assert session.applied
+
         # Test on_exit auto-save
         saved_prefs = {"value": False}
         cast(Any, session).save_preferences = lambda: saved_prefs.__setitem__("value", True)
-        session.screens.hide(_as_session(session))
+        back_btn = pref_screen.buttons[0]
+        assert pref_screen.handle_mouse_click(back_btn.rect.x + 5, back_btn.rect.y + 5)
+        assert not session.screens.is_active
         assert saved_prefs["value"] is True
-
-    def test_history_screen(self):
-        from eager.ui.screens import HistoryScreen
-
-        class DummyEntry:
-            speaker = "Alice"
-            text = "Hello world"
-
-        class DummyBacklog:
-            def __init__(self):
-                self.entries = [DummyEntry() for _ in range(10)]
-
-        class DummySession:
-            def __init__(self):
-                self.backlog = DummyBacklog()
-                self.screens = ScreenManager()
-
-        session = DummySession()
-        history_screen = HistoryScreen()
-        session.screens.register(history_screen)
-        session.screens.show("history", _as_session(session))
-
-        history_screen.scroll_up()
-        assert history_screen.scroll_offset > 0
-        history_screen.scroll_down()
-        assert history_screen.scroll_offset == 0
-
-        backend = NullRenderer()
-        history_screen.draw(backend, 1280, 720)
-        assert any(
-            c["kind"] == "text" and "Dialogue History" in c["text"] for c in backend.ui_calls
-        )
 
     def test_history_screen_draw_before_on_enter(self):
         from eager.ui.screens import HistoryScreen
@@ -883,6 +818,9 @@ def test_history_screen_scroll_bounds_and_voice_button_alignment() -> None:
     ys = [b.rect.y for b in voice_buttons]
     # Because entries wrap to 3 lines, step > 65.0
     assert ys[1] - ys[0] > 65.0
+
+    screen.scroll_down()
+    assert screen.scroll_offset == 2
 
 
 def test_slider_drag_clamps_outside_bounds_and_width_zero_guard() -> None:

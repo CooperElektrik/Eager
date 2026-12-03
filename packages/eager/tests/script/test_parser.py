@@ -340,16 +340,10 @@ def test_parser_attaches_indented_block_to_option() -> None:
     assert len(second.body) == 1
     assert isinstance(second.body[0], ParsedDialogue)
 
-
-def test_parser_preserves_source_line_numbers() -> None:
-    items = parse(INLINE_CHOICE_SCRIPT)
-    choice_set = items[2]
-    assert isinstance(choice_set, ParsedChoiceSet)
-    first = choice_set.options[0]
     assert first.line_number == 4
     assert first.body[0].line_number == 5
     assert first.body[1].line_number == 6
-    assert choice_set.options[1].line_number == 7
+    assert second.line_number == 7
 
 
 def test_parser_nested_inline_blocks() -> None:
@@ -451,13 +445,9 @@ def test_deeply_nested_inline_choices() -> None:
 
 
 # Empty Screenplay Lines
-def test_parser_empty_string() -> None:
-    """Parsing empty string produces empty AST list."""
+def test_parser_empty_and_whitespace_input() -> None:
+    """Parsing empty or whitespace-only strings produces empty AST list."""
     assert parse("") == []
-
-
-def test_parser_whitespace_lines_only() -> None:
-    """Parsing lines with spaces, tabs, and newlines produces empty list."""
     assert parse("   \n\n\t  \n   \r\n") == []
 
 
@@ -519,15 +509,10 @@ def test_parser_unclosed_inline_markup_tags() -> None:
     assert isinstance(items[2], ParsedNarration)
     assert items[2].text == "A chill {size=20 runs down the spine."
 
-
-def test_parser_lone_closing_braces_in_dialogue() -> None:
-    """Dialogue with lone closing braces parses verbatim."""
-    script = "Alice: Closing brace } without open { or matched {}"
-    items = parse(script)
-    assert len(items) == 1
-
-    assert isinstance(items[0], ParsedDialogue)
-    assert items[0].text == "Closing brace } without open { or matched {}"
+    lone_items = parse("Alice: Closing brace } without open { or matched {}")
+    assert len(lone_items) == 1
+    assert isinstance(lone_items[0], ParsedDialogue)
+    assert lone_items[0].text == "Closing brace } without open { or matched {}"
 
 
 def test_parser_jump_with_special_characters_and_numbers() -> None:

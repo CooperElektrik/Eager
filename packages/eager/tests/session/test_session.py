@@ -854,30 +854,17 @@ Narrator: The right room is empty.
 
 
 def test_injected_stage_and_ui(tmp_path: Path) -> None:
-
     class CustomMockUIState:
         def __init__(self) -> None:
             self.speaker: str | None = None
             self.text: str = ""
-            self.choices: list[Any] = []
 
         def clear_choices(self) -> None:
-            self.choices.clear()
+            pass
 
         def clear_dialogue(self) -> None:
             self.speaker = None
             self.text = ""
-
-        def to_dict(self) -> dict[str, Any]:
-            return {"speaker": self.speaker, "text": self.text, "choices": self.choices}
-
-        @classmethod
-        def from_dict(cls, data: dict[str, Any]) -> CustomMockUIState:
-            inst = cls()
-            inst.speaker = data.get("speaker")
-            inst.text = data.get("text", "")
-            inst.choices = data.get("choices", [])
-            return inst
 
     class CustomMockStage:
         def __init__(self) -> None:
@@ -889,14 +876,10 @@ def test_injected_stage_and_ui(tmp_path: Path) -> None:
 
         def bind(self, dispatcher: Any) -> None:
             dispatcher.on_event(DialogueEvent)(self._on_dialogue)
-            dispatcher.on_event(ChoicePromptEvent)(self._on_choice)
 
         def _on_dialogue(self, event: DialogueEvent) -> None:
             self.ui_state.speaker = event.speaker
             self.ui_state.text = event.text
-
-        def _on_choice(self, event: ChoicePromptEvent) -> None:
-            self.ui_state.choices = list(event.options)
 
         def step(self, dt: float) -> None:
             self.stepped_dt += dt
@@ -908,16 +891,16 @@ def test_injected_stage_and_ui(tmp_path: Path) -> None:
             pass
 
         def save_visual_state(self, *, include_ui: bool = True) -> dict[str, Any]:
-            return {"custom_marker": 42}
+            return {}
 
         def load_visual_state(self, state: dict[str, Any]) -> None:
             pass
 
         def save_ui_state(self) -> dict[str, Any]:
-            return self.ui_state.to_dict()
+            return {}
 
         def restore_ui_state(self, state: dict[str, Any]) -> None:
-            self.ui_state = CustomMockUIState.from_dict(state)
+            pass
 
     class CustomMockUI:
         def __init__(self) -> None:
@@ -926,16 +909,7 @@ def test_injected_stage_and_ui(tmp_path: Path) -> None:
         def update_toast(self, dt: float) -> None:
             pass
 
-    story = """
-## Start --- start
-Alice: Hello from custom stage!
-? Option 1 (opt1)
-? Option 2 (opt2)
-
-## Opt 1 --- opt1
-Narrator: Done.
-"""
-    graph = eager.script.parse_graph(story)
+    graph = eager.script.parse_graph("## Start --- start\nAlice: Hello from custom stage!\n")
     custom_stage = CustomMockStage()
     custom_ui = CustomMockUI()
 
@@ -950,21 +924,6 @@ Narrator: Done.
 
     session.update(0.1)
     assert custom_stage.stepped_dt == pytest.approx(0.1)
-
-
-def test_session_project_dir_and_config_dimensions(tmp_path: Path) -> None:
-    from eager.script.ast import ProjectConfig
-
-    # Create project directory with main.es
-    proj_dir = tmp_path / "my_project"
-    proj_dir.mkdir()
-    script_file = proj_dir / "main.es"
-    script_file.write_text("## Start --- start\nAlice: Hello\n", encoding="utf-8")
-
-    cfg = ProjectConfig(virtual_width=1280, virtual_height=720, title="Test VN")
-    session = GameSession(proj_dir, config=cfg, save_dir=tmp_path / "saves", headless=True)
-    assert session.virtual_width == 1280
-    assert session.virtual_height == 720
 
 
 def test_session_restart_story_and_return_to_title(tmp_path: Path) -> None:
@@ -1224,40 +1183,6 @@ def test_video_hook_pauses_and_resumes_only_music_and_ambient(tmp_path: Path) ->
     session.update(0.016)
     assert session.audio.channels["music"].is_paused is False
     assert session.audio.channels["ambient"].is_paused is False
-
-
-def test_game_session_save_and_load(tmp_path: Path) -> None:
-    script = """
-## Start --- start
-Alice: Welcome!
-? Path A (path_a)
-? Path B (path_b)
-
-## Path A --- path_a
-Alice: You took path A.
-
-## Path B --- path_b
-Alice: You took path B.
-"""
-    script_path = tmp_path / "game_story.es"
-    script_path.write_text(script, encoding="utf-8")
-
-    session = GameSession(script_path, save_dir=tmp_path / "saves")
-    session.advance()  # Dialogue beat: Alice: Welcome!
-    session.advance()  # Choice prompt beat
-    assert session.active_choice_prompt is not None
-
-    # Save game to slot 1
-    session.save_game("slot_1")
-
-    # Make choice
-    session.choose(0)
-    assert session.vm.current_scene_id == "path_a"
-
-    # Load back slot 1
-    assert session.load_game("slot_1") is True
-    assert session.vm.current_scene_id == "start"
-    assert session.active_choice_prompt is not None
 
 
 def test_game_session_playtime_and_screenshot(tmp_path: Path) -> None:

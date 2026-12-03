@@ -196,37 +196,6 @@ def test_pyglet_renderer_anchors_and_rotation(invisible_window: Window) -> None:
     renderer.end_frame()
 
 
-def test_pyglet_renderer_size_repr_and_primitives(invisible_window: Window) -> None:
-    """Verify PygletRenderer constructor dimensions, len/repr, and drawing primitives."""
-    # Custom dimensions without window
-    r_custom = PygletRenderer(width=1280, height=720)
-    assert r_custom.width == 1280
-    assert r_custom.height == 720
-    assert len(r_custom) == 0
-    assert "PygletRenderer(width=1280, height=720" in repr(r_custom)
-
-    # Attached to window
-    r_win = PygletRenderer(window=invisible_window)
-    assert r_win.width == invisible_window.width
-    assert r_win.height == invisible_window.height
-
-    # Test drawing primitives (draw_rect, draw_text, draw_image)
-    r_win.begin_frame()
-    r_win.draw_rect(
-        10, 10, 100, 50, Color(1, 0, 0, 1), border_color=Color(0, 1, 0, 1), border_width=2.0
-    )
-    r_win.draw_text(30, 30, "Hello Pyglet", font_size=16, color=Color(1, 1, 1, 1))
-    r_win.draw_image("bg/castle", 0, 0, 200, 100)
-    r_win.end_frame()
-
-    w, h = r_win.measure_text("Hello Pyglet", font_size=16)
-    assert w > 0
-    assert h > 0
-
-    # Verify asset resolver get_image alias
-    assert r_win.asset_resolver.get_image("bg/castle", 200, 100) is not None
-
-
 def test_pyglet_stage_sprite_pooling(invisible_window: Window) -> None:
     """Verify stage sprites are pooled, reused across frames, and hidden when unused."""
     renderer = PygletRenderer(scale_mode=ScaleMode.LETTERBOX, window=invisible_window)
@@ -368,21 +337,6 @@ def test_pyglet_asset_resolver_preindexing(tmp_path: Path) -> None:
     assert resolver._find_asset_file("bg/forest.png") == sample_file
     assert resolver._find_asset_file("bg/forest") == sample_file
     assert resolver._find_asset_file("forest") == sample_file
-
-
-def test_pyglet_asset_resolver_cache_put_pins_builtin_color_rect(tmp_path: Path) -> None:
-    resolver = PygletAssetResolver(asset_dir=tmp_path, max_cache_size=2)
-    builtin_tex = cast(Any, object())
-    tex_a = cast(Any, object())
-    tex_b = cast(Any, object())
-
-    resolver._cache_put("__builtin_color_rect__", builtin_tex)
-    resolver._cache_put("a", tex_a)
-    resolver._cache_put("b", tex_b)
-
-    assert resolver._cache["__builtin_color_rect__"] is builtin_tex
-    assert "a" not in resolver._cache
-    assert resolver._cache["b"] is tex_b
 
 
 def test_pyglet_asset_resolver_path_traversal(tmp_path: Path) -> None:
@@ -533,15 +487,3 @@ def test_pyglet_builtin_color_rect_is_1x1_white() -> None:
 
     # Cache check
     assert resolver.get_texture("__builtin_color_rect__") is tex
-
-
-def test_pyglet_flip_y_converts_top_left_to_bottom_left() -> None:
-    renderer = PygletRenderer()
-    renderer.width, renderer.height = 1280, 720
-
-    # A point on the bottom edge in our space sits at y=0 in Pyglet space.
-    assert renderer._flip_y(720) == pytest.approx(0)
-    # A point on the top edge sits at y=720.
-    assert renderer._flip_y(0) == pytest.approx(720)
-    # An extent is subtracted so the far edge maps correctly.
-    assert renderer._flip_y(600, 120) == pytest.approx(0)

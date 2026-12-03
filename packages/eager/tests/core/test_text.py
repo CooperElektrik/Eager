@@ -87,13 +87,6 @@ def test_text_reveal_with_pauses():
     assert reveal.current_visible_plain_text == "Part 1. "
 
 
-def test_fast_tag_parsing():
-    raw = "Previously displayed text.{fast} Newly typed text."
-    fmt = parse_text_tags(raw)
-    assert fmt.plain_text == "Previously displayed text. Newly typed text."
-    assert fmt.fast_index == len("Previously displayed text.")
-
-
 def test_text_reveal_fast_tag_skips_prior_text():
     raw = "Old line.{fast}New line."
     fmt = parse_text_tags(raw)
@@ -122,17 +115,15 @@ def test_text_reveal_fast_tag_bypasses_prior_pauses():
     assert reveal.current_visible_plain_text == "Wait here. Imme"
 
 
-def test_fast_tag_at_start():
-    fmt = parse_text_tags("{fast}Starts immediately.")
-    assert fmt.plain_text == "Starts immediately."
-    assert fmt.fast_index == 0
+def test_fast_tag_boundary_positions():
+    fmt_start = parse_text_tags("{fast}Starts immediately.")
+    assert fmt_start.plain_text == "Starts immediately."
+    assert fmt_start.fast_index == 0
 
-
-def test_fast_tag_at_end():
-    fmt = parse_text_tags("All text already shown.{fast}")
-    assert fmt.plain_text == "All text already shown."
-    assert fmt.fast_index == len("All text already shown.")
-    reveal = TextReveal(fmt, chars_per_second=10.0)
+    fmt_end = parse_text_tags("All text already shown.{fast}")
+    assert fmt_end.plain_text == "All text already shown."
+    assert fmt_end.fast_index == len("All text already shown.")
+    reveal = TextReveal(fmt_end, chars_per_second=10.0)
     assert reveal.is_complete
     assert reveal.current_visible_plain_text == "All text already shown."
 

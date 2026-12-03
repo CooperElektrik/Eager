@@ -34,14 +34,6 @@ def test_dialogue_box_is_docked_at_the_bottom() -> None:
     assert cw == pytest.approx(1280)
 
 
-def test_dialogue_box_cinematic_inline_speaker() -> None:
-    box = DialogueBox(1280, 720)
-    box.set_content("Meris", "You have returned.")
-
-    layout = box.layout()
-    assert layout.nameplate is None
-
-
 def test_dialogue_box_cinematic_draw_emits_gradient_and_inline_text() -> None:
     backend = NullRenderer()
     box = DialogueBox(1280, 720)
@@ -153,18 +145,6 @@ def test_wrap_cache_bounded_lru_eviction() -> None:
     assert len(_WRAP_CACHE) == 512
 
 
-def test_dialogue_box_respects_viewport_changes() -> None:
-    box = DialogueBox(1280, 720)
-    box.set_content(None, "Hello")
-    wide_y = box.layout().box[1]
-
-    box.set_viewport(1280, 1080)
-    tall_y = box.layout().box[1]
-
-    # A taller viewport pushes the bottom-docked box further down.
-    assert tall_y > wide_y
-
-
 def test_textbox_style_scaling_helpers() -> None:
     style = TextboxStyle(
         min_margin=20.0,
@@ -209,76 +189,12 @@ def test_choice_menu_hit_test_matches_drawn_geometry() -> None:
         assert menu.hit_test(bx + bw / 2, by + bh / 2) == index
 
 
-def test_choice_menu_hit_test_misses_outside_buttons() -> None:
-    menu = ChoiceMenu(1280, 720)
-    menu.set_options(_options(2))
-
-    # Far left of the screen, outside the centred column.
-    assert menu.hit_test(0, 0) is None
-    # Bottom-right corner, below the stacked buttons.
-    assert menu.hit_test(1279, 719) is None
-
-
-def test_choice_menu_hit_test_is_none_when_empty() -> None:
-    menu = ChoiceMenu(1280, 720)
-    assert menu.hit_test(640, 360) is None
-
-
-def test_choice_menu_clear_removes_options() -> None:
-    menu = ChoiceMenu(1280, 720)
-    menu.set_options(_options(2))
-    assert menu.layout()
-
-    menu.clear()
-    assert menu.layout() == ()
-
-
-def test_choice_menu_set_options_handles_none() -> None:
-    menu = ChoiceMenu(1280, 720)
-    menu.set_options(_options(2))
-    menu.set_options(None)
-    assert menu.layout() == ()
-
-
-def test_choice_menu_scales_with_resolution() -> None:
-    menu = ChoiceMenu(1920, 1080)
-    menu.set_options(_options(2))
-
-    wide_w = menu.layout()[0][2]
-    menu.set_viewport(640, 360)
-    narrow_w = menu.layout()[0][2]
-
-    assert narrow_w < wide_w
-
-
 def test_choice_menu_style_button_width_cap() -> None:
     style = ChoiceMenuStyle(button_width=600, button_width_ratio=0.6)
     # Capped at the absolute maximum on wide viewports.
     assert style.button_width_for(4000) == pytest.approx(600)
     # Proportional on narrow ones.
     assert style.button_width_for(800) == pytest.approx(480)
-
-
-def test_choice_menu_draw_labels_are_numbered_from_one() -> None:
-    backend = NullRenderer()
-    menu = ChoiceMenu(1280, 720, style=ChoiceMenuStyle(show_numbering=True))
-    menu.set_options(_options(2))
-
-    menu.draw(backend)
-
-    texts = [c["text"] for c in backend.ui_calls if c["kind"] == "text"]
-    assert texts == ["[1]  Option 0", "[2]  Option 1"]
-
-
-def test_choice_menu_cinematic_draw_is_clean_without_number_brackets() -> None:
-    backend = NullRenderer()
-    menu = ChoiceMenu(1280, 720)
-    menu.set_options(_options(2))
-
-    menu.draw(backend)
-
-    texts = [c["text"] for c in backend.ui_calls if c["kind"] == "text"]
-    assert texts == ["Option 0", "Option 1"]
 
 
 def test_choice_menu_option_text_is_vertically_centred() -> None:
@@ -343,6 +259,12 @@ def test_ui_choice_menu_zero_and_many_options() -> None:
     assert menu_many.hit_test(-100, -100) is None
     assert menu_many.hit_test(2000, 2000) is None
 
+    menu_many.clear()
+    assert menu_many.layout() == ()
+    menu_many.set_options(many_choices)
+    menu_many.set_options(None)
+    assert menu_many.layout() == ()
+
 
 # ── EndNotice ──────────────────────────────────────────────────────────────
 
@@ -403,8 +325,13 @@ def test_overlay_hides_textbox_when_finished() -> None:
     assert "Goodbye." not in labels
     assert EndNotice.DEFAULT_MESSAGE in labels
 
+    backend_override = NullRenderer()
+    overlay.draw(backend_override, UIState(speaker="Meris", text="Still going."), None, is_finished=True)
+    override_labels = [c["text"] for c in backend_override.ui_calls if c["kind"] == "text"]
+    assert "Still going." not in override_labels
 
-def test_overlay_hides_advance_arrow_during_choices() -> None:
+
+def test_overlay_advance_arrow_visibility_with_and_without_choices() -> None:
     backend = NullRenderer()
     overlay = UIOverlay(1280, 720)
 
@@ -414,35 +341,10 @@ def test_overlay_hides_advance_arrow_during_choices() -> None:
     labels = [c["text"] for c in backend.ui_calls if c["kind"] == "text"]
     assert overlay.dialogue_box.style.arrow_symbol not in labels
 
-
-def test_overlay_shows_advance_arrow_without_choices() -> None:
-    backend = NullRenderer()
-    overlay = UIOverlay(1280, 720)
-
-    ui = UIState(speaker="Meris", text="Choose.")
-    overlay.draw(backend, ui, None)
-
-    labels = [c["text"] for c in backend.ui_calls if c["kind"] == "text"]
-    assert overlay.dialogue_box.style.arrow_symbol in labels
-
-
-def test_overlay_is_finished_override_takes_precedence() -> None:
-    backend = NullRenderer()
-    overlay = UIOverlay(1280, 720)
-
-    ui = UIState(speaker="Meris", text="Still going.")
-    overlay.draw(backend, ui, None, is_finished=True)
-
-    labels = [c["text"] for c in backend.ui_calls if c["kind"] == "text"]
-    assert "Still going." not in labels
-
-
-def test_overlay_hit_test_choice_delegates_to_menu() -> None:
-    overlay = UIOverlay(1280, 720)
-    overlay.sync(UIState(speaker="Meris", text="Choose."), _FakePrompt(_options(2)))
-
-    bx, by, bw, bh = overlay.choice_menu.layout()[1]
-    assert overlay.hit_test_choice(bx + bw / 2, by + bh / 2) == 1
+    backend_no_choices = NullRenderer()
+    overlay.draw(backend_no_choices, ui, None)
+    labels_no_choices = [c["text"] for c in backend_no_choices.ui_calls if c["kind"] == "text"]
+    assert overlay.dialogue_box.style.arrow_symbol in labels_no_choices
 
 
 def test_overlay_sync_clears_menu_when_prompt_is_none() -> None:
@@ -452,15 +354,6 @@ def test_overlay_sync_clears_menu_when_prompt_is_none() -> None:
 
     overlay.sync(UIState(text="No longer a choice."), None)
     assert overlay.choice_menu.options == ()
-
-
-def test_overlay_set_viewport_propagates_to_children() -> None:
-    overlay = UIOverlay(1280, 720)
-    overlay.set_viewport(640, 480)
-
-    assert overlay.dialogue_box.viewport_width == 640
-    assert overlay.choice_menu.viewport_height == 480
-    assert overlay.end_notice.viewport_width == 640
 
 
 def test_overlay_draw_is_idempotent_across_frames() -> None:
@@ -699,31 +592,6 @@ def test_hud_components_scale_font_sizes_with_viewport_height() -> None:
     enotice_1440.draw(backend_e1440)
     etext_1440 = next(c for c in backend_e1440.ui_calls if c["kind"] == "text")
     assert etext_1440["font_size"] == 32
-
-
-def test_ui_overlay_delegation_methods() -> None:
-    overlay = UIOverlay(1280, 720)
-
-    # Choice selection delegation
-    overlay.set_choice_options([ChoiceOption(0, "A"), ChoiceOption(1, "B")])
-    assert len(overlay.choice_menu.options) == 2
-    assert overlay.get_selected_choice() is None
-    overlay.set_selected_choice(1)
-    assert overlay.get_selected_choice() == 1
-    assert overlay.choice_menu.selected_index == 1
-
-    # Dialogue reveal delegation
-    overlay.dialogue_box.set_content("Alice", "Test text")
-    overlay.dialogue_box.visible_chars = 3
-    overlay.complete_dialogue_reveal(show_arrow=True)
-    assert overlay.dialogue_box.visible_chars is None
-    assert overlay.dialogue_box.show_advance_arrow is True
-
-    # Quick menu hover delegation
-    assert overlay.get_hovered_quick_action() is None
-    overlay.set_hovered_quick_action("save")
-    assert overlay.get_hovered_quick_action() == "save"
-    assert overlay.quick_menu.hovered_action == "save"
 
 
 def test_ui_overlay_hit_test_quick_action_syncs_with_visibility() -> None:

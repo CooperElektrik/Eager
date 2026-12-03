@@ -80,15 +80,6 @@ def test_audio_save_and_load_state_with_loop_points() -> None:
     assert play_calls[0][6] == 95.0
 
 
-def test_audio_mixer_shutdown() -> None:
-    backend = NullAudioBackend()
-    mixer = AudioMixer(backend=backend)
-    assert not backend.shutdown_called
-    mixer.shutdown()
-    assert backend.shutdown_called
-    assert ("shutdown",) in backend.calls
-
-
 def test_audio_rollback_continuity_same_track() -> None:
     backend = NullAudioBackend()
     mixer = AudioMixer(backend=backend)

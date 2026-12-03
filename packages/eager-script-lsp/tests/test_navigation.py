@@ -42,6 +42,14 @@ def test_go_to_definition_and_references(
     assert normalize_uri(f1.as_uri()) in uris
     assert normalize_uri(f2.as_uri()) in uris
 
+    index_var = make_workspace(
+        {"vars.es": "@default affinity = 10\n## Scene 1 --- s1\n$ affinity += 5\n"}
+    )
+    doc_var = index_var.get_document((tmp_path / "vars.es").as_uri())
+    assert doc_var is not None
+    refs_var = compute_references(doc_var, index_var, Position(line=2, character=3))
+    assert len(refs_var) >= 2
+
 
 def test_document_symbols_scene_ranges_duplicate_ids_and_var_roles(tmp_path: Path) -> None:
     text = (
@@ -130,31 +138,6 @@ $ uninitialized_var = 5
     assert loc_uninit.range.start.line == 8
 
 
-def test_references_character_and_variable_occurrences(
-    tmp_path: Path, make_workspace: Callable[[dict[str, str] | None], WorkspaceIndex]
-) -> None:
-    """Verify Find References locates all character and variable occurrences across workspace."""
-    index = make_workspace(
-        {
-            "f1.es": """@character hoshiko "Hoshiko"
-@default affinity = 10
-## Scene 1 --- s1
-Hoshiko: Hi
-~ show hoshiko smile
-$ affinity += 5
-"""
-        }
-    )
-    doc = index.get_document((tmp_path / "f1.es").as_uri())
-    assert doc is not None
-
-    refs_char = compute_references(doc, index, Position(line=3, character=2))
-    assert len(refs_char) >= 3
-
-    refs_var = compute_references(doc, index, Position(line=5, character=3))
-    assert len(refs_var) >= 2
-
-
 def test_references_character_name_display_speaker_and_hook_arg(tmp_path: Path) -> None:
     text = (
         '@character alice "Alice Wonderland"\n'
@@ -176,12 +159,6 @@ def test_references_character_name_display_speaker_and_hook_arg(tmp_path: Path) 
 
     locs_spk = compute_references(doc, ws, Position(line=3, character=2), include_declaration=True)
     assert len(locs_spk) >= 3
-
-
-def test_document_symbols_empty_document() -> None:
-    """Verify document symbols returns empty list on empty documents without error."""
-    doc = ScriptDocument("file:///empty.es", "")
-    assert compute_document_symbols(doc) == []
 
 
 def test_navigation_out_of_bounds_queries() -> None:
