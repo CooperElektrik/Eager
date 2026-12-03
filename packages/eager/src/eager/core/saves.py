@@ -101,6 +101,7 @@ class SaveManager:
             max_quicksaves,
         )
         self.save_dir.mkdir(parents=True, exist_ok=True)
+        self._metadata_cache: dict[Path, tuple[int, int, SaveMetadata | None]] = {}
 
     def _slot_path(self, slot_name: str) -> Path:
         safe_name = "".join(c for c in slot_name if c.isalnum() or c in ("-", "_")) or "slot"
@@ -130,12 +131,18 @@ class SaveManager:
             playtime_seconds=float(extra.get("playtime_seconds", 0.0)),
             version=SaveData.CURRENT_VERSION,
         )
+        path = self._slot_path(slot_name)
         atomic_write_json(
-            self._slot_path(slot_name),
+            path,
             SaveData(
                 metadata=meta, checkpoint=checkpoint, version=SaveData.CURRENT_VERSION
             ).to_dict(),
         )
+        try:
+            st = path.stat()
+            self._metadata_cache[path] = (st.st_mtime_ns, st.st_size, meta)
+        except OSError:
+            self._metadata_cache.pop(path, None)
         return meta
 
     def load_slot(self, slot_name: str) -> Checkpoint | None:
@@ -155,17 +162,29 @@ class SaveManager:
 
     def get_slot_metadata(self, slot_name: str) -> SaveMetadata | None:
         """Inspect metadata for a slot without parsing full checkpoint."""
-        data = safe_read_json(self._slot_path(slot_name))
-        if not isinstance(data, dict) or not isinstance(meta_data := data.get("metadata"), dict):
-            return None
+        path = self._slot_path(slot_name)
         try:
-            return SaveMetadata.from_dict(meta_data)
-        except (TypeError, ValueError, AttributeError, KeyError):
+            st = path.stat()
+        except OSError:
+            self._metadata_cache.pop(path, None)
             return None
+        cached = self._metadata_cache.get(path)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2]
+        data = safe_read_json(path)
+        meta: SaveMetadata | None = None
+        if isinstance(data, dict) and isinstance(meta_data := data.get("metadata"), dict):
+            try:
+                meta = SaveMetadata.from_dict(meta_data)
+            except (TypeError, ValueError, AttributeError, KeyError):
+                meta = None
+        self._metadata_cache[path] = (st.st_mtime_ns, st.st_size, meta)
+        return meta
 
     def delete_slot(self, slot_name: str) -> bool:
         if (path := self._slot_path(slot_name)).exists():
             path.unlink()
+            self._metadata_cache.pop(path, None)
             thumb = self.thumbnail_path(slot_name)
             if thumb.exists():
                 thumb.unlink()
@@ -184,13 +203,12 @@ class SaveManager:
         return slots
 
     def _slot_sort_key(self, slot_name: str) -> tuple[str, int]:
-        if not (path := self._slot_path(slot_name)).exists():
-            return ("", 0)
-        meta = self.get_slot_metadata(slot_name)
+        path = self._slot_path(slot_name)
         try:
             mtime = path.stat().st_mtime_ns
         except OSError:
-            mtime = 0
+            return ("", 0)
+        meta = self.get_slot_metadata(slot_name)
         return (meta.timestamp if meta and meta.timestamp else "", mtime)
 
     def _next_rotated_slot(self, prefix: str, max_count: int) -> str:

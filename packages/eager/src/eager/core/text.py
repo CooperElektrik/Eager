@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
 from collections import OrderedDict
@@ -26,6 +27,8 @@ __all__ = [
 ]
 logger = logging.getLogger(__name__)
 _TAG_RE = re.compile(r"\{(/?[a-zA-Z0-9_#:=.]+)\}")
+_NEWLINE_RE = re.compile(r"\r\n|\r|\n")
+_WORD_RE = re.compile(r"\S+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +61,7 @@ class FormattedText:
     speed_points: tuple[SpeedPoint, ...] = ()
 
 
+@functools.lru_cache(maxsize=512)
 def parse_text_tags(raw: str) -> FormattedText:
     """Parse inline markup tags from raw dialogue text."""
     plain_parts: list[str] = []
@@ -308,11 +312,15 @@ def _get_font_family(measure: Any, font_family: str | None = None) -> str:
 _WRAP_CACHE: OrderedDict[tuple[str, float, int, str, str], list[tuple[str, int, int]]] = (
     OrderedDict()
 )
+_FORMATTED_WRAP_CACHE: OrderedDict[
+    tuple[FormattedText, float, int, str, str], list[tuple[str, int, int]]
+] = OrderedDict()
 _MAX_WRAP_CACHE_SIZE = 512
 
 
 def clear_wrap_cache() -> None:
     _WRAP_CACHE.clear()
+    _FORMATTED_WRAP_CACHE.clear()
 
 
 def get_wrapped_lines(
@@ -404,6 +412,17 @@ def wrap_formatted_text(
     text = formatted.plain_text
     if not text or max_width <= 0:
         return []
+    key = (
+        formatted,
+        max_width,
+        font_size,
+        _get_backend_key(measure),
+        _get_font_family(measure),
+    )
+    if key in _FORMATTED_WRAP_CACHE:
+        _FORMATTED_WRAP_CACHE.move_to_end(key)
+        return _FORMATTED_WRAP_CACHE[key]
+
     seg_spans: list[tuple[int, int, TextSegment]] = []
     pos = 0
     for seg in formatted.segments:
@@ -413,6 +432,10 @@ def wrap_formatted_text(
     def _mw(start: int, end: int) -> float:
         total = 0.0
         for s_start, s_end, seg in seg_spans:
+            if s_end <= start:
+                continue
+            if s_start >= end:
+                break
             o_start, o_end = max(start, s_start), min(end, s_end)
             if o_start < o_end:
                 piece = seg.text[o_start - s_start : o_end - s_start]
@@ -424,13 +447,13 @@ def wrap_formatted_text(
 
     lines: list[tuple[str, int, int]] = []
     para_pos, paragraphs = 0, []
-    for m in re.finditer(r"\r\n|\r|\n", text):
+    for m in _NEWLINE_RE.finditer(text):
         paragraphs.append((text[para_pos : m.start()], para_pos, m.start()))
         para_pos = m.end()
     paragraphs.append((text[para_pos:], para_pos, len(text)))
 
     for para_text, para_start, para_end in paragraphs:
-        if not para_text or not (word_matches := list(re.finditer(r"\S+", para_text))):
+        if not para_text or not (word_matches := list(_WORD_RE.finditer(para_text))):
             lines.append((para_text, para_start, para_end))
             continue
         cur: list[tuple[str, int, int]] = []
@@ -459,4 +482,7 @@ def wrap_formatted_text(
                     cur.append((text[sub_start:sub_end], sub_start, sub_end))
         if cur:
             lines.append((text[cur[0][1] : cur[-1][2]], cur[0][1], cur[-1][2]))
+    if len(_FORMATTED_WRAP_CACHE) >= _MAX_WRAP_CACHE_SIZE:
+        _FORMATTED_WRAP_CACHE.popitem(last=False)
+    _FORMATTED_WRAP_CACHE[key] = lines
     return lines

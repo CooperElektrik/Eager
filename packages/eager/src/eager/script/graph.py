@@ -70,19 +70,30 @@ class SceneGraph:
     preamble: tuple[ParsedItem, ...]
     characters: dict[str, Any] = field(default_factory=dict)
     defaults: tuple[ParsedItem, ...] = ()
+    _outgoing: dict[str, tuple[str, ...]] = field(init=False, repr=False, compare=False)
+    _incoming: dict[str, tuple[str, ...]] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        outgoing: dict[str, dict[str, None]] = {}
+        incoming: dict[str, dict[str, None]] = {}
+        for edge in self.edges:
+            outgoing.setdefault(edge.source, {})[edge.target] = None
+            incoming.setdefault(edge.target, {})[edge.source] = None
+        object.__setattr__(self, "_outgoing", {k: tuple(v) for k, v in outgoing.items()})
+        object.__setattr__(self, "_incoming", {k: tuple(v) for k, v in incoming.items()})
 
     def successors(self, node_id: str) -> list[str]:
-        return list(dict.fromkeys(e.target for e in self.edges if e.source == node_id))
+        return list(self._outgoing.get(node_id, ()))
 
     def predecessors(self, node_id: str) -> list[str]:
-        return list(dict.fromkeys(e.source for e in self.edges if e.target == node_id))
+        return list(self._incoming.get(node_id, ()))
 
     def reachable_from(self, node_id: str) -> set[str]:
         if node_id not in self.nodes:
             return set()
         visited, queue = {node_id}, deque([node_id])
         while queue:
-            for nxt in self.successors(queue.popleft()):
+            for nxt in self._outgoing.get(queue.popleft(), ()):
                 if nxt in self.nodes and nxt not in visited:
                     visited.add(nxt)
                     queue.append(nxt)
@@ -95,14 +106,14 @@ class SceneGraph:
         return [
             nid
             for nid, node in self.nodes.items()
-            if not node.is_anonymous and not self.successors(nid)
+            if not node.is_anonymous and not self._outgoing.get(nid)
         ]
 
     def hubs(self, threshold: int = 2) -> list[str]:
-        return [nid for nid in self.nodes if len(self.predecessors(nid)) >= threshold]
+        return [nid for nid in self.nodes if len(self._incoming.get(nid, ())) >= threshold]
 
     def branching_points(self) -> list[str]:
-        return [nid for nid in self.nodes if len(self.successors(nid)) > 1]
+        return [nid for nid in self.nodes if len(self._outgoing.get(nid, ())) > 1]
 
     def anonymous_scenes(self) -> list[str]:
         return [nid for nid, node in self.nodes.items() if node.is_anonymous]
@@ -110,11 +121,12 @@ class SceneGraph:
     def terminal_scenes(self) -> list[str]:
         from eager.script.ast import ParsedReturn
 
+        reachable = self.reachable_from(self.entry) if self.entry else set()
         return [
             nid
             for nid in self.nodes
-            if self.is_reachable(nid)
-            and not self.successors(nid)
+            if nid in reachable
+            and not self._outgoing.get(nid)
             and not any(isinstance(item, ParsedReturn) for item in self.nodes[nid].body)
         ]
 

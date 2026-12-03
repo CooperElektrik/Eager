@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import logging
 import operator
 import os
@@ -24,7 +23,7 @@ from eager.core.events import (
     StoryEvent,
     TextInputPromptEvent,
 )
-from eager.core.state import CallFrame, StorySnapshot
+from eager.core.state import CallFrame, StorySnapshot, fast_clone
 from eager.core.types import resolve_character_id
 from eager.script import (
     ParsedAppend,
@@ -437,7 +436,7 @@ class StoryVM:
             else None
         )
         vars_to_save = {
-            k: copy.deepcopy(v)
+            k: fast_clone(v)
             for k, v in self._variables.items()
             if k != "persistent" and not k.startswith("persistent.")
         }
@@ -464,7 +463,7 @@ class StoryVM:
         self._current_scene_id, self._beat_index = snapshot.current_scene, snapshot.beat_index
         self._call_stack = list(snapshot.call_stack)
         self._variables = {
-            k: copy.deepcopy(v)
+            k: fast_clone(v)
             for k, v in snapshot.variables.items()
             if k != "persistent" and not k.startswith("persistent.")
         }

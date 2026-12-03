@@ -184,6 +184,27 @@ class DialogueBox(_ViewportBox):
         self.visible_chars: int | float | None = None
         self.speaker_color: Color | None = None
         self.anim_time: float = 0.0
+        self._cached_text: str | None = None
+        self._cached_formatted: Any = None
+        self._cached_seg_spans: list[tuple[int, int, Any]] = []
+        self._cached_has_rich_metrics: bool = False
+
+    def _get_parsed_text(self) -> tuple[Any, list[tuple[int, int, Any]], bool]:
+        if self.text != self._cached_text:
+            formatted = parse_text_tags(self.text)
+            seg_spans: list[tuple[int, int, Any]] = []
+            cur_pos = 0
+            has_rich_metrics = False
+            for seg in formatted.segments:
+                seg_spans.append((cur_pos, cur_pos + len(seg.text), seg))
+                cur_pos += len(seg.text)
+                if not has_rich_metrics and (seg.bold or seg.italic or seg.size_mult != 1.0):
+                    has_rich_metrics = True
+            self._cached_text = self.text
+            self._cached_formatted = formatted
+            self._cached_seg_spans = seg_spans
+            self._cached_has_rich_metrics = has_rich_metrics
+        return self._cached_formatted, self._cached_seg_spans, self._cached_has_rich_metrics
 
     def set_content(
         self,
@@ -287,15 +308,12 @@ class DialogueBox(_ViewportBox):
             speaker_offset_y = float(nameplate_fs) + 12.0 * s
         dialogue_start_y = content_y + speaker_offset_y
 
-        formatted = parse_text_tags(self.text)
+        formatted, seg_spans, has_rich_metrics = self._get_parsed_text()
         if not formatted.plain_text:
             return
 
         text_fs = scale_font_size(style.text_font_size, vh)
         line_height = text_fs * 1.35
-        has_rich_metrics = any(
-            seg.bold or seg.italic or seg.size_mult != 1.0 for seg in formatted.segments
-        )
         lines = (
             wrap_formatted_text(formatted, text_max_w, backend.measure_text, font_size=text_fs)
             if has_rich_metrics
@@ -311,12 +329,6 @@ class DialogueBox(_ViewportBox):
         is_fully_revealed = self.visible_chars is None or int(self.visible_chars) >= len(
             formatted.plain_text
         )
-
-        seg_spans: list[tuple[int, int, Any]] = []
-        cur_pos = 0
-        for seg in formatted.segments:
-            seg_spans.append((cur_pos, cur_pos + len(seg.text), seg))
-            cur_pos += len(seg.text)
 
         for i, (_, line_start, line_end) in enumerate(lines):
             if line_start >= visible_limit:
@@ -670,12 +682,15 @@ class UIOverlay:
             speaker_color=getattr(ui_state, "speaker_color", None),
         )
         self.dialogue_box.is_read = self.quick_menu.is_read = is_read
-        plain_len = len(parse_text_tags(ui_state.text).plain_text) if ui_state.text else 0
+        plain_len = (
+            len(self.dialogue_box._get_parsed_text()[0].plain_text) if ui_state.text else 0
+        )
         is_revealed = ui_state.visible_chars is None or int(ui_state.visible_chars) >= plain_len
         self.dialogue_box.show_advance_arrow = choice_prompt is None and is_revealed
         if choice_prompt is None:
-            self.choice_menu.clear()
-        else:
+            if self.choice_menu.options:
+                self.choice_menu.clear()
+        elif tuple(choice_prompt.options) != self.choice_menu.options:
             self.choice_menu.set_options(choice_prompt.options)
 
     def draw(

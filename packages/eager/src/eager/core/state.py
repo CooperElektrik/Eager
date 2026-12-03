@@ -41,6 +41,24 @@ class CallFrame:
         return dc_from_dict(cls, data)
 
 
+_IMMUTABLE_TYPES = (int, str, float, bool, type(None), bytes)
+
+
+def fast_clone(obj: Any) -> Any:
+    """Clone nested mutable containers while bypassing immutable primitives."""
+    if isinstance(obj, _IMMUTABLE_TYPES):
+        return obj
+    if isinstance(obj, dict):
+        return {k: fast_clone(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [fast_clone(v) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(fast_clone(v) for v in obj)
+    if isinstance(obj, set):
+        return {fast_clone(v) for v in obj}
+    return copy.deepcopy(obj)
+
+
 @dataclass(frozen=True, slots=True)
 class StorySnapshot:
     """An immutable, serializable snapshot of the narrative execution state."""
@@ -70,13 +88,13 @@ class StorySnapshot:
             current_scene=data.get("current_scene"),
             beat_index=data.get("beat_index", 0),
             call_stack=tuple(CallFrame.from_dict(f) for f in data.get("call_stack", [])),
-            variables=copy.deepcopy(data.get("variables", {})),
+            variables=fast_clone(data.get("variables", {})),
             visited_scenes=tuple(data.get("visited_scenes", [])),
             pending_choice_beat=data.get("pending_choice_beat"),
             next_transition_target=data.get("next_transition_target"),
             just_entered_scene=data.get("just_entered_scene", False),
             is_ended=data.get("is_ended", False),
-            rng_state=copy.deepcopy(data.get("rng_state")),
+            rng_state=fast_clone(data.get("rng_state")),
             preamble_index=data.get("preamble_index", 0),
             preamble_done=data.get("preamble_done", True),
         )
@@ -95,14 +113,14 @@ class Checkpoint:
 
     def to_dict(self) -> dict[str, object]:
         d: dict[str, object] = {
-            "story": copy.deepcopy(self.story),
-            "visual": copy.deepcopy(self.visual),
-            "audio": copy.deepcopy(dict(self.audio)),
+            "story": fast_clone(self.story),
+            "visual": fast_clone(self.visual),
+            "audio": fast_clone(dict(self.audio)),
             "backlog_len": self.backlog_len,
-            "ui": copy.deepcopy(self.ui),
+            "ui": fast_clone(self.ui),
         }
         if self.backlog is not None:
-            d["backlog"] = copy.deepcopy(self.backlog)
+            d["backlog"] = fast_clone(self.backlog)
         return d
 
     @classmethod
