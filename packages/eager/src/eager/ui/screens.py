@@ -12,6 +12,8 @@ from eager.core.layout import scale_font_size
 from eager.core.text import get_wrapped_lines, parse_text_tags
 from eager.core.types import Color, Rect
 from eager.ui.components import TextAnchor, _ViewportBox
+from eager.ui.layout import UINode, VBox, WidgetAdapter
+from eager.ui.theme import DEFAULT_THEME, ThemeSpec
 
 logger = logging.getLogger(__name__)
 
@@ -321,6 +323,8 @@ class Screen(_ViewportBox):
         self.labels: list[Label] = []
         self.visible: bool = False
         self.dismissible: bool = True
+        self.theme: ThemeSpec = DEFAULT_THEME
+        self.root_node: UINode | None = None
         self._focused_button_index: int = -1
         self._focused_slider_index: int = -1
         self._dragging_slider: Slider | None = None
@@ -781,20 +785,22 @@ class TitleScreen(Screen):
                 s.advance()
 
         self.buttons.clear()
-        self.add_column(
-            [
-                ("Start Game", start_game),
-                ("Load Game", _show_screen_cb(self, "load")),
-                ("Preferences", _show_screen_cb(self, "preferences")),
-                ("Extras", _show_screen_cb(self, "extras")),
-                ("Quit", lambda: _quit_action(self.session)),
-            ],
-            x=490.0,
-            y0=280.0,
-            step_y=60.0,
-            w=300.0,
-            h=48.0,
+        items = [
+            ("Start Game", start_game),
+            ("Load Game", _show_screen_cb(self, "load")),
+            ("Preferences", _show_screen_cb(self, "preferences")),
+            ("Extras", _show_screen_cb(self, "extras")),
+            ("Quit", lambda: _quit_action(self.session)),
+        ]
+        bw, bh, gap = self.sx(300.0), self.sy(48.0), self.sy(12.0)
+        self.buttons = [Button(Rect(0.0, 0.0, bw, bh), label, cb) for label, cb in items]
+        vbox = VBox(
+            [WidgetAdapter(b, width=bw, height=bh) for b in self.buttons],
+            gap=gap,
+            align="center",
         )
+        vbox.layout(Rect(self.px(490.0), self.py(280.0), bw, len(items) * bh + (len(items) - 1) * gap))
+        self.root_node = vbox
 
     def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
         self.draw_header(
@@ -826,22 +832,24 @@ class GameMenuScreen(Screen):
             )
 
         self.buttons.clear()
-        self.add_column(
-            [
-                ("Resume", _hide_screen_cb(self)),
-                ("Save Game", _show_screen_cb(self, "save")),
-                ("Load Game", _show_screen_cb(self, "load")),
-                ("Dialogue History", _show_screen_cb(self, "history")),
-                ("Preferences", _show_screen_cb(self, "preferences")),
-                ("Main Menu", return_to_title),
-                ("Quit Game", lambda: _quit_action(self.session)),
-            ],
-            x=490.0,
-            y0=175.0,
-            step_y=52.0,
-            w=300.0,
-            h=44.0,
+        items = [
+            ("Resume", _hide_screen_cb(self)),
+            ("Save Game", _show_screen_cb(self, "save")),
+            ("Load Game", _show_screen_cb(self, "load")),
+            ("Dialogue History", _show_screen_cb(self, "history")),
+            ("Preferences", _show_screen_cb(self, "preferences")),
+            ("Main Menu", return_to_title),
+            ("Quit Game", lambda: _quit_action(self.session)),
+        ]
+        bw, bh, gap = self.sx(300.0), self.sy(44.0), self.sy(8.0)
+        self.buttons = [Button(Rect(0.0, 0.0, bw, bh), label, cb) for label, cb in items]
+        vbox = VBox(
+            [WidgetAdapter(b, width=bw, height=bh) for b in self.buttons],
+            gap=gap,
+            align="center",
         )
+        vbox.layout(Rect(self.px(490.0), self.py(175.0), bw, len(items) * bh + (len(items) - 1) * gap))
+        self.root_node = vbox
 
     def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
         self.draw_header(

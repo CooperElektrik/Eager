@@ -1,0 +1,125 @@
+"""Unit tests for the composable UI layout tree and data-driven ThemeSpec."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from eager.core.types import Color, Rect
+from eager.ui.layout import (
+    ButtonNode,
+    EdgeInsets,
+    GridBox,
+    HBox,
+    LabelNode,
+    Padding,
+    Panel,
+    ScrollContainer,
+    VBox,
+)
+from eager.ui.screens import GameMenuScreen, TitleScreen
+from eager.ui.theme import ThemeSpec
+
+
+class _MockBackend:
+    def __init__(self) -> None:
+        self.rects: list[tuple[float, float, float, float]] = []
+        self.texts: list[str] = []
+
+    def draw_rect(
+        self,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        color: Color,
+        *,
+        border_color: Color | None = None,
+        border_width: float = 1.0,
+    ) -> None:
+        self.rects.append((x, y, width, height))
+
+    def draw_text(
+        self,
+        x: float,
+        y: float,
+        text: str,
+        *,
+        font_size: int = 16,
+        color: Color | None = None,
+        anchor_x: str = "left",
+        anchor_y: str = "top",
+    ) -> None:
+        self.texts.append(text)
+
+    def draw_image(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+
+def test_theme_spec_from_dict() -> None:
+    theme = ThemeSpec.from_dict(
+        {
+            "accent_color": "#ff8800",
+            "title_font_size": 42,
+            "gap": 16,
+        }
+    )
+    assert theme.accent_color == Color.from_hex("#ff8800")
+    assert theme.title_font_size == 42
+    assert theme.gap == 16.0
+
+
+def test_vbox_and_hbox_layout() -> None:
+    a = ButtonNode("A", width=100.0, height=40.0)
+    b = ButtonNode("B", width=100.0, flex=1.0)
+    vbox = VBox([a, b], gap=10.0, align="center")
+    vbox.layout(Rect(0.0, 0.0, 200.0, 150.0))
+
+    assert a.rect == Rect(50.0, 0.0, 100.0, 40.0)
+    assert b.rect == Rect(50.0, 50.0, 100.0, 100.0)
+
+    c = LabelNode("L", width=60.0, height=20.0)
+    d = ButtonNode("R", flex=1.0, height=20.0)
+    hbox = HBox([c, d], gap=10.0, align="center")
+    hbox.layout(Rect(0.0, 0.0, 200.0, 40.0))
+    assert c.rect == Rect(0.0, 10.0, 60.0, 20.0)
+    assert d.rect == Rect(70.0, 10.0, 130.0, 20.0)
+
+
+def test_gridbox_padding_panel_and_scroll() -> None:
+    grid = GridBox(
+        [ButtonNode(f"B{i}", height=30.0) for i in range(4)],
+        columns=2,
+        gap_x=10.0,
+        gap_y=10.0,
+        row_height=30.0,
+    )
+    padded = Padding(grid, EdgeInsets.all(10.0))
+    panel = Panel(padded)
+    panel.layout(Rect(0.0, 0.0, 230.0, 100.0))
+    assert grid.children[0].rect == Rect(10.0, 10.0, 100.0, 30.0)
+    assert grid.children[3].rect == Rect(120.0, 50.0, 100.0, 30.0)
+
+    clicked: list[str] = []
+    btn = ButtonNode("Click", action=lambda: clicked.append("ok"), width=100.0, height=40.0)
+    scroll = ScrollContainer(VBox([ButtonNode(f"X{i}", height=50.0) for i in range(5)] + [btn], gap=0.0))
+    scroll.layout(Rect(0.0, 0.0, 200.0, 100.0))
+    assert scroll.max_scroll == 190.0
+    assert scroll.handle_scroll(-2.0) is True
+    assert scroll.scroll_offset == 80.0
+
+    backend = _MockBackend()
+    panel.draw(backend)  # type: ignore[arg-type]
+    scroll.draw(backend)  # type: ignore[arg-type]
+    assert len(backend.rects) > 0
+    assert len(scroll.iter_focusable()) == 6
+
+
+def test_screens_use_vbox_root_node() -> None:
+    title = TitleScreen("My Game")
+    assert title.root_node is not None
+    assert len(title.buttons) == 5
+    assert title.buttons[0].rect.y < title.buttons[1].rect.y
+
+    menu = GameMenuScreen()
+    assert menu.root_node is not None
+    assert len(menu.buttons) == 7
