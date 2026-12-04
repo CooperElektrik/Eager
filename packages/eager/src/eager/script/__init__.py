@@ -34,7 +34,13 @@ from eager.script.ast import (
     ProjectConfig,
 )
 from eager.script.graph import EdgeKind, SceneEdge, SceneGraph, SceneNode, parse_graph, to_graph
-from eager.script.includes import IncludeError, discover_includes, parse_file, resolve_includes
+from eager.script.includes import (
+    IncludeError,
+    discover_includes,
+    iter_ast_includes,
+    parse_file,
+    resolve_includes,
+)
 from eager.script.parser import (
     CHARACTER_PATTERN,
     CHOICE_INLINE_PATTERN,
@@ -113,6 +119,7 @@ __all__ = [
     "ValidationResult",
     "__version__",
     "discover_includes",
+    "iter_ast_includes",
     "parse",
     "parse_file",
     "parse_graph",

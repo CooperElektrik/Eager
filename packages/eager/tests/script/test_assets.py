@@ -246,3 +246,40 @@ Hero: Hello!
 
     assert "bg/interiors/room.png" in resolve_visual_asset_candidates("interiors/room")
     assert "images/ui/badge.png" in resolve_visual_asset_candidates("ui/badge")
+
+
+def test_asset_catalog_scan_and_resolve_video_and_kinds(tmp_path: Path) -> None:
+    import pytest
+
+    from eager.core.assets import AssetCatalog, normalize_background_id
+
+    assert normalize_background_id("forest") == "bg/forest"
+    assert normalize_background_id("bg/forest") == "bg/forest"
+    assert normalize_background_id("backgrounds/forest") == "backgrounds/forest"
+    assert normalize_background_id("interiors/room") == "interiors/room"
+
+    assets_dir = tmp_path / "assets"
+    (assets_dir / "bg").mkdir(parents=True)
+    (assets_dir / "bg" / "park.png").write_bytes(b"png")
+    (assets_dir / "images").mkdir(parents=True)
+    (assets_dir / "images" / "badge.png").write_bytes(b"png")
+    (assets_dir / "characters" / "alice").mkdir(parents=True)
+    (assets_dir / "characters" / "alice" / "happy.png").write_bytes(b"png")
+    (assets_dir / "audio" / "voice").mkdir(parents=True)
+    (assets_dir / "audio" / "voice" / "line1.ogg").write_bytes(b"ogg")
+    (assets_dir / "movies").mkdir(parents=True)
+    (assets_dir / "movies" / "intro.mp4").write_bytes(b"mp4")
+
+    cat = AssetCatalog(assets_dir)
+    inv = cat.scan()
+    assert "park" in inv.backgrounds
+    assert "badge" in inv.images
+    assert "happy" in inv.characters.get("alice", frozenset())
+    assert "line1" in inv.voice
+    assert "intro" in inv.videos
+
+    assert cat.resolve_video("intro") == (assets_dir / "movies" / "intro.mp4").resolve()
+    assert cat.resolve_by_kind("video", "intro") == (assets_dir / "movies" / "intro.mp4").resolve()
+    assert cat.resolve_by_kind("image", "badge") == (assets_dir / "images" / "badge.png").resolve()
+    with pytest.raises(ValueError):
+        cat.resolve_video("../secret")

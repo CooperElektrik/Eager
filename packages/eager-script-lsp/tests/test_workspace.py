@@ -173,3 +173,40 @@ def test_incremental_workspace_index_update_and_remove() -> None:
     ws.remove_document("file:///b.es")
     assert "b" not in ws.labels
     assert "b" not in ws.labels["a"].predecessors
+
+
+def test_workspace_index_incremental_graph_caching(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import eager.script.includes as inc_mod
+
+    (tmp_path / "shared.es").write_text("Narrator: Shared\n", encoding="utf-8")
+    (tmp_path / "main.es").write_text(
+        '## Main --- main\n@include "shared.es"\n', encoding="utf-8"
+    )
+    (tmp_path / "other.es").write_text("## Other --- other\nNarrator: Other\n", encoding="utf-8")
+
+    ws = WorkspaceIndex(tmp_path)
+    ws.initialize()
+    assert ws.merged_graph is not None
+
+    def _forbid_parse(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("includes.parse() should not be called for cached workspace docs")
+
+    monkeypatch.setattr(inc_mod, "parse", _forbid_parse)
+
+    # Updating other.es should not recompute main.es's resolved graph
+    main_uri = (tmp_path / "main.es").as_uri()
+    other_uri = (tmp_path / "other.es").as_uri()
+    shared_uri = (tmp_path / "shared.es").as_uri()
+    prev_main_graph = ws._resolved_doc_graphs[main_uri]
+
+    ws.update_document(other_uri, "## Other --- other\nNarrator: Updated\n")
+    assert ws._resolved_doc_graphs[main_uri] is prev_main_graph
+
+    # Updating shared.es with rebuild_graphs=False defers graph merging until flush_graphs/merged_graph
+    ws.update_document(shared_uri, "Narrator: Shared v2\n", rebuild_graphs=False)
+    assert ws._merged_graph_dirty is True
+    assert main_uri in ws._graph_dirty
+
+    _ = ws.merged_graph
+    assert ws._merged_graph_dirty is False
+    assert ws._resolved_doc_graphs[main_uri] is not prev_main_graph

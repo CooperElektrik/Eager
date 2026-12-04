@@ -78,3 +78,22 @@ def test_to_graph_ignores_parsed_include():
     graph = parse_graph('@include "other.es"\n## Start --- start\nHello\n<<\n')
     assert not any(isinstance(item, ParsedInclude) for item in graph.preamble)
     assert not any(isinstance(item, ParsedInclude) for item in graph.nodes["start"].body)
+
+
+def test_resolve_includes_uses_get_ast_callback(tmp_path: Path):
+    from eager.script import parse, resolve_includes
+
+    sub_file = tmp_path / "sub.es"
+    sub_file.write_text("## Sub --- sub\nNarrator: From disk\n", encoding="utf-8")
+    main_items = parse('@include "sub.es"\n## Main --- main\n> sub\n')
+
+    calls: list[Path] = []
+    cached_sub = parse("## Sub --- sub\nNarrator: From cache\n")
+
+    def get_ast(p: Path):
+        calls.append(p)
+        return cached_sub
+
+    resolved = resolve_includes(main_items, tmp_path, get_ast=get_ast)
+    assert calls == [sub_file.resolve()]
+    assert any(isinstance(it, ParsedDialogue) and it.text == "From cache" for it in resolved)

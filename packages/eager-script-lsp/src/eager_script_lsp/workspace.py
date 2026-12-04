@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
-from collections.abc import Callable
+from collections import defaultdict, deque
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from eager.core.assets import AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, AssetCatalog
+from eager.core.assets import AssetCatalog
 from eager.core.types import CHARACTER_KNOWN_KEYS
 from eager.script import (
     EagerScriptError,
@@ -23,6 +23,8 @@ from eager.script import (
     ParsedNarration,
     ProjectConfig,
     SceneGraph,
+    iter_ast_includes,
+    parse,
     parse_with_tokens,
     resolve_includes,
     to_graph,
@@ -49,12 +51,6 @@ __all__ = [
     "uri_to_path",
 ]
 _NON_EXPR_CHAR_KEYS = CHARACTER_KNOWN_KEYS | {"pos", "position", "voice", "name"}
-_ASSET_PREFIX_MAP = {
-    "background": ("bg",),
-    "image": ("image", "bg"),
-    "voice": ("voice",),
-    "audio": ("audio",),
-}
 _LABEL_REF_KINDS = frozenset({"jump_target", "call_target", "choice_target", "label_ref"})
 _MAX_SYNTAX_ERRORS = 30
 
@@ -333,42 +329,14 @@ class AssetIndex:
     def scan_assets(self, asset_dir: Path) -> None:
         self.clear()
         self.catalog = AssetCatalog(asset_dir)
-        self.catalog._ensure_index()
-        if not asset_dir.is_dir():
-            return
-        img_exts, aud_exts = set(IMAGE_EXTENSIONS) - {""}, set(AUDIO_EXTENSIONS) - {""}
-        for p in sorted(asset_dir.rglob("*")):
-            if not p.is_file() or p.name.startswith("."):
-                continue
-            rel = p.relative_to(asset_dir).as_posix()
-            self.raw_files[rel] = p
-            ext, parts = p.suffix.lower(), Path(rel).parts
-            stem_rel = Path(rel).with_suffix("").as_posix()
-            if ext in img_exts:
-                if parts[0] in ("bg", "backgrounds"):
-                    self.backgrounds.append(
-                        stem_rel.split("/", 1)[1] if "/" in stem_rel else stem_rel
-                    )
-                elif parts[0] == "characters":
-                    if len(parts) >= 3:
-                        cid, expr = parts[1].lower(), Path(parts[2]).stem.lower()
-                        self.characters[cid].add(expr)
-                        self.file_paths[f"char:{cid}/{expr}"] = p
-                    elif len(parts) == 2 and "_" in Path(parts[1]).stem:
-                        cid, expr = Path(parts[1]).stem.split("_", 1)
-                        self.characters[cid.lower()].add(expr.lower())
-                        self.file_paths[f"char:{cid.lower()}/{expr.lower()}"] = p
-                else:
-                    self.images.append(stem_rel.removeprefix("images/"))
-            elif ext in aud_exts:
-                if parts[0] == "voice" or (
-                    len(parts) >= 2 and parts[0] == "audio" and parts[1] == "voice"
-                ):
-                    self.voice.extend(
-                        (stem_rel.split("voice/", 1)[1] if "voice/" in stem_rel else stem_rel, rel)
-                    )
-                else:
-                    self.audio.append(stem_rel.removeprefix("audio/"))
+        inv = self.catalog.scan()
+        self.backgrounds = list(inv.backgrounds)
+        self.images = list(inv.images)
+        self.audio = list(inv.audio)
+        self.voice = list(inv.voice)
+        self.raw_files = dict(inv.raw_files)
+        self.file_paths = dict(inv.file_paths)
+        self.characters = defaultdict(set, {k: set(v) for k, v in inv.characters.items()})
 
     def resolve_asset_path(
         self, kind: str | None, identifier: str, *, character: str = ""
@@ -376,32 +344,9 @@ class AssetIndex:
         if not identifier:
             return None
         try:
-            if (
-                hit := self.catalog.resolve_by_kind(kind, identifier, character=character)
-            ) is not None:
-                return hit
+            return self.catalog.resolve_by_kind(kind, identifier, character=character)
         except ValueError:
             return None
-        if kind == "character":
-            cid = character.strip().lower()
-            for ext in IMAGE_EXTENSIONS:
-                for p in (
-                    f"{cid}/{identifier}{ext}",
-                    f"{cid}_{identifier}{ext}",
-                    f"characters/{cid}/{identifier}{ext}",
-                    f"characters/{cid}_{identifier}{ext}",
-                ):
-                    if p in self.raw_files:
-                        return self.raw_files[p]
-            return None
-        exts = AUDIO_EXTENSIONS if kind in ("audio", "voice") else IMAGE_EXTENSIONS
-        for pre in ("", *_ASSET_PREFIX_MAP.get(kind or "", ())):
-            for ext in exts:
-                if (
-                    k := (f"{pre}/{identifier}{ext}" if pre else f"{identifier}{ext}")
-                ) in self.raw_files:
-                    return self.raw_files[k]
-        return None
 
 
 @dataclass
@@ -517,9 +462,38 @@ class WorkspaceIndex:
         self.variables: dict[str, VariableSymbol] = {}
         self.references: dict[str, list[tuple[str, Range]]] = defaultdict(list)
         self.asset_index = AssetIndex()
-        self.merged_graph: SceneGraph | None = None
-        self.merge_errors: list[str] = []
+        self._path_to_uri: dict[Path, str] = {}
+        self._include_deps: dict[str, set[str]] = {}
+        self._reverse_include_deps: dict[str, set[str]] = defaultdict(set)
+        self._resolved_doc_graphs: dict[str, SceneGraph] = {}
+        self._doc_included_paths: dict[str, set[Path]] = {}
+        self._doc_merge_errors: dict[str, list[str]] = {}
+        self._graph_dirty: set[str] = set()
+        self._merged_graph: SceneGraph | None = None
+        self._merge_errors: list[str] = []
+        self._merged_graph_dirty: bool = False
         self._refresh_config()
+
+    @property
+    def merged_graph(self) -> SceneGraph | None:
+        if self._merged_graph_dirty:
+            self.flush_graphs()
+        return self._merged_graph
+
+    @merged_graph.setter
+    def merged_graph(self, value: SceneGraph | None) -> None:
+        self._merged_graph = value
+        self._merged_graph_dirty = False
+
+    @property
+    def merge_errors(self) -> list[str]:
+        if self._merged_graph_dirty:
+            self.flush_graphs()
+        return self._merge_errors
+
+    @merge_errors.setter
+    def merge_errors(self, value: list[str]) -> None:
+        self._merge_errors = value
 
     def initialize(self, root_path: Path | str | None = None) -> None:
         if root_path is not None:
@@ -585,45 +559,98 @@ class WorkspaceIndex:
                 pass
         self._rebuild_index()
 
-    def update_document(self, uri: str, text: str, *, rebuild: bool = True) -> ScriptDocument:
+    def _extract_doc_include_uris(self, uri: str, doc: ScriptDocument) -> set[str]:
+        doc_path = uri_to_path(uri).resolve()
+        root_dir = self.root_path.resolve() if self.root_path is not None else doc_path.parent
+        targets: set[str] = set()
+        for inc in iter_ast_includes(doc.ast_items):
+            cand = (doc_path.parent / inc.path).resolve()
+            if cand.is_relative_to(root_dir):
+                targets.add(normalize_uri(path_to_uri(cand)))
+        return targets
+
+    def _collect_dependents(self, uri: str) -> set[str]:
+        visited: set[str] = set()
+        queue: deque[str] = deque([uri])
+        while queue:
+            cur = queue.popleft()
+            if cur in visited:
+                continue
+            visited.add(cur)
+            for dep in self._reverse_include_deps.get(cur, ()):
+                if dep not in visited:
+                    queue.append(dep)
+        return {u for u in visited if u in self.documents}
+
+    def _update_include_edges(self, uri: str, doc: ScriptDocument) -> set[str]:
+        for old_target in self._include_deps.pop(uri, ()):
+            self._reverse_include_deps[old_target].discard(uri)
+        new_targets = self._extract_doc_include_uris(uri, doc)
+        self._include_deps[uri] = new_targets
+        for target in new_targets:
+            self._reverse_include_deps[target].add(uri)
+        return self._collect_dependents(uri)
+
+    def update_document(
+        self, uri: str, text: str, *, rebuild: bool = True, rebuild_graphs: bool = True
+    ) -> ScriptDocument:
         norm = normalize_uri(uri)
         if self._is_excluded_uri(norm):
             return self.documents.get(norm, ScriptDocument(norm, text))
         doc = ScriptDocument(norm, text)
         self.documents[norm] = doc
         self._doc_symbols[norm] = _extract_doc_symbols(norm, doc)
+        self._path_to_uri[uri_to_path(norm).resolve()] = norm
+        affected = self._update_include_edges(norm, doc)
+        self._graph_dirty.update(affected)
+        self._merged_graph_dirty = True
         if rebuild:
-            self._rebuild_index()
+            if rebuild_graphs:
+                self.flush_graphs()
+            self._rebuild_symbols()
         return doc
 
     def remove_document(self, uri: str) -> None:
         norm = normalize_uri(uri)
+        affected = self._collect_dependents(norm)
         self.documents.pop(norm, None)
         self._doc_symbols.pop(norm, None)
-        self._rebuild_index()
+        self._resolved_doc_graphs.pop(norm, None)
+        self._doc_included_paths.pop(norm, None)
+        self._doc_merge_errors.pop(norm, None)
+        self._graph_dirty.discard(norm)
+        self._path_to_uri.pop(uri_to_path(norm).resolve(), None)
+        for old_target in self._include_deps.pop(norm, ()):
+            self._reverse_include_deps[old_target].discard(norm)
+        self._reverse_include_deps.pop(norm, None)
+        self._graph_dirty.update(u for u in affected if u != norm and u in self.documents)
+        self._merged_graph_dirty = True
+        self.flush_graphs()
+        self._rebuild_symbols()
 
     def get_document(self, uri: str) -> ScriptDocument | None:
         return self.documents.get(normalize_uri(uri))
 
-    def _rebuild_index(self) -> None:
-        self.labels.clear()
-        self.characters.clear()
-        self.variables.clear()
-        self.references.clear()
-        self.merge_errors.clear()
-
-        path_to_doc = {uri_to_path(uri).resolve(): doc for uri, doc in self.documents.items()}
+    def flush_graphs(self) -> None:
+        if not self._graph_dirty and not self._merged_graph_dirty:
+            return
         root_dir = self.root_path.resolve() if self.root_path is not None else None
 
-        def _read_doc_or_disk(path: Path) -> str:
+        def _get_ast(path: Path) -> Sequence[ParsedItem]:
             resolved = path.resolve()
-            if resolved in path_to_doc:
-                return path_to_doc[resolved].text
-            return resolved.read_text(encoding="utf-8")
+            if (u := self._path_to_uri.get(resolved)) is not None and (
+                d := self.documents.get(u)
+            ) is not None:
+                return d.ast_items
+            return parse(resolved.read_text(encoding="utf-8"), recovery=True)
 
-        included_paths: set[Path] = set()
-        resolved_doc_graphs: dict[str, SceneGraph] = {}
-        for uri, doc in self.documents.items():
+        for uri in list(self._graph_dirty):
+            self._graph_dirty.discard(uri)
+            if (doc := self.documents.get(uri)) is None:
+                continue
+            self._doc_merge_errors[uri] = []
+            doc_inc: set[Path] = set()
+            self._doc_included_paths[uri] = doc_inc
             doc_path = uri_to_path(uri).resolve()
             if doc.ast_items:
                 try:
@@ -632,31 +659,54 @@ class WorkspaceIndex:
                         doc_path.parent,
                         visited={doc_path},
                         root_dir=root_dir or doc_path.parent,
-                        included_paths=included_paths,
-                        read_file=_read_doc_or_disk,
+                        included_paths=doc_inc,
+                        get_ast=_get_ast,
                     )
-                    resolved_doc_graphs[uri] = to_graph(resolved_items)
+                    self._resolved_doc_graphs[uri] = to_graph(resolved_items)
                 except (IncludeError, EagerScriptError, OSError, ValueError) as exc:
-                    self.merge_errors.append(str(exc))
+                    self._doc_merge_errors[uri] = [str(exc)]
                     if doc.scene_graph is not None:
-                        resolved_doc_graphs[uri] = doc.scene_graph
+                        self._resolved_doc_graphs[uri] = doc.scene_graph
+                    else:
+                        self._resolved_doc_graphs.pop(uri, None)
+            else:
+                self._resolved_doc_graphs.pop(uri, None)
+
+        self._merge_errors = [
+            err for uri in self.documents for err in self._doc_merge_errors.get(uri, ())
+        ]
+        included_paths: set[Path] = set()
+        for inc_set in self._doc_included_paths.values():
+            included_paths.update(inc_set)
 
         valid_graphs = [
-            resolved_doc_graphs[uri]
+            self._resolved_doc_graphs[uri]
             for uri in self.documents
-            if uri_to_path(uri).resolve() not in included_paths and uri in resolved_doc_graphs
+            if uri_to_path(uri).resolve() not in included_paths
+            and uri in self._resolved_doc_graphs
         ]
         entry_uri: str | None = None
         if self.root_path is not None and getattr(self.config, "entry_script", None):
             entry_uri = normalize_uri(
                 path_to_uri((self.root_path / self.config.entry_script).resolve())
             )
-        if entry_uri and entry_uri in resolved_doc_graphs:
-            self.merged_graph = resolved_doc_graphs[entry_uri]
+        if entry_uri and entry_uri in self._resolved_doc_graphs:
+            self._merged_graph = self._resolved_doc_graphs[entry_uri]
         elif valid_graphs:
-            self.merged_graph = valid_graphs[0]
+            self._merged_graph = valid_graphs[0]
         else:
-            self.merged_graph = None
+            self._merged_graph = None
+        self._merged_graph_dirty = False
+
+    def _rebuild_index(self) -> None:
+        self.flush_graphs()
+        self._rebuild_symbols()
+
+    def _rebuild_symbols(self) -> None:
+        self.labels.clear()
+        self.characters.clear()
+        self.variables.clear()
+        self.references.clear()
 
         for uri, doc in self.documents.items():
             if (ds := self._doc_symbols.get(uri)) is None:

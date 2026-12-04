@@ -77,6 +77,7 @@ def create_server() -> EagerLanguageServer:
         *,
         all_docs: bool = True,
         check_assets: bool = True,
+        rebuild_graphs: bool = True,
     ) -> None:
         try:
             text = server.workspace.get_text_document(uri).source
@@ -84,7 +85,7 @@ def create_server() -> EagerLanguageServer:
             if fallback_text is None:
                 return
             text = fallback_text
-        server.workspace_index.update_document(uri, text)
+        server.workspace_index.update_document(uri, text, rebuild_graphs=rebuild_graphs)
         if all_docs:
             _validate_all()
         else:
@@ -120,7 +121,13 @@ def create_server() -> EagerLanguageServer:
             if params.content_changes and getattr(params.content_changes[-1], "range", None) is None
             else None
         )
-        _sync_and_validate(params.text_document.uri, fb, all_docs=False, check_assets=False)
+        _sync_and_validate(
+            params.text_document.uri,
+            fb,
+            all_docs=False,
+            check_assets=False,
+            rebuild_graphs=False,
+        )
 
     @server.feature(types.TEXT_DOCUMENT_DID_SAVE)
     def on_did_save(params: types.DidSaveTextDocumentParams) -> None:

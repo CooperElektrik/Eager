@@ -25,7 +25,7 @@ except ImportError as err:
     raise ImportError(msg) from err
 
 from eager.backends.types import Renderer, RenderItem
-from eager.core.assets import AssetCatalog, validate_asset_path
+from eager.core.assets import AssetCatalog
 from eager.core.layout import LayoutResolver, ViewportTransform
 from eager.core.storage import EMPTY_PNG_1X1
 from eager.core.types import BLACK, WHITE, Anchor, AssetSecurityError, Color, RenderError, ScaleMode
@@ -127,6 +127,9 @@ class PygletAssetResolver:
         if (ext_path := self._external_paths.get(asset_id)) is not None and ext_path.is_file():
             return ext_path
         return self._catalog.resolve_visual(asset_id, error_cls=AssetSecurityError)
+
+    def resolve_video(self, asset_id: str) -> Path | None:
+        return self._catalog.resolve_video(asset_id, error_cls=AssetSecurityError)
 
     def get_texture(
         self, asset_id: str, default_width: int = 400, default_height: int = 800
@@ -495,17 +498,12 @@ class PygletRenderer(Renderer):
             return Path(asset_id) if Path(asset_id).is_file() else None
         if (base := getattr(self.asset_resolver, "asset_dir", None)) is None:
             return None
-        for prefix in ("", "video/", "movies/"):
-            for ext in ("", ".mp4", ".webm", ".mkv", ".mov", ".avi"):
-                try:
-                    cand = validate_asset_path(
-                        base, f"{prefix}{asset_id}{ext}", asset_id, error_cls=AssetSecurityError
-                    )
-                except AssetSecurityError:
-                    continue
-                if cand.is_file():
-                    return cand
-        return None
+        try:
+            if hasattr(self.asset_resolver, "resolve_video"):
+                return self.asset_resolver.resolve_video(asset_id)
+            return AssetCatalog(base).resolve_video(asset_id, error_cls=AssetSecurityError)
+        except AssetSecurityError:
+            return None
 
     def play_video(self, asset_id: str, *, skippable: bool = True) -> bool:
         self.stop_video()

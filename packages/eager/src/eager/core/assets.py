@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
 __all__ = [  # noqa: RUF022
     "AUDIO_EXTENSIONS",
     "AssetCatalog",
+    "AssetInventory",
     "AssetKind",
     "AssetReference",
     "IMAGE_EXTENSIONS",
     "VIDEO_EXTENSIONS",
+    "normalize_background_id",
     "resolve_candidate_paths",
     "resolve_visual_asset_candidates",
     "validate_asset_path",
@@ -27,6 +30,15 @@ AUDIO_CHANNEL_ALIASES: dict[str, str] = {"bgm": "music", "sfx": "sound"}
 def normalize_audio_channel(channel: str) -> str:
     """Normalize audio channel aliases (e.g. 'bgm' -> 'music', 'sfx' -> 'sound')."""
     return AUDIO_CHANNEL_ALIASES.get(lowered := channel.strip().lower(), lowered)
+
+
+def normalize_background_id(asset_id: str) -> str:
+    """Normalize a background asset ID to include the 'bg/' prefix when unqualified."""
+    return (
+        f"bg/{asset_id}"
+        if "/" not in asset_id and not asset_id.startswith(("bg/", "backgrounds/"))
+        else asset_id
+    )
 
 
 class AssetKind(str, Enum):
@@ -142,14 +154,18 @@ def resolve_candidate_paths(
     return list(dict.fromkeys(cands))
 
 
-def _find_asset_file(base_dir: Path, candidates: list[str]) -> Path | None:
-    for cand in candidates:
-        try:
-            if (cand_path := validate_asset_path(base_dir, cand, cand)).is_file():
-                return cand_path
-        except ValueError:
-            continue
-    return None
+@dataclass(frozen=True, slots=True)
+class AssetInventory:
+    """Categorized inventory of assets discovered under an asset directory."""
+
+    backgrounds: tuple[str, ...] = ()
+    images: tuple[str, ...] = ()
+    audio: tuple[str, ...] = ()
+    voice: tuple[str, ...] = ()
+    videos: tuple[str, ...] = ()
+    characters: dict[str, frozenset[str]] = field(default_factory=dict)
+    raw_files: dict[str, Path] = field(default_factory=dict)
+    file_paths: dict[str, Path] = field(default_factory=dict)
 
 
 def validate_asset_path(
@@ -195,26 +211,97 @@ class AssetCatalog:
     def __init__(self, asset_dir: str | Path | None = None) -> None:
         self.asset_dir: Path | None = Path(asset_dir).resolve() if asset_dir is not None else None
         self._index: dict[str, Path] | None = None
+        self._raw_files: dict[str, Path] | None = None
+        self._inventory: AssetInventory | None = None
 
     def invalidate(self) -> None:
-        """Clear the cached directory index."""
+        """Clear the cached directory index and inventory."""
         self._index = None
+        self._raw_files = None
+        self._inventory = None
 
     def _ensure_index(self) -> dict[str, Path]:
         if self._index is not None:
             return self._index
         idx: dict[str, Path] = {}
+        raw: dict[str, Path] = {}
         if self.asset_dir is not None and self.asset_dir.is_dir():
             for p in self.asset_dir.rglob("*"):
                 if p.is_file() and not p.name.startswith("."):
                     try:
                         rel = p.relative_to(self.asset_dir).as_posix()
+                        raw[rel] = p
                         idx[rel] = p
                         idx.setdefault(rel.lower(), p)
                     except ValueError:
                         pass
+        self._raw_files = raw
         self._index = idx
         return idx
+
+    def scan(self) -> AssetInventory:
+        """Scan *asset_dir* and return a categorized, cached :class:`AssetInventory`."""
+        if self._inventory is not None:
+            return self._inventory
+        self._ensure_index()
+        raw = self._raw_files or {}
+        img_exts = set(IMAGE_EXTENSIONS) - {""}
+        aud_exts = set(AUDIO_EXTENSIONS) - {""}
+        vid_exts = set(VIDEO_EXTENSIONS) - {""}
+
+        backgrounds: list[str] = []
+        images: list[str] = []
+        audio: list[str] = []
+        voice: list[str] = []
+        videos: list[str] = []
+        characters: dict[str, set[str]] = defaultdict(set)
+        file_paths: dict[str, Path] = {}
+
+        for rel, p in sorted(raw.items()):
+            ext, parts = p.suffix.lower(), Path(rel).parts
+            stem_rel = Path(rel).with_suffix("").as_posix()
+            if ext in img_exts:
+                if parts[0] in ("bg", "backgrounds"):
+                    backgrounds.append(stem_rel.split("/", 1)[1] if "/" in stem_rel else stem_rel)
+                elif parts[0] == "characters":
+                    if len(parts) >= 3:
+                        cid, expr = parts[1].lower(), Path(parts[2]).stem.lower()
+                        characters[cid].add(expr)
+                        file_paths[f"char:{cid}/{expr}"] = p
+                    elif len(parts) == 2 and "_" in Path(parts[1]).stem:
+                        cid, expr = Path(parts[1]).stem.split("_", 1)
+                        characters[cid.lower()].add(expr.lower())
+                        file_paths[f"char:{cid.lower()}/{expr.lower()}"] = p
+                else:
+                    images.append(stem_rel.removeprefix("images/"))
+            elif ext in aud_exts:
+                if parts[0] == "voice" or (
+                    len(parts) >= 2 and parts[0] == "audio" and parts[1] == "voice"
+                ):
+                    voice.extend(
+                        (stem_rel.split("voice/", 1)[1] if "voice/" in stem_rel else stem_rel, rel)
+                    )
+                else:
+                    audio.append(stem_rel.removeprefix("audio/"))
+            elif ext in vid_exts:
+                vid_id = stem_rel
+                for pre in ("video/", "videos/", "movies/"):
+                    if vid_id.startswith(pre):
+                        vid_id = vid_id.removeprefix(pre)
+                        break
+                videos.append(vid_id)
+
+        self._inventory = AssetInventory(
+            backgrounds=tuple(backgrounds),
+            images=tuple(images),
+            audio=tuple(audio),
+            voice=tuple(voice),
+            videos=tuple(videos),
+            characters={k: frozenset(v) for k, v in characters.items()},
+            raw_files=dict(raw),
+            file_paths=file_paths,
+        )
+        return self._inventory
 
     def resolve_candidates(
         self,
@@ -258,7 +345,7 @@ class AssetCatalog:
         cands = [
             f"{p}{ext}"
             for ext in VIDEO_EXTENSIONS
-            for p in (asset_id, f"video/{asset_id}", f"videos/{asset_id}")
+            for p in (asset_id, f"video/{asset_id}", f"videos/{asset_id}", f"movies/{asset_id}")
         ]
         return self.resolve_candidates(cands, asset_id, error_cls=error_cls)
 
@@ -266,6 +353,8 @@ class AssetCatalog:
         self, kind: str | None, identifier: str, *, character: str = ""
     ) -> Path | None:
         """Resolve an asset by kind string (used by LSP and asset checkers)."""
+        if not identifier:
+            return None
         if kind == "character":
             cid = character.strip().lower()
             expr = identifier.strip().lower()
@@ -277,11 +366,26 @@ class AssetCatalog:
                 expression=expr,
             )
             return self.resolve_candidates(resolve_candidate_paths(ref), identifier)
-        if kind in ("background", "image"):
-            ak = AssetKind.BACKGROUND if kind == "background" else AssetKind.IMAGE
+        if kind == "background":
             return self.resolve_candidates(
-                resolve_candidate_paths(AssetReference(ak, identifier, 0)), identifier
+                resolve_candidate_paths(AssetReference(AssetKind.BACKGROUND, identifier, 0)),
+                identifier,
             )
+        if kind == "image":
+            cands = list(
+                dict.fromkeys(
+                    [
+                        *resolve_candidate_paths(AssetReference(AssetKind.IMAGE, identifier, 0)),
+                        *(f"image/{identifier}{ext}" for ext in IMAGE_EXTENSIONS),
+                        *resolve_candidate_paths(
+                            AssetReference(AssetKind.BACKGROUND, identifier, 0)
+                        ),
+                    ]
+                )
+            )
+            return self.resolve_candidates(cands, identifier)
         if kind in ("audio", "voice"):
             return self.resolve_audio(identifier, channel="voice" if kind == "voice" else "audio")
+        if kind == "video":
+            return self.resolve_video(identifier)
         return self.resolve_visual(identifier)

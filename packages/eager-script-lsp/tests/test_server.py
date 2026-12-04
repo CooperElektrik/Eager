@@ -105,3 +105,44 @@ def test_did_close_untracked_document_publishes_empty_diagnostics(tmp_path: Path
     matching = [p for p in published_diags if p.uri == deleted_uri]
     assert len(matching) > 0
     assert len(matching[0].diagnostics) == 0
+
+
+def test_did_change_defers_graph_merge_until_did_save(tmp_path: Path) -> None:
+    s = create_server()
+    gen = s.protocol.lsp_initialize(
+        types.InitializeParams(capabilities=types.ClientCapabilities(), root_uri=tmp_path.as_uri())
+    )
+    try:
+        func, args, kwargs = next(gen)
+        gen.send(func(*args, **(kwargs or {})))
+    except StopIteration:
+        pass
+    s.protocol.lsp_initialized(types.InitializedParams())
+    uri = (tmp_path / "scene.es").as_uri()
+    s.workspace.put_text_document(
+        types.TextDocumentItem(
+            uri=uri,
+            language_id="eager-script",
+            version=1,
+            text="## Start --- start\nNarrator: Hi\n",
+        )
+    )
+    s.workspace_index.update_document(uri, "## Start --- start\nNarrator: Hi\n")
+    assert s.workspace_index._merged_graph_dirty is False
+
+    did_change = s.protocol.fm.features[types.TEXT_DOCUMENT_DID_CHANGE]
+    did_change(
+        types.DidChangeTextDocumentParams(
+            text_document=types.VersionedTextDocumentIdentifier(uri=uri, version=2),
+            content_changes=[
+                types.TextDocumentContentChangeWholeDocument(
+                    text="## Start --- start\nNarrator: Edited\n"
+                )
+            ],
+        )
+    )
+    assert s.workspace_index._merged_graph_dirty is True
+
+    did_save = s.protocol.fm.features[types.TEXT_DOCUMENT_DID_SAVE]
+    did_save(types.DidSaveTextDocumentParams(text_document=types.TextDocumentIdentifier(uri=uri)))
+    assert s.workspace_index._merged_graph_dirty is False

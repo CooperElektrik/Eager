@@ -13,7 +13,6 @@ from eager.core.assets import (
     AssetCatalog,
     AssetKind,
     AssetReference,
-    _find_asset_file,
     normalize_audio_channel,
     resolve_candidate_paths,
 )
@@ -265,15 +264,13 @@ def check_assets(
                 )
             )
         return AssetCheckReport(len(references), 0, tuple(missing), ())
+    active_catalog = catalog if catalog is not None else AssetCatalog(path_asset_dir)
     for ref in references:
         cands = resolve_candidate_paths(ref, char_configs)
-        if catalog is not None:
-            try:
-                found = catalog.resolve_candidates(cands, ref.identifier, index_only=True)
-            except ValueError:
-                found = None
-        else:
-            found = _find_asset_file(path_asset_dir, cands)
+        try:
+            found = active_catalog.resolve_candidates(cands, ref.identifier, index_only=True)
+        except ValueError:
+            found = None
         if found is not None:
             resolved_count += 1
             used_files.add(found.resolve())
@@ -288,16 +285,8 @@ def check_assets(
     unused_list: list[str] = []
     if check_unused:
         known_ext = (set(IMAGE_EXTENSIONS) | set(AUDIO_EXTENSIONS)) - {""}
-        for f in path_asset_dir.rglob("*"):
-            if (
-                f.is_file()
-                and not f.name.startswith(".")
-                and f.suffix.lower() in known_ext
-                and f.resolve() not in used_files
-            ):
-                try:
-                    unused_list.append(str(f.relative_to(path_asset_dir)))
-                except ValueError:
-                    pass
+        for rel, f in active_catalog.scan().raw_files.items():
+            if f.suffix.lower() in known_ext and f.resolve() not in used_files:
+                unused_list.append(rel)
         unused_list.sort()
     return AssetCheckReport(len(references), resolved_count, tuple(missing), tuple(unused_list))

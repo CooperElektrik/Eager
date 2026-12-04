@@ -12,7 +12,7 @@ from eager.script.ast import EagerScriptError, ParsedChoiceSet, ParsedInclude, P
 from eager.script.parser import parse
 
 logger = logging.getLogger(__name__)
-__all__ = ["IncludeError", "discover_includes", "parse_file", "resolve_includes"]
+__all__ = ["IncludeError", "discover_includes", "iter_ast_includes", "parse_file", "resolve_includes"]
 
 
 class IncludeError(EagerScriptError):
@@ -47,6 +47,7 @@ def resolve_includes(
     root_dir: Path | str | None = None,
     included_paths: set[Path] | None = None,
     read_file: Callable[[Path], str] | None = None,
+    get_ast: Callable[[Path], Sequence[ParsedItem]] | None = None,
 ) -> list[ParsedItem]:
     """Recursively resolve ParsedInclude items by parsing target files and inlining their AST items."""
     base_path = Path(base_dir).resolve()
@@ -61,14 +62,16 @@ def resolve_includes(
             assert target is not None
             if included_paths is not None:
                 included_paths.add(target)
+            target_items = get_ast(target) if get_ast is not None else parse(reader(target))
             resolved.extend(
                 resolve_includes(
-                    parse(reader(target)),
+                    target_items,
                     target.parent,
                     visited=visited | {target},
                     root_dir=root_path,
                     included_paths=included_paths,
                     read_file=reader,
+                    get_ast=get_ast,
                 )
             )
         elif isinstance(item, ParsedChoiceSet):
@@ -83,6 +86,7 @@ def resolve_includes(
                             root_dir=root_path,
                             included_paths=included_paths,
                             read_file=reader,
+                            get_ast=get_ast,
                         )
                     ),
                 )
@@ -100,7 +104,7 @@ def resolve_includes(
     return resolved
 
 
-def _iter_ast_includes(items: Sequence[ParsedItem]) -> list[ParsedInclude]:
+def iter_ast_includes(items: Sequence[ParsedItem]) -> list[ParsedInclude]:
     found: list[ParsedInclude] = []
     for item in items:
         if isinstance(item, ParsedInclude):
@@ -108,8 +112,11 @@ def _iter_ast_includes(items: Sequence[ParsedItem]) -> list[ParsedInclude]:
         elif isinstance(item, ParsedChoiceSet):
             for opt in item.options:
                 if opt.body:
-                    found.extend(_iter_ast_includes(opt.body))
+                    found.extend(iter_ast_includes(opt.body))
     return found
+
+
+_iter_ast_includes = iter_ast_includes
 
 
 def discover_includes(

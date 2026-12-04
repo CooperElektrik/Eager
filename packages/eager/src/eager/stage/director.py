@@ -6,6 +6,7 @@ import logging
 from collections.abc import Callable
 from typing import Any, ClassVar, Protocol, overload
 
+from eager.core.assets import normalize_background_id
 from eager.core.audio import AudioMixer
 from eager.core.events import (
     AppendEvent,
@@ -179,12 +180,11 @@ class StageDirector:
     def register_scene_bg(
         self, scene_id: str, asset_id: str, *, transition: str = "crossfade", duration: float = 0.5
     ) -> None:
-        norm = (
-            f"bg/{asset_id}"
-            if "/" not in asset_id and not asset_id.startswith(("bg/", "backgrounds/"))
-            else asset_id
+        self.scene_backgrounds[scene_id] = (
+            normalize_background_id(asset_id),
+            transition,
+            duration,
         )
-        self.scene_backgrounds[scene_id] = (norm, transition, duration)
 
     def bind(self, dispatcher: _EventDispatcherLike) -> None:
         """Register hook handlers and event listeners on an Eager EventDispatcher."""
@@ -252,9 +252,7 @@ class StageDirector:
         parsed = parse_hook_args(args)
         if not parsed.positional:
             return
-        asset_id = parsed.positional[0]
-        if "/" not in asset_id:
-            asset_id = f"bg/{asset_id}"
+        asset_id = normalize_background_id(parsed.positional[0])
         trans = parsed.with_ or parsed.get_str("transition", "cut") or "cut"
         self.compositor.set_background(
             asset_id=asset_id,
