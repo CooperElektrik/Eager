@@ -13,7 +13,70 @@ from eager.core.storage import dc_to_dict
 from eager.core.types import BLACK, WHITE, Anchor, Color, TransitionKind, Vec2
 
 logger = logging.getLogger(__name__)
-__all__ = ["ElementState", "Layer", "Stage", "StageCompositor", "StageElement"]
+__all__ = [
+    "ClearLayer",
+    "CompletionAction",
+    "ElementState",
+    "Layer",
+    "PromoteBackground",
+    "RemoveElement",
+    "Stage",
+    "StageCompositor",
+    "StageElement",
+]
+
+
+class CompletionAction:
+    """Declarative stage mutation executed when a tween finishes or is flushed for snapshot."""
+
+    def apply(self, stage: Stage) -> None:
+        raise NotImplementedError
+
+
+@dataclass(frozen=True, slots=True)
+class PromoteBackground(CompletionAction):
+    """Promote incoming background element to main background and clear older elements."""
+
+    layer_name: str = "background"
+    incoming_id: str = "bg_incoming"
+    main_id: str = "bg_main"
+
+    def apply(self, stage: Stage) -> None:
+        if (layer := stage.get_layer(self.layer_name)) is None:
+            return
+        if (inc := layer.get_element(self.incoming_id)) is None:
+            return
+        layer.clear()
+        inc.element_id = self.main_id
+        inc.state.z_index = 0
+        inc.state.opacity = 1.0
+        inc.state.position = Vec2(0.0, 0.0)
+        inc.state.anchor = Anchor.TOP_LEFT
+        inc.state.scale = Vec2(1.0, 1.0)
+        layer.add_element(inc)
+
+
+@dataclass(frozen=True, slots=True)
+class ClearLayer(CompletionAction):
+    """Remove all elements from a stage layer."""
+
+    layer_name: str
+
+    def apply(self, stage: Stage) -> None:
+        if (layer := stage.get_layer(self.layer_name)) is not None:
+            layer.clear()
+
+
+@dataclass(frozen=True, slots=True)
+class RemoveElement(CompletionAction):
+    """Remove a single element from a stage layer."""
+
+    layer_name: str
+    element_id: str
+
+    def apply(self, stage: Stage) -> None:
+        if (layer := stage.get_layer(self.layer_name)) is not None:
+            layer.remove_element(self.element_id)
 
 _SLIDE_VECTORS: dict[TransitionKind, tuple[float, float]] = {
     TransitionKind.SLIDE_LEFT: (1.0, 0.0),
@@ -63,6 +126,27 @@ class StageCompositor:
         self.timeline.cancel_tweens_for(layer)
         for elem in list(layer.elements.values()):
             self.timeline.cancel_tweens_for(elem.state)
+
+    def _add_stage_tween(
+        self,
+        target: Any,
+        property_name: str,
+        end_value: Any,
+        *,
+        duration: float,
+        easing: Any = None,
+        action: CompletionAction | None = None,
+    ) -> None:
+        on_done = (lambda a=action: a.apply(self.stage)) if action is not None else None
+        self.timeline.add_tween(
+            target,
+            property_name,
+            end_value,
+            duration=duration,
+            easing=easing or get_easing("linear"),
+            on_complete=on_done,
+            metadata=action,
+        )
 
     def set_camera(
         self,
@@ -168,61 +252,52 @@ class StageCompositor:
         )
         bg_layer.add_element(new_elem)
 
-        def _cleanup_old_bg() -> None:
-            for old in old_elems:
-                bg_layer.remove_element(old.element_id)
-            bg_layer.remove_element("bg_incoming")
-            new_elem.element_id, new_elem.state.z_index = "bg_main", 0
-            new_elem.state.position, new_elem.state.anchor, new_elem.state.scale = (
-                bg_pos,
-                bg_anchor,
-                Vec2(1.0, 1.0),
-            )
-            bg_layer.add_element(new_elem)
-
+        promote = PromoteBackground()
         if is_wipe:
             ease = get_easing("ease_in_out_quad")
-            self.timeline.add_tween(
+            self._add_stage_tween(
                 new_elem.state,
                 "scale",
                 Vec2(1.0, 1.0),
                 duration=duration,
                 easing=ease,
-                on_complete=_cleanup_old_bg,
+                action=promote,
             )
             if trans_kind == TransitionKind.WIPE_LEFT:
-                self.timeline.add_tween(
+                self._add_stage_tween(
                     new_elem.state, "position", bg_pos, duration=duration, easing=ease
                 )
         elif is_iris:
             ease = get_easing("ease_out_quad")
-            self.timeline.add_tween(
+            self._add_stage_tween(
                 new_elem.state,
                 "scale",
                 Vec2(1.0, 1.0),
                 duration=duration,
                 easing=ease,
-                on_complete=_cleanup_old_bg,
+                action=promote,
             )
-            self.timeline.add_tween(new_elem.state, "opacity", 1.0, duration=duration, easing=ease)
+            self._add_stage_tween(
+                new_elem.state, "opacity", 1.0, duration=duration, easing=ease
+            )
         elif is_slide:
             ease = get_easing("ease_in_out_quad")
-            self.timeline.add_tween(
+            self._add_stage_tween(
                 new_elem.state,
                 "position",
                 bg_pos,
                 duration=duration,
                 easing=ease,
-                on_complete=_cleanup_old_bg,
+                action=promote,
             )
             delta = _slide_offset(trans_kind, float(self.virtual_width), float(self.virtual_height))
             for old in old_elems:
-                self.timeline.add_tween(
+                self._add_stage_tween(
                     old.state, "position", old.position - delta, duration=duration, easing=ease
                 )
         else:
-            self.timeline.add_tween(
-                new_elem.state, "opacity", 1.0, duration=duration, on_complete=_cleanup_old_bg
+            self._add_stage_tween(
+                new_elem.state, "opacity", 1.0, duration=duration, action=promote
             )
 
     def clear_background(
@@ -237,17 +312,14 @@ class StageCompositor:
         if trans_kind == TransitionKind.CUT or duration <= 0.0:
             bg_layer.clear()
             return
-        remaining = len(bg_layer.elements)
-
-        def _on_fade_done() -> None:
-            nonlocal remaining
-            remaining -= 1
-            if remaining <= 0:
-                bg_layer.clear()
-
-        for elem in list(bg_layer.elements.values()):
-            self.timeline.add_tween(
-                elem.state, "opacity", 0.0, duration=duration, on_complete=_on_fade_done
+        elems = list(bg_layer.elements.values())
+        for idx, elem in enumerate(elems):
+            self._add_stage_tween(
+                elem.state,
+                "opacity",
+                0.0,
+                duration=duration,
+                action=ClearLayer("background") if idx == len(elems) - 1 else None,
             )
 
     def show_character(
@@ -361,12 +433,12 @@ class StageCompositor:
         if duration <= 0.0 or trans_kind == TransitionKind.CUT:
             target_layer.remove_element(character_id)
             return
-        self.timeline.add_tween(
+        self._add_stage_tween(
             elem.state,
             "opacity",
             0.0,
             duration=duration,
-            on_complete=lambda: target_layer.remove_element(character_id),
+            action=RemoveElement(layer_name, character_id),
         )
         if trans_kind in (TransitionKind.SLIDE_LEFT, TransitionKind.SLIDE_RIGHT):
             dx = -300.0 if trans_kind == TransitionKind.SLIDE_LEFT else 300.0
@@ -455,12 +527,12 @@ class StageCompositor:
         if duration <= 0.0:
             st_layer.remove_element(element_id)
             return
-        self.timeline.add_tween(
+        self._add_stage_tween(
             elem.state,
             "opacity",
             0.0,
             duration=duration,
-            on_complete=lambda: st_layer.remove_element(element_id),
+            action=RemoveElement(layer, element_id),
         )
 
     def _screen_overlay_tween(
@@ -498,15 +570,13 @@ class StageCompositor:
             if reset_opacity:
                 elem.opacity = start_opacity
             elem.state.tint = color
-        self.timeline.add_tween(
+        self._add_stage_tween(
             elem.state,
             "opacity",
             end_opacity,
             duration=duration,
             easing=easing or get_easing("linear"),
-            on_complete=(lambda: overlay_layer.remove_element(element_id))
-            if remove_on_complete
-            else None,
+            action=RemoveElement("overlay", element_id) if remove_on_complete else None,
         )
 
     def fade_in(self, *, duration: float = 1.0, color: Color | None = None) -> None:
@@ -616,57 +686,29 @@ class StageCompositor:
 
     def save_state(self) -> dict[str, Any]:
         """Create a complete serializable snapshot of the visual stage state."""
-        stage_dict = self.stage.to_dict()
         cam_state = {"x": self.camera_x, "y": self.camera_y, "zoom": self.camera_zoom}
         if not self.timeline.has_tweens():
             return {
-                "stage": stage_dict,
+                "stage": self.stage.to_dict(),
                 "virtual_width": self.virtual_width,
                 "virtual_height": self.virtual_height,
                 "camera": cam_state,
             }
 
-        state_map = {
-            id(e.state): (lname, eid)
-            for lname, lay in self.stage.layers.items()
-            for eid, e in lay.elements.items()
-        }
-        layers_dict: dict[str, Any] = stage_dict.get("layers", {})
-        to_remove: set[tuple[str, str]] = set()
-        for t in self.timeline._tweens:
-            if t.target is self:
-                if t.property_name.startswith("camera_"):
-                    cam_state[t.property_name.removeprefix("camera_")] = float(t.end_value)
-                continue
-            if (key := state_map.get(id(t.target))) is None:
-                continue
-            lname, eid = key
-            if not (elem_data := layers_dict.get(lname, {}).get("elements", {}).get(eid)):
-                continue
-            if t.property_name == "opacity" and t.end_value == 0.0 and t.on_complete is not None:
-                to_remove.add((lname, eid))
-                continue
-            elem_state = elem_data.get("state", elem_data)
-            elem_state[t.property_name] = (
-                t.end_value.to_dict() if isinstance(t.end_value, (Vec2, Color)) else t.end_value
-            )
-
-        if (
-            bg_elems := layers_dict.get("background", {}).get("elements")
-        ) and "bg_incoming" in bg_elems:
-            inc = bg_elems.pop("bg_incoming")
-            inc["element_id"] = "bg_main"
-            inc_state = inc.get("state", inc)
-            inc_state["opacity"], inc_state["z_index"] = 1.0, 0
-            inc_state["position"] = {"x": 0.0, "y": 0.0}
-            inc_state["anchor"] = Anchor.TOP_LEFT.value
-            inc_state["scale"] = {"x": 1.0, "y": 1.0}
-            bg_elems.clear()
-            bg_elems["bg_main"] = inc
-        for lname, eid in to_remove:
-            layers_dict.get(lname, {}).get("elements", {}).pop(eid, None)
+        cloned_stage, state_remap = self.stage.clone_with_state_map()
+        actions: list[CompletionAction] = []
+        for tw in self.timeline._tweens:
+            if tw.target is self:
+                if tw.property_name.startswith("camera_"):
+                    cam_state[tw.property_name.removeprefix("camera_")] = float(tw.end_value)
+            elif (cloned_state := state_remap.get(id(tw.target))) is not None:
+                setattr(cloned_state, tw.property_name, tw.end_value)
+            if isinstance(tw.metadata, CompletionAction):
+                actions.append(tw.metadata)
+        for action in actions:
+            action.apply(cloned_stage)
         return {
-            "stage": stage_dict,
+            "stage": cloned_stage.to_dict(),
             "virtual_width": self.virtual_width,
             "virtual_height": self.virtual_height,
             "camera": cam_state,
@@ -783,6 +825,9 @@ class StageElement:
     def visible(self, val: bool) -> None:
         self.state.visible = val
 
+    def clone(self) -> StageElement:
+        return StageElement(self.element_id, self.state.clone())
+
     def to_dict(self) -> dict[str, Any]:
         return dc_to_dict(self)
 
@@ -829,6 +874,15 @@ class Layer:
         if self._sorted_cache is None:
             self._sorted_cache = sorted(self.elements.values(), key=lambda elem: elem.state.z_index)
         return self._sorted_cache
+
+    def clone(self) -> Layer:
+        return Layer(
+            name=self.name,
+            z_order=self.z_order,
+            visible=self.visible,
+            opacity=self.opacity,
+            elements={eid: elem.clone() for eid, elem in self.elements.items()},
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return dc_to_dict(self)
@@ -905,6 +959,20 @@ class Stage:
         for layer in self._layers.values():
             layer.clear()
         self._sorted_cache = None
+
+    def clone_with_state_map(self) -> tuple[Stage, dict[int, ElementState]]:
+        cloned = Stage()
+        cloned._layers.clear()
+        state_map: dict[int, ElementState] = {}
+        for name, layer in self._layers.items():
+            cloned_layer = layer.clone()
+            cloned._layers[name] = cloned_layer
+            for eid, orig_elem in layer.elements.items():
+                state_map[id(orig_elem.state)] = cloned_layer.elements[eid].state
+        return cloned, state_map
+
+    def clone(self) -> Stage:
+        return self.clone_with_state_map()[0]
 
     def to_dict(self) -> dict[str, Any]:
         return {"layers": {name: layer.to_dict() for name, layer in self._layers.items()}}

@@ -722,3 +722,20 @@ class TestDirectorAudioHooks:
         bob_elem = director2.compositor.stage.layers["characters"].get_element("bob")
         assert bob_elem is not None
         assert bob_elem.state.tint == Color(1.0, 1.0, 1.0, 1.0)
+
+
+def test_director_exposes_domain_controllers() -> None:
+    from eager.stage.controllers import AudioController, DialogueController, StageController
+
+    comp = StageCompositor(1920, 1080)
+    director = StageDirector(comp)
+    assert isinstance(director.stage_ctrl, StageController)
+    assert isinstance(director.audio_ctrl, AudioController)
+    assert isinstance(director.dialogue_ctrl, DialogueController)
+
+    director.stage_ctrl.handle_bg("forest")
+    bg_layer = comp.stage.get_layer("background")
+    assert bg_layer is not None
+    bg = bg_layer.get_element("bg_main")
+    assert bg is not None
+    assert bg.asset_id == "bg/forest"

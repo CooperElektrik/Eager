@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, ClassVar, Protocol, TypedDict
 
@@ -81,6 +81,26 @@ class ChannelState:
     def reset_fade(self) -> None:
         self.fade_timer = self.fade_duration = self.fade_start_vol = self.fade_target_vol = 0.0
         self.stop_on_fade_complete = False
+
+    def complete_fade(self) -> bool:
+        """Apply fade end-state and reset fade timers. Returns True if channel should stop."""
+        if self.fade_duration <= 0.0:
+            return False
+        stopped = self.stop_on_fade_complete
+        if stopped:
+            self.is_playing = False
+            self.current_asset = None
+            self.volume = 0.0
+        else:
+            self.volume = self.fade_target_vol
+        self.reset_fade()
+        return stopped
+
+    def settled(self) -> ChannelState:
+        """Return a cloned ChannelState with any active fade settled."""
+        clone = replace(self)
+        clone.complete_fade()
+        return clone
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -391,12 +411,8 @@ class AudioMixer:
                     chan.fade_start_vol + (chan.fade_target_vol - chan.fade_start_vol) * progress
                 )
                 self.backend.set_volume(chan.name, self._effective_volume(chan.name))
-                if progress >= 1.0:
-                    chan.fade_duration = 0.0
-                    if chan.stop_on_fade_complete:
-                        chan.stop_on_fade_complete = chan.is_playing = False
-                        chan.current_asset = None
-                        self.backend.stop(chan.name)
+                if progress >= 1.0 and chan.complete_fade():
+                    self.backend.stop(chan.name)
             if chan.is_playing and not chan.is_paused and not self.backend.is_playing(chan.name):
                 chan.is_playing = False
                 chan.current_asset = None
@@ -408,32 +424,10 @@ class AudioMixer:
 
     def save_state(self) -> AudioMixerSaveState:
         """Save mixer state for checkpoints and saves, settling active fades."""
-        channels_dict: dict[str, dict[str, object]] = {}
-        for name, chan in self.channels.items():
-            chan_data = chan.to_dict()
-            if chan.fade_duration > 0.0:
-                if chan.stop_on_fade_complete:
-                    chan_data["is_playing"], chan_data["current_asset"], chan_data["volume"] = (
-                        False,
-                        None,
-                        0.0,
-                    )
-                else:
-                    chan_data["volume"] = chan.fade_target_vol
-                chan_data.update(
-                    {
-                        "fade_timer": 0.0,
-                        "fade_duration": 0.0,
-                        "fade_start_vol": 0.0,
-                        "fade_target_vol": 0.0,
-                        "stop_on_fade_complete": False,
-                    }
-                )
-            channels_dict[name] = chan_data
         return {
             "master_volume": self.master_volume,
             "channel_volumes": dict(self.channel_volumes),
-            "channels": channels_dict,
+            "channels": {name: chan.settled().to_dict() for name, chan in self.channels.items()},
             "serial_counter": self._serial_counter,
         }
 

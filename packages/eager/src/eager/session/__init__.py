@@ -25,7 +25,7 @@ from eager.core.events import (
     TextInputPromptEvent,
 )
 from eager.core.saves import SaveManager
-from eager.core.state import Checkpoint, CheckpointHistory, StorySnapshot
+from eager.core.state import Checkpoint, CheckpointHistory
 from eager.core.storage import (
     EMPTY_PNG_1X1,
     PersistentData,
@@ -51,12 +51,14 @@ from eager.script.ast import resolve_project_entry
 from eager.script.graph import to_graph
 from eager.script.includes import parse_file
 from eager.script.parser import slugify
-from eager.vm.runtime import StoryRuntimeError, StoryVM
+from eager.session.saves import SaveController
+from eager.vm.runtime import StoryVM
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
     "GameSession",
+    "SaveController",
 ]
 
 _UNSET: Final[object] = object()
@@ -228,6 +230,7 @@ class GameSession:
             screens if screens is not None else create_default_screens(config, self)
         )
         self.backlog = Backlog(max_entries=200)
+        self.saves = SaveController(self)
         self.mode: str = "game"
         self.ui_hidden = self.is_finished = False
         self.debug_overlay: bool = False
@@ -598,167 +601,61 @@ class GameSession:
         return self.advance()
 
     def _capture_checkpoint(self) -> Checkpoint:
-        visual_state = self.director.save_visual_state(include_ui=False)
-        return Checkpoint(
-            story=self.vm.save().to_dict(),
-            visual=visual_state,
-            audio=self.audio.save_state(),
-            backlog_len=len(self.backlog),
-            ui=self.director.save_ui_state(),
-            backlog=self.backlog.to_list(),
-        )
+        return self.saves.capture_checkpoint()
 
     def _restore_checkpoint(self, checkpoint: Checkpoint) -> None:
-        self.vm.load(StorySnapshot.from_dict(checkpoint.story))
-        self.director.load_visual_state(checkpoint.visual)
-        self.audio.load_state(checkpoint.audio)
-        self.apply_preferences()
-        self.director.restore_ui_state(checkpoint.ui)
-        self.director.ui_state.visible_chars = None
-        self._reset_transient_state()
-        if checkpoint.backlog is not None:
-            from eager.core.state import Backlog
-
-            self.backlog = Backlog.from_list(
-                checkpoint.backlog, max_entries=self.backlog.max_entries
-            )
-        elif len(self.backlog.entries) > checkpoint.backlog_len:
-            self.backlog.entries = self.backlog.entries[: checkpoint.backlog_len]
-        self.active_choice_prompt = self.vm.pending_choice
-        self.pacer._choice_timeout_remaining = (
-            self.active_choice_prompt.timeout if self.active_choice_prompt is not None else None
-        )
-        self.pacer._choice_timeout_total = self.pacer._choice_timeout_remaining
-        self.active_text_input = getattr(self.vm, "pending_text_input", None)
-        self.text_input_buffer = (
-            self.active_text_input.default if self.active_text_input is not None else ""
-        )
-        self.is_finished = self.vm.is_ended
-        self.mode = "ended" if self.is_finished else "game"
-        scene_id = self.vm.current_scene_id
-        if scene_id is not None:
-            beat_key = f"{scene_id}:{self.vm.beat_index}"
-            self.pacer._last_beat_key = beat_key
-            self.pacer._current_beat_previously_seen = beat_key in self.pacer._seen_beats_set
-        else:
-            self.pacer._last_beat_key = None
-            self.pacer._current_beat_previously_seen = False
+        self.saves.restore_checkpoint(checkpoint)
 
     def _save_metadata(self) -> dict[str, Any]:
-        scene_id = self.vm.current_scene_id
-        node = self.vm.graph.nodes.get(scene_id) if scene_id is not None else None
-        return {
-            "playtime_seconds": self._playtime,
-            "scene_name": node.display_name if node is not None else "",
-        }
+        return self.saves.save_metadata()
 
     def _restore_slot(self, slot_name: str, cp: Checkpoint | None, meta: Any) -> bool:
-        if cp is None:
-            logger.debug("Load failed: slot %r not found or empty", slot_name)
-            return False
-        prev_playtime = self._playtime
-        try:
-            self._restore_checkpoint(cp)
-        except (StoryRuntimeError, KeyError, ValueError) as exc:
-            logger.warning("Failed to restore save slot %r: %s", slot_name, exc)
-            self._playtime = prev_playtime
-            return False
-        logger.info("Loaded game from slot %r", slot_name)
-        if meta is not None:
-            self._playtime = meta.playtime_seconds
-        self.checkpoints.clear()
-        self.checkpoints.push(cp)
-        return True
+        return self.saves.restore_slot(slot_name, cp, meta)
 
     def _capture_slot_thumbnail(self, slot_name: str) -> None:
-        r = self.renderer or self._last_renderer
-        if r is None or not hasattr(r, "save_frame"):
-            return
-        thumb_path = self.save_manager.thumbnail_path(slot_name)
-        try:
-            r.save_frame(thumb_path)
-            if hasattr(r, "asset_resolver") and hasattr(r.asset_resolver, "evict"):
-                r.asset_resolver.evict(f"__thumb_{slot_name}")
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("Failed to capture thumbnail for %r: %s", slot_name, exc)
+        self.saves.capture_slot_thumbnail(slot_name)
 
     def save_game(self, slot_name: str) -> Any:
         """Save current checkpoint to named slot, capturing a thumbnail screenshot."""
-        logger.info("Saving game to slot %r", slot_name)
-        self._capture_slot_thumbnail(slot_name)
-        return self.save_manager.save_slot(
-            slot_name, self._capture_checkpoint(), metadata_extra=self._save_metadata()
-        )
+        return self.saves.save_game(slot_name)
 
     def load_game(self, slot_name: str) -> bool:
         """Load game from named slot."""
-        return self._restore_slot(
-            slot_name,
-            self.save_manager.load_slot(slot_name),
-            self.save_manager.get_slot_metadata(slot_name),
-        )
+        return self.saves.load_game(slot_name)
 
     def delete_save_slot(self, slot_name: str) -> bool:
         """Delete saved game in named slot."""
-        return self.save_manager.delete_slot(slot_name)
+        return self.saves.delete_save_slot(slot_name)
 
     def quicksave(self) -> Any:
         """Quicksave current checkpoint."""
-        result = self.save_manager.quicksave(self._capture_checkpoint(), **self._save_metadata())
-        self._capture_slot_thumbnail(result.slot_name)
-        if self.overlay is not None:
-            self.overlay.show_toast("Saved to quickslot", 2.0)
-        return result
+        return self.saves.quicksave()
 
     def quickload(self) -> bool:
         """Quickload from quicksave slot."""
-        slot = self.save_manager._latest_rotated_slot("quick", self.save_manager.max_quicksaves)
-        meta = self.save_manager.get_slot_metadata(slot) if slot is not None else None
-        ok = self._restore_slot(slot or "quick", self.save_manager.quickload(), meta)
-        if ok and self.overlay is not None:
-            self.overlay.show_toast("Loaded quickslot", 2.0)
-        return ok
+        return self.saves.quickload()
 
     @property
     def can_rollback(self) -> bool:
         """True if there is at least one previous checkpoint to restore."""
-        return self.checkpoints.can_rollback
+        return self.saves.can_rollback
 
     @property
     def can_roll_forward(self) -> bool:
         """True if there is at least one rolled-back checkpoint to redo."""
-        return self.checkpoints.can_roll_forward
+        return self.saves.can_roll_forward
 
     def rollback(self) -> bool:
         """Roll back to the previous interactive checkpoint."""
-        prev = self.checkpoints.step_back()
-        if prev is None:
-            return False
-        logger.debug("Rolling back to previous checkpoint")
-        self._restore_checkpoint(prev)
-        return True
+        return self.saves.rollback()
 
     def roll_forward(self) -> bool:
         """Roll forward (redo) to the next checkpoint after a rollback."""
-        nxt = self.checkpoints.step_forward()
-        if nxt is None:
-            return False
-        logger.debug("Rolling forward to next checkpoint")
-        self._restore_checkpoint(nxt)
-        return True
+        return self.saves.roll_forward()
 
     def rollback_to_backlog_index(self, entry_index: int) -> bool:
         """Roll back to the checkpoint corresponding to *entry_index* in the backlog."""
-        target_idx = self.checkpoints.find_index_for_backlog_len(entry_index + 1)
-        if target_idx is None:
-            return False
-        steps = self.checkpoints.depth - 1 - target_idx
-        if steps <= 0:
-            return False
-        for _ in range(steps):
-            if not self.rollback():
-                return False
-        return True
+        return self.saves.rollback_to_backlog_index(entry_index)
 
     def reload_script(self) -> bool:
         """Hot-reload the screenplay script and clear renderer/wrap caches."""

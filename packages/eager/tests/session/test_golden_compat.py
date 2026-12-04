@@ -135,6 +135,9 @@ def test_golden_v2_save_roundtrip(tmp_path: Path) -> None:
     )
 
     session = GameSession(eager.script.parse_graph(_GOLDEN_SCRIPT), save_dir=save_dir)
+    from eager.session import SaveController
+
+    assert isinstance(session.saves, SaveController)
     assert session.load_game("golden_slot") is True
     assert session.vm.get_variable("score") == 10
     assert session.vm.get_variable("flag") is False

@@ -181,6 +181,7 @@ class Tween:
     on_complete: Callable[[], Any] | None = None
     on_update: Callable[[Any], Any] | None = None
     finished: bool = False
+    metadata: Any = None
 
     def finish(self) -> None:
         if self.finished:
@@ -274,6 +275,7 @@ class Timeline:
         delay: float = 0.0,
         on_complete: Callable[[], Any] | None = None,
         on_update: Callable[[Any], Any] | None = None,
+        metadata: Any = None,
     ) -> Tween:
         if start_value is None:
             if hasattr(target, property_name):
@@ -292,6 +294,7 @@ class Timeline:
             max(0.0, delay),
             on_complete=on_complete,
             on_update=on_update,
+            metadata=metadata,
         )
         self.cancel_tweens_for(target, property_name)
         if duration <= 0.0 and delay <= 0.0:

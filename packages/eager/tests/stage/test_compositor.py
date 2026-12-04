@@ -436,3 +436,25 @@ def test_save_state_resets_iris_bg_incoming_geometry() -> None:
     assert st["position"] == {"x": 0.0, "y": 0.0}
     assert st["anchor"] == Anchor.TOP_LEFT.value
     assert st["scale"] == {"x": 1.0, "y": 1.0}
+
+
+def test_clone_and_flush_save_state_mid_transitions() -> None:
+    comp = StageCompositor(1920, 1080)
+    comp.set_background("bg/old", duration=0.0)
+    comp.set_background("bg/new", transition="slide_left", duration=1.0)
+    comp.show_character("alice", "happy", transition="cut", duration=0.0)
+    comp.hide_character("alice", transition="fade", duration=1.0)
+    comp.fade_in(duration=1.0)
+    comp.set_camera(x=120.0, zoom=1.25, duration=1.0)
+    comp.step(0.25)
+
+    saved = comp.save_state()
+    # Live state must still have active tweens and in-flight elements
+    assert comp.timeline.has_tweens()
+    bg_layer = comp.stage.get_layer("background")
+    assert bg_layer is not None
+    assert bg_layer.get_element("bg_incoming") is not None
+
+    # Snapshot must match finish_animations() state
+    comp.finish_animations()
+    assert saved == comp.save_state()
