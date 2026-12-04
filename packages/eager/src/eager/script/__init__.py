@@ -41,6 +41,7 @@ from eager.script.includes import (
     parse_file,
     resolve_includes,
 )
+from eager.script.lexer import LexToken, ScreenplayLexer, TokenKind, lex
 from eager.script.parser import (
     CHARACTER_PATTERN,
     CHOICE_INLINE_PATTERN,
@@ -83,6 +84,7 @@ __all__ = [
     "EdgeKind",
     "HookArgs",
     "IncludeError",
+    "LexToken",
     "ParseError",
     "ParseResult",
     "ParsedAppend",
@@ -113,13 +115,16 @@ __all__ = [
     "SceneEdge",
     "SceneGraph",
     "SceneNode",
+    "ScreenplayLexer",
     "ScreenplayParser",
+    "TokenKind",
     "TokenSpan",
     "ValidationError",
     "ValidationResult",
     "__version__",
     "discover_includes",
     "iter_ast_includes",
+    "lex",
     "parse",
     "parse_file",
     "parse_graph",

@@ -58,7 +58,7 @@ def validate(
     warn_unknown_hooks: bool = False,
 ) -> ValidationResult:
     """Validate a parsed screenplay AST for broken links, duplicate labels, and issues."""
-    from eager.core.hooks import BUILTIN_HOOK_NAMES
+    from eager.core.hooks import BUILTIN_HOOK_NAMES, validate_hook_args
     from eager.script.ast import (
         EagerScriptError,
         ParsedCall,
@@ -223,13 +223,18 @@ def validate(
             elif isinstance(item, ParsedReturn):
                 has_return = True
                 term_info = ("return ('<<')", item.line_number)
-            elif isinstance(item, ParsedHook) and warn_unknown_hooks:
-                cmd = item.hook_name.strip().split(None, 1)[0] if item.hook_name.strip() else ""
-                if cmd and "[" not in cmd and cmd not in allowed_hooks:
+            elif isinstance(item, ParsedHook):
+                cmd = item.command or (
+                    item.hook_name.strip().split(None, 1)[0] if item.hook_name.strip() else ""
+                )
+                if warn_unknown_hooks and cmd and "[" not in cmd and cmd not in allowed_hooks:
                     _warn(
                         f"Unknown hook '{cmd}' (declare custom hooks under [extensions] in game.toml)",
                         item.line_number,
                     )
+                if item.parsed_args is not None and "[" not in item.hook_name:
+                    for msg in validate_hook_args(cmd, item.parsed_args):
+                        _warn(msg, item.line_number, code="W_INVALID_HOOK_ARG")
             elif isinstance(item, ParsedChoiceSet):
                 for opt in item.options:
                     if opt.target is not None:

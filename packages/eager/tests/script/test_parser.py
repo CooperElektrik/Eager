@@ -854,3 +854,28 @@ height = 720
     assert cfg.entry_script == "act1.es"
     assert cfg.virtual_width == 1280
     assert cfg.virtual_height == 720
+
+
+def test_compile_time_hook_parsing_and_validation() -> None:
+    from eager.script import ParsedHook, parse, validate
+
+    items = parse(
+        "## Start --- start\n"
+        "~ show alice happy at left with fade duration=0.5\n"
+        "~ show alice duration=abc\n"
+        "~ move alice to right easing=nonexistent_easing\n"
+        "~ bg forest with bogus_trans\n"
+        "~ fade_in color=nothex\n"
+    )
+    hooks = [it for it in items if isinstance(it, ParsedHook)]
+    assert len(hooks) == 5
+    assert hooks[0].command == "show"
+    assert hooks[0].parsed_args is not None
+    assert hooks[0].parsed_args.positional == ("alice", "happy")
+    assert hooks[0].parsed_args.at == "left"
+    assert hooks[0].parsed_args.with_ == "fade"
+    assert hooks[0].parsed_args.get_float("duration") == 0.5
+
+    res = validate(items)
+    codes = [w.code for w in res.warnings]
+    assert codes.count("W_INVALID_HOOK_ARG") == 4

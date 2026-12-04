@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Any, ClassVar, TypeAlias
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, ClassVar, TypeAlias
+
+if TYPE_CHECKING:
+    from eager.core.hooks import HookArgs
 
 __all__ = [
     "AppendEvent",
@@ -135,6 +138,7 @@ class HookEvent(_TypedNode):
     hook_name: str
     args: str
     line_number: int
+    parsed_args: HookArgs | None = field(default=None, compare=False, repr=False)
     _type: ClassVar[str] = "hook"
 
 

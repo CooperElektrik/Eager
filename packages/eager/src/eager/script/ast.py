@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import ClassVar, Protocol, TypeAlias, runtime_checkable
+from typing import Any, ClassVar, Protocol, TypeAlias, runtime_checkable
 
 
 class EagerScriptError(Exception):
@@ -175,6 +175,8 @@ class ParsedHook(_TypedNode, AstNode):
     line_number: int
     start_col: int = 0
     end_col: int = 0
+    command: str = field(default="", compare=False)
+    parsed_args: Any = field(default=None, compare=False)
     _type: ClassVar[str] = "hook"
 
 

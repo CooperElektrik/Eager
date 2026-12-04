@@ -573,7 +573,10 @@ class StoryVM:
     def _make_hook_event(self, item: ParsedHook) -> HookEvent:
         parts = self._interpolate(item.hook_name).split(None, 1)
         return HookEvent(
-            parts[0] if parts else "", parts[1] if len(parts) > 1 else "", item.line_number
+            parts[0] if parts else "",
+            parts[1] if len(parts) > 1 else "",
+            item.line_number,
+            parsed_args=item.parsed_args,
         )
 
     def _pop_call_stack(self, scene_id: str, line_number: int, reason: str) -> StoryEvent:

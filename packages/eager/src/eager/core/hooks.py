@@ -11,11 +11,31 @@ __all__ = [
     "BUILTIN_HOOK_NAMES",
     "BUILTIN_HOOK_USAGE",
     "HOOK_SCHEMA",
+    "VALID_TRANSITIONS",
     "HookArgs",
+    "HookKwargSpec",
+    "HookParamSpec",
     "HookSpec",
     "parse_hook_args",
+    "parse_hook_invocation",
+    "validate_hook_args",
 ]
 _T = TypeVar("_T", int, float)
+VALID_TRANSITIONS: frozenset[str] = frozenset(
+    {
+        "cut",
+        "fade",
+        "crossfade",
+        "dissolve",
+        "slide_left",
+        "slide_right",
+        "slide_up",
+        "slide_down",
+        "wipe_left",
+        "wipe_right",
+        "iris",
+    }
+)
 
 
 def _parse_bool(val: str | None, default: bool) -> bool:
@@ -109,6 +129,35 @@ def parse_hook_args(raw_args: str, *, parse_contextual: bool = True) -> HookArgs
     return HookArgs(tuple(positional), ctx["at"], ctx["with"], ctx["to"], kwargs, raw_args)
 
 
+def parse_hook_invocation(raw_hook: str) -> tuple[str, HookArgs]:
+    """Split a raw hook invocation string into ``(command, parsed_args)``."""
+    raw = raw_hook.strip()
+    if not raw:
+        return ("", HookArgs())
+    parts = raw.split(None, 1)
+    cmd = parts[0].lower()
+    arg_str = parts[1] if len(parts) > 1 else ""
+    return (cmd, parse_hook_args(arg_str))
+
+
+@dataclass(frozen=True, slots=True)
+class HookParamSpec:
+    """Declarative specification for a positional hook parameter."""
+
+    name: str
+    kind: str = "str"
+    optional: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class HookKwargSpec:
+    """Declarative specification for a keyword hook parameter."""
+
+    name: str
+    kind: str = "str"
+    default: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class HookSpec:
     """Declarative specification for a built-in engine hook."""
@@ -119,6 +168,13 @@ class HookSpec:
     asset_kind: str | None = None
     asset_arg_index: int = 0
     channel: str | None = None
+    positional_params: tuple[HookParamSpec, ...] = ()
+    contextual: frozenset[str] = frozenset()
+    kwargs_spec: dict[str, HookKwargSpec] = field(default_factory=dict)
+
+
+def _kw(**specs: str) -> dict[str, HookKwargSpec]:
+    return {k: HookKwargSpec(k, v) for k, v in specs.items()}
 
 
 _AUDIO_CHANNELS = (
@@ -137,14 +193,26 @@ _BASE_HOOKS: tuple[HookSpec, ...] = (
         "`~ bg <image_id> [with <transition>] [duration=<seconds>]`",
         "background",
         0,
+        positional_params=(HookParamSpec("image_id", "asset:background"),),
+        contextual=frozenset({"with"}),
+        kwargs_spec=_kw(duration="float", transition="transition"),
     ),
     HookSpec(
         "bg_clear",
         "Clear background image",
         "`~ bg_clear [with <transition>] [duration=<seconds>]`",
+        contextual=frozenset({"with"}),
+        kwargs_spec=_kw(duration="float", transition="transition"),
     ),
     HookSpec(
-        "scene", "Clear stage and display new background", "`~ scene <image_id>`", "background", 0
+        "scene",
+        "Clear stage and display new background",
+        "`~ scene <image_id>`",
+        "background",
+        0,
+        positional_params=(HookParamSpec("image_id", "asset:background"),),
+        contextual=frozenset({"with"}),
+        kwargs_spec=_kw(duration="float", transition="transition"),
     ),
     HookSpec(
         "show",
@@ -152,19 +220,53 @@ _BASE_HOOKS: tuple[HookSpec, ...] = (
         "`~ show <char_id> [<emotion>] [at <position>] [with <transition>] [duration=<seconds>]`",
         "character",
         0,
+        positional_params=(
+            HookParamSpec("char_id", "character"),
+            HookParamSpec("emotion", "emotion", optional=True),
+        ),
+        contextual=frozenset({"at", "with"}),
+        kwargs_spec=_kw(
+            duration="float",
+            z="int",
+            flip_h="bool",
+            flip_v="bool",
+            scale="float",
+            scale_x="float",
+            scale_y="float",
+            rotation="float",
+            tint="color",
+            transition="transition",
+        ),
     ),
     HookSpec(
         "hide",
         "Hide character sprite with transition",
         "`~ hide <char_id> [with <transition>] [duration=<seconds>]`",
+        positional_params=(HookParamSpec("char_id", "character"),),
+        contextual=frozenset({"with"}),
+        kwargs_spec=_kw(duration="float", transition="transition"),
     ),
     HookSpec(
         "move",
         "Move character sprite to new position",
         "`~ move <char_id> to <position> [duration=<seconds>] [easing=<func>]`",
+        positional_params=(
+            HookParamSpec("char_id", "character"),
+            HookParamSpec("position", "position", optional=True),
+        ),
+        contextual=frozenset({"to", "at"}),
+        kwargs_spec=_kw(duration="float", easing="easing"),
     ),
     HookSpec(
-        "expr", "Change character emotion sprite", "`~ expr <char_id> <emotion>`", "character", 0
+        "expr",
+        "Change character emotion sprite",
+        "`~ expr <char_id> <emotion>`",
+        "character",
+        0,
+        positional_params=(
+            HookParamSpec("char_id", "character"),
+            HookParamSpec("emotion", "emotion"),
+        ),
     ),
     HookSpec(
         "image",
@@ -172,16 +274,21 @@ _BASE_HOOKS: tuple[HookSpec, ...] = (
         "`~ image <name> <asset> [at <pos>] [z=<z>] [opacity=<float>] [duration=<seconds>] [tint=#hex]`",
         "image",
         1,
+        positional_params=(HookParamSpec("name", "str"), HookParamSpec("asset", "asset:image")),
+        contextual=frozenset({"at"}),
+        kwargs_spec=_kw(z="int", opacity="float", duration="float", tint="color"),
     ),
     HookSpec(
         "hide_image",
         "Hide overlay image",
         "`~ hide_image <name> [duration=<seconds>] [layer=<layer>]`",
+        kwargs_spec=_kw(duration="float"),
     ),
     HookSpec(
         "hide_element",
         "Hide element on layer",
         "`~ hide_element [layer] <name> [duration=<seconds>]`",
+        kwargs_spec=_kw(duration="float"),
     ),
     HookSpec(
         "scene_bg",
@@ -189,21 +296,50 @@ _BASE_HOOKS: tuple[HookSpec, ...] = (
         "`~ scene_bg <scene_id> <asset> [with <transition>] [duration=<seconds>]`",
         "background",
         1,
+        positional_params=(
+            HookParamSpec("scene_id", "scene_id"),
+            HookParamSpec("asset", "asset:background"),
+        ),
+        contextual=frozenset({"with"}),
+        kwargs_spec=_kw(duration="float", transition="transition"),
     ),
     HookSpec(
-        "fade_in", "Fade in stage from color", "`~ fade_in [duration=<seconds>] [color=#hex]`"
+        "fade_in",
+        "Fade in stage from color",
+        "`~ fade_in [duration=<seconds>] [color=#hex]`",
+        kwargs_spec=_kw(duration="float", color="color"),
     ),
     HookSpec(
-        "fade_out", "Fade out stage to color", "`~ fade_out [duration=<seconds>] [color=#hex]`"
+        "fade_out",
+        "Fade out stage to color",
+        "`~ fade_out [duration=<seconds>] [color=#hex]`",
+        kwargs_spec=_kw(duration="float", color="color"),
     ),
-    HookSpec("flash", "Screen flash effect", "`~ flash [duration=<seconds>] [color=#hex]`"),
-    HookSpec("shake", "Camera shake effect", "`~ shake [duration=<seconds>] [intensity=<float>]`"),
+    HookSpec(
+        "flash",
+        "Screen flash effect",
+        "`~ flash [duration=<seconds>] [color=#hex]`",
+        kwargs_spec=_kw(duration="float", color="color"),
+    ),
+    HookSpec(
+        "shake",
+        "Camera shake effect",
+        "`~ shake [duration=<seconds>] [intensity=<float>]`",
+        kwargs_spec=_kw(duration="float", intensity="float"),
+    ),
     HookSpec(
         "camera",
         "Pan or zoom 2D stage camera",
         "`~ camera pan [x=<px>] [y=<px>] [zoom=<float>] [duration=<sec>]` or `~ camera reset [duration=<sec>]`",
+        kwargs_spec=_kw(x="float", y="float", zoom="float", duration="float", easing="easing"),
     ),
-    HookSpec("video", "Play cutscene video", "`~ video <asset_id> [skippable=true/false]`"),
+    HookSpec(
+        "video",
+        "Play cutscene video",
+        "`~ video <asset_id> [skippable=true/false]`",
+        positional_params=(HookParamSpec("asset_id", "asset:video"),),
+        kwargs_spec=_kw(skippable="bool"),
+    ),
     HookSpec(
         "unlock",
         "Unlock CG, track, scene, or achievement",
@@ -214,6 +350,10 @@ _BASE_HOOKS: tuple[HookSpec, ...] = (
         "crossfade_bgm",
         "Crossfade background music to a new track",
         "`~ crossfade_bgm <track> [duration=<seconds>] [volume=<float>]`",
+        positional_params=(HookParamSpec("track", "asset:audio"),),
+        kwargs_spec=_kw(
+            duration="float", volume="float", loop="bool", loop_start="float", loop_end="float"
+        ),
     ),
     HookSpec(
         "play",
@@ -221,6 +361,14 @@ _BASE_HOOKS: tuple[HookSpec, ...] = (
         "`~ play [channel] <track> [fade=<seconds>] [volume=<float>] [loop=true/false]`",
         "audio",
         1,
+        kwargs_spec=_kw(
+            fade="float",
+            fade_in="float",
+            volume="float",
+            loop="bool",
+            loop_start="float",
+            loop_end="float",
+        ),
     ),
     HookSpec(
         "pause", "Pause audio playback on specified channel or all channels", "`~ pause [channel]`"
@@ -230,11 +378,22 @@ _BASE_HOOKS: tuple[HookSpec, ...] = (
         "Resume audio playback on specified channel or all channels",
         "`~ resume [channel]`",
     ),
-    HookSpec("stop", "Stop audio playback on channel", "`~ stop [channel] [fade=<seconds>]`"),
+    HookSpec(
+        "stop",
+        "Stop audio playback on channel",
+        "`~ stop [channel] [fade=<seconds>]`",
+        kwargs_spec=_kw(fade="float", fade_out="float"),
+    ),
     HookSpec("volume", "Adjust channel volume", "`~ volume <channel|master> <level>`"),
     HookSpec("volume_master", "Set master audio volume", "`~ volume_master <level>`"),
     HookSpec(
-        "input", "Prompt user for text input into variable", "`~ input <var_name> [<prompt>]`"
+        "input",
+        "Prompt user for text input into variable",
+        "`~ input <var_name> [<prompt>]`",
+        positional_params=(
+            HookParamSpec("var_name", "variable"),
+            HookParamSpec("prompt", "str", optional=True),
+        ),
     ),
 )
 
@@ -254,6 +413,14 @@ for _ch, _desc, _chan in _AUDIO_CHANNELS:
                 "voice" if _chan == "voice" else "audio",
                 0,
                 _chan,
+                kwargs_spec=_kw(
+                    fade="float",
+                    fade_in="float",
+                    volume="float",
+                    loop="bool",
+                    loop_start="float",
+                    loop_end="float",
+                ),
             ),
             HookSpec(f"pause_{_ch}", f"Pause {_desc} playback", f"`~ pause_{_ch}`", channel=_chan),
             HookSpec(
@@ -264,6 +431,7 @@ for _ch, _desc, _chan in _AUDIO_CHANNELS:
                 f"Stop {_desc} playback",
                 f"`~ stop_{_ch} [fade=<seconds>]`",
                 channel=_chan,
+                kwargs_spec=_kw(fade="float", fade_out="float"),
             ),
             HookSpec(
                 f"volume_{_ch}",
@@ -280,3 +448,49 @@ BUILTIN_HOOKS: tuple[tuple[str, str], ...] = tuple(
 )
 BUILTIN_HOOK_USAGE: dict[str, str] = {s.name: s.usage for s in HOOK_SCHEMA.values()}
 BUILTIN_HOOK_NAMES: frozenset[str] = frozenset(HOOK_SCHEMA)
+
+
+def validate_hook_args(hook_name: str, args: HookArgs) -> list[str]:
+    """Validate parsed hook arguments against :data:`HOOK_SCHEMA`."""
+    spec = HOOK_SCHEMA.get(hook_name.lower())
+    if spec is None:
+        return []
+    errors: list[str] = []
+    for k, v in args.kwargs.items():
+        if (kspec := spec.kwargs_spec.get(k)) is None:
+            continue
+        kind = kspec.kind
+        if kind == "float":
+            try:
+                float(v)
+            except ValueError:
+                errors.append(f"Hook '{hook_name}': '{k}={v}' must be a number")
+        elif kind == "int":
+            try:
+                int(v)
+            except ValueError:
+                errors.append(f"Hook '{hook_name}': '{k}={v}' must be an integer")
+        elif kind == "bool":
+            if v.strip().lower() not in ("true", "1", "yes", "on", "false", "0", "no", "off"):
+                errors.append(f"Hook '{hook_name}': '{k}={v}' must be a boolean")
+        elif kind == "color":
+            from eager.core.types import Color, ColorParseError
+
+            try:
+                Color.from_hex(v)
+            except (ColorParseError, ValueError, TypeError):
+                errors.append(f"Hook '{hook_name}': '{k}={v}' is not a valid hex color")
+        elif kind == "easing":
+            from eager.core.layout import EASING_MAP
+
+            if v.strip().lower().replace("-", "_") not in EASING_MAP:
+                errors.append(f"Hook '{hook_name}': unknown easing '{v}'")
+        elif kind == "transition" and v.strip().lower() not in VALID_TRANSITIONS:
+            errors.append(f"Hook '{hook_name}': unknown transition '{v}'")
+    if (
+        args.with_ is not None
+        and "with" in spec.contextual
+        and args.with_.strip().lower() not in VALID_TRANSITIONS
+    ):
+        errors.append(f"Hook '{hook_name}': unknown transition '{args.with_}'")
+    return errors

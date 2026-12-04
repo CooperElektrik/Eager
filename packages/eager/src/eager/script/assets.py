@@ -16,7 +16,7 @@ from eager.core.assets import (
     normalize_audio_channel,
     resolve_candidate_paths,
 )
-from eager.core.hooks import HOOK_SCHEMA, parse_hook_args
+from eager.core.hooks import HOOK_SCHEMA, parse_hook_invocation
 from eager.core.types import resolve_character_id
 from eager.script.ast import (
     ParsedCharacter,
@@ -136,14 +136,12 @@ def extract_asset_references(
 
     for scene_id, item in expanded:
         if isinstance(item, ParsedHook):
-            raw = item.hook_name.strip()
-            if not raw:
+            hook_name = item.command
+            parsed = item.parsed_args
+            if not hook_name or parsed is None:
+                hook_name, parsed = parse_hook_invocation(item.hook_name)
+            if not hook_name or (spec := HOOK_SCHEMA.get(hook_name)) is None or spec.asset_kind is None:
                 continue
-            parts = raw.split(None, 1)
-            hook_name, arg_str = parts[0].lower(), parts[1] if len(parts) > 1 else ""
-            if (spec := HOOK_SCHEMA.get(hook_name)) is None or spec.asset_kind is None:
-                continue
-            parsed = parse_hook_args(arg_str, parse_contextual=True)
             pos, kw = parsed.positional, parsed.kwargs
             if spec.asset_kind in ("background", "image"):
                 if len(pos) > spec.asset_arg_index:

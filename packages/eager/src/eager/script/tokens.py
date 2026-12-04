@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from eager.core.hooks import HOOK_SCHEMA
 from eager.script.ast import ParsedItem
 from eager.script.expr import BUILTIN_EXPR_FUNCTION_NAMES
 
@@ -171,52 +172,9 @@ def emit_hook_spans(
     hook, h_s, h_e = raw[0]
     _add(spans, "hook_name", line_idx, h_s, h_e, hook)
     args = raw[1:]
+    spec = HOOK_SCHEMA.get(hook.lower())
 
-    if hook in ("bg", "scene") and args:
-        _add(
-            spans,
-            "hook_arg",
-            line_idx,
-            args[0][1],
-            args[0][2],
-            args[0][0],
-            {"asset_kind": "background"},
-        )
-    elif hook == "scene_bg":
-        if args:
-            _add(spans, "jump_target", line_idx, args[0][1], args[0][2], args[0][0])
-        if len(args) >= 2 and "=" not in args[1][0]:
-            _add(
-                spans,
-                "hook_arg",
-                line_idx,
-                args[1][1],
-                args[1][2],
-                args[1][0],
-                {"asset_kind": "background"},
-            )
-    elif hook == "image" and len(args) >= 2 and "=" not in args[1][0]:
-        _add(
-            spans, "hook_arg", line_idx, args[1][1], args[1][2], args[1][0], {"asset_kind": "image"}
-        )
-    elif hook in ("show", "hide", "move", "expr") and args:
-        ch, c_s, c_e = args[0]
-        _add(spans, "hook_arg", line_idx, c_s, c_e, ch, {"character": ch.lower()})
-        if (
-            len(args) > 1
-            and not args[1][0].startswith(("at", "with", "to"))
-            and "=" not in args[1][0]
-        ):
-            _add(
-                spans,
-                "emotion",
-                line_idx,
-                args[1][1],
-                args[1][2],
-                args[1][0],
-                {"character": ch.lower()},
-            )
-    elif hook == "play" or hook.startswith("play_"):
+    if hook == "play" or hook.startswith("play_"):
         _emit_audio_hook_spans(spans, line_idx, hook, args)
     elif hook in ("stop", "pause", "resume", "volume") or hook.startswith(
         ("stop_", "pause_", "resume_", "volume_")
@@ -224,8 +182,29 @@ def emit_hook_spans(
         for tok, t_s, t_e in args:
             if "=" not in tok:
                 _add(spans, "hook_arg", line_idx, t_s, t_e, tok)
-    elif hook == "input" and args:
-        _add(spans, "variable", line_idx, args[0][1], args[0][2], args[0][0], {"role": "mutation"})
+    elif spec is not None and spec.positional_params:
+        pos_args = [
+            (tok, t_s, t_e)
+            for tok, t_s, t_e in args
+            if "=" not in tok and tok not in spec.contextual
+        ]
+        char_name = ""
+        for idx, pspec in enumerate(spec.positional_params):
+            if idx >= len(pos_args):
+                break
+            tok, t_s, t_e = pos_args[idx]
+            if pspec.kind == "character":
+                char_name = tok.lower()
+                _add(spans, "hook_arg", line_idx, t_s, t_e, tok, {"character": char_name})
+            elif pspec.kind == "emotion":
+                _add(spans, "emotion", line_idx, t_s, t_e, tok, {"character": char_name})
+            elif pspec.kind == "scene_id":
+                _add(spans, "jump_target", line_idx, t_s, t_e, tok)
+            elif pspec.kind == "variable":
+                _add(spans, "variable", line_idx, t_s, t_e, tok, {"role": "mutation"})
+            elif pspec.kind.startswith("asset:"):
+                ak = pspec.kind.split(":", 1)[1]
+                _add(spans, "hook_arg", line_idx, t_s, t_e, tok, {"asset_kind": ak})
 
     for tok, t_s, t_e in args:
         if tok in ("at", "with", "to"):
