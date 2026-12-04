@@ -250,6 +250,8 @@ class ScriptDocument:
 
     def get_scene_at_line(self, line_0: int) -> str | None:
         target_line = line_0 + 1
+        if self.scene_graph is not None and (hit := self.scene_graph.scene_for_line(target_line)):
+            return hit
         current_label, items_in_scene = None, []
         for item in self.ast_items:
             if isinstance(item, ParsedLabel):

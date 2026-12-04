@@ -26,20 +26,21 @@ from eager.core.events import (
 from eager.core.state import CallFrame, StorySnapshot, fast_clone
 from eager.core.types import resolve_character_id
 from eager.script import (
-    ParsedAppend,
-    ParsedCall,
-    ParsedChoiceSet,
-    ParsedCondJump,
+    Call,
+    CondJump,
+    EmitAppend,
+    EmitDialogue,
+    EmitFreshBox,
+    EmitHook,
+    EmitNarration,
+    EvalSet,
+    Jump,
+    LocalJump,
     ParsedDefault,
-    ParsedDialogue,
-    ParsedFreshBox,
     ParsedHook,
-    ParsedInput,
-    ParsedJump,
-    ParsedLocalJump,
-    ParsedNarration,
-    ParsedReturn,
-    ParsedSet,
+    PromptChoice,
+    PromptInput,
+    Return,
 )
 from eager.script.expr import BUILTIN_EXPR_FUNCTION_NAMES, ExprError, compile_expr
 
@@ -392,7 +393,7 @@ class StoryVM:
             return self._get_persistent_var(name[11:], default)
         return self._variables.get(name, default)
 
-    def _build_choice_prompt(self, item: ParsedChoiceSet) -> ChoicePromptEvent:
+    def _build_choice_prompt(self, item: PromptChoice) -> ChoicePromptEvent:
         options: list[ChoiceOption] = []
         for i, opt in enumerate(item.options):
             enabled = True
@@ -403,7 +404,7 @@ class StoryVM:
                     logger.warning(
                         "Error evaluating choice condition '%s' at line %d: %s",
                         opt.condition,
-                        opt.line_number,
+                        opt.source_line,
                         exc,
                     )
                     enabled = False
@@ -412,20 +413,20 @@ class StoryVM:
                     i,
                     self._interpolate(opt.text),
                     opt.target,
-                    opt.line_number,
+                    opt.source_line,
                     opt.condition,
                     enabled,
                 )
             )
-        return ChoicePromptEvent(tuple(options), item.line_number, item.timeout, item.default_index)
+        return ChoicePromptEvent(tuple(options), item.source_line, item.timeout, item.default_index)
 
-    def _make_input_prompt(self, item: ParsedInput) -> TextInputPromptEvent:
+    def _make_input_prompt(self, item: PromptInput) -> TextInputPromptEvent:
         return TextInputPromptEvent(
             item.var_name,
             self._interpolate(item.prompt),
             self._interpolate(item.default),
             item.max_length,
-            item.line_number,
+            item.source_line,
         )
 
     def save(self) -> StorySnapshot:
@@ -486,12 +487,12 @@ class StoryVM:
         )
         if snapshot.pending_choice_beat is not None and self._current_scene_id is not None:
             scene = self._graph.nodes.get(self._current_scene_id)
-            if scene and 0 <= snapshot.pending_choice_beat < len(scene.body):
-                item = scene.body[snapshot.pending_choice_beat]
-                if isinstance(item, ParsedChoiceSet):
-                    self._pending_choice = self._build_choice_prompt(item)
-                elif isinstance(item, ParsedInput):
-                    self._pending_text_input = self._make_input_prompt(item)
+            if scene and 0 <= snapshot.pending_choice_beat < len(scene.instructions):
+                instr = scene.instructions[snapshot.pending_choice_beat]
+                if isinstance(instr, PromptChoice):
+                    self._pending_choice = self._build_choice_prompt(instr)
+                elif isinstance(instr, PromptInput):
+                    self._pending_text_input = self._make_input_prompt(instr)
 
     def _pop_inline_frames(self) -> None:
         while self._call_stack and self._call_stack[-1].kind == "inline":
@@ -570,12 +571,13 @@ class StoryVM:
                 self._persistent_dirty = True
         self._just_entered_scene, self._is_ended, self._next_transition_target = True, False, None
 
-    def _make_hook_event(self, item: ParsedHook) -> HookEvent:
+    def _make_hook_event(self, item: EmitHook | ParsedHook) -> HookEvent:
         parts = self._interpolate(item.hook_name).split(None, 1)
+        line_num = item.source_line if isinstance(item, EmitHook) else item.line_number
         return HookEvent(
             parts[0] if parts else "",
             parts[1] if len(parts) > 1 else "",
-            item.line_number,
+            line_num,
             parsed_args=item.parsed_args,
         )
 
@@ -592,7 +594,7 @@ class StoryVM:
         self._is_ended = True
         return StoryEndEvent(scene_id=scene_id, reason=reason)
 
-    def _exec_set(self, item: ParsedSet) -> None:
+    def _exec_set(self, item: EvalSet) -> None:
         val = self._evaluate_expr(item.expr_src)
         target, op = item.target, item.op
         default_cur = 0 if op in ("+=", "-=") else 1
@@ -600,11 +602,11 @@ class StoryVM:
         key = target[11:] if is_pers else target
         if is_pers and (not key or "." in key or key.startswith("_")):
             raise StoryRuntimeError(
-                f"Invalid persistent variable target '{target}' at line {item.line_number}"
+                f"Invalid persistent variable target '{target}' at line {item.source_line}"
             )
         if not is_pers and ("." in key or not key.isidentifier()):
             raise StoryRuntimeError(
-                f"Invalid variable target '{target}' at line {item.line_number}"
+                f"Invalid variable target '{target}' at line {item.source_line}"
             )
         try:
             if op == "=" or op not in _AUG_OPS:
@@ -623,7 +625,7 @@ class StoryVM:
                 self._variables[key] = new_val
         except (ZeroDivisionError, TypeError, ValueError) as exc:
             raise StoryRuntimeError(
-                f"Error executing '{target} {op} ...' at line {item.line_number}: {exc}"
+                f"Error executing '{target} {op} ...' at line {item.source_line}: {exc}"
             ) from exc
 
     def step(self) -> StoryEvent | None:
@@ -654,25 +656,25 @@ class StoryVM:
             self._just_entered_scene = False
             return SceneEnterEvent(scene.id, scene.display_name, scene.line_number)
 
-        while self._beat_index < len(scene.body):
-            item = scene.body[self._beat_index]
-            if isinstance(item, ParsedSet):
-                self._exec_set(item)
+        while self._beat_index < len(scene.instructions):
+            instr = scene.instructions[self._beat_index]
+            if isinstance(instr, EvalSet):
+                self._exec_set(instr)
                 self._beat_index += 1
                 continue
-            if isinstance(item, ParsedCondJump):
+            if isinstance(instr, CondJump):
                 self._beat_index = (
                     self._beat_index + 1
-                    if self._evaluate_expr(item.condition)
-                    else item.target_index
+                    if self._evaluate_expr(instr.condition)
+                    else instr.target_index
                 )
                 continue
-            if isinstance(item, ParsedLocalJump):
-                self._beat_index = item.target_index
+            if isinstance(instr, LocalJump):
+                self._beat_index = instr.target_index
                 continue
             self._beat_index += 1
-            if isinstance(item, ParsedDialogue):
-                raw_sp = self._interpolate(item.speaker)
+            if isinstance(instr, EmitDialogue):
+                raw_sp = self._interpolate(instr.speaker)
                 cid = (
                     resolve_character_id(raw_sp, self._graph.characters)
                     if self._graph.characters
@@ -682,38 +684,38 @@ class StoryVM:
                 disp_sp = cfg.get("name", raw_sp) if isinstance(cfg, Mapping) else raw_sp
                 return DialogueEvent(
                     disp_sp,
-                    self._interpolate(item.text),
-                    item.voice,
-                    item.emotion,
-                    item.line_number,
+                    self._interpolate(instr.text),
+                    instr.voice,
+                    instr.emotion,
+                    instr.source_line,
                     cid or raw_sp.strip().lower(),
                 )
-            if isinstance(item, (ParsedNarration, ParsedAppend, ParsedFreshBox)):
+            if isinstance(instr, (EmitNarration, EmitAppend, EmitFreshBox)):
                 ev_cls = (
                     NarrationEvent
-                    if isinstance(item, ParsedNarration)
+                    if isinstance(instr, EmitNarration)
                     else AppendEvent
-                    if isinstance(item, ParsedAppend)
+                    if isinstance(instr, EmitAppend)
                     else FreshBoxEvent
                 )
-                return ev_cls(text=self._interpolate(item.text), line_number=item.line_number)
-            if isinstance(item, ParsedHook):
-                return self._make_hook_event(item)
-            if isinstance(item, ParsedChoiceSet):
-                self._pending_choice = self._build_choice_prompt(item)
+                return ev_cls(text=self._interpolate(instr.text), line_number=instr.source_line)
+            if isinstance(instr, EmitHook):
+                return self._make_hook_event(instr)
+            if isinstance(instr, PromptChoice):
+                self._pending_choice = self._build_choice_prompt(instr)
                 return self._pending_choice
-            if isinstance(item, ParsedInput):
-                self._pending_text_input = self._make_input_prompt(item)
+            if isinstance(instr, PromptInput):
+                self._pending_text_input = self._make_input_prompt(instr)
                 return self._pending_text_input
-            if isinstance(item, ParsedJump):
+            if isinstance(instr, Jump):
                 if scene.is_anonymous:
                     self._pop_inline_frames()
-                self._next_transition_target = item.target
-                return SceneExitEvent(scene.id, "jump", item.target, item.line_number)
-            if isinstance(item, ParsedCall):
+                self._next_transition_target = instr.target
+                return SceneExitEvent(scene.id, "jump", instr.target, instr.source_line)
+            if isinstance(instr, Call):
                 self._call_stack.append(CallFrame(scene.id, self._beat_index))
-                self._next_transition_target = item.target
-                return SceneExitEvent(scene.id, "call", item.target, item.line_number)
-            if isinstance(item, ParsedReturn):
-                return self._pop_call_stack(scene.id, item.line_number, "completed")
+                self._next_transition_target = instr.target
+                return SceneExitEvent(scene.id, "call", instr.target, instr.source_line)
+            if isinstance(instr, Return):
+                return self._pop_call_stack(scene.id, instr.source_line, "completed")
         return self._pop_call_stack(scene.id, scene.line_number, "terminal")

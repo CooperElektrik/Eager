@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, ClassVar, Protocol, TypeAlias, runtime_checkable
 
@@ -421,3 +422,99 @@ class ProjectConfig:
             custom_hooks=_parse_extension_map(ext.get("custom_hooks")),
             computed_vars=_parse_extension_map(ext.get("computed_vars")),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class IfBranch:
+    """A single conditional branch inside an :class:`IfBlockNode`."""
+
+    condition: str
+    body: tuple[Any, ...]
+    line_number: int
+
+
+@dataclass(frozen=True, slots=True)
+class IfBlockNode(_TypedNode):
+    """Hierarchical AST representation of an ``@if / @elif / @else / @end`` block."""
+
+    branches: tuple[IfBranch, ...]
+    else_body: tuple[Any, ...] = ()
+    line_number: int = 0
+    end_line: int = 0
+    start_col: int = 0
+    end_col: int = 0
+    _type: ClassVar[str] = "if_block"
+
+
+def build_ast_tree(items: Sequence[ParsedItem]) -> tuple[Any, ...]:
+    """Fold flat ``ParsedIf / ParsedElif / ParsedElse / ParsedEnd`` markers into :class:`IfBlockNode`s."""
+    # Each frame: [if_item, branches_list, cur_cond, cur_line, cur_body, in_else, else_body]
+    stack: list[list[Any]] = []
+    root: list[Any] = []
+
+    def _cur_target() -> list[Any]:
+        if not stack:
+            return root
+        top = stack[-1]
+        return top[6] if top[5] else top[4]
+
+    for item in items:
+        if isinstance(item, ParsedIf):
+            stack.append([item, [], item.expr_src, item.line_number, [], False, []])
+        elif isinstance(item, ParsedElif):
+            if not stack:
+                continue
+            top = stack[-1]
+            if not top[5]:
+                top[1].append(IfBranch(top[2], tuple(top[4]), top[3]))
+            top[2], top[3], top[4] = item.expr_src, item.line_number, []
+        elif isinstance(item, ParsedElse):
+            if not stack:
+                continue
+            top = stack[-1]
+            if not top[5]:
+                top[1].append(IfBranch(top[2], tuple(top[4]), top[3]))
+                top[4] = []
+                top[5] = True
+        elif isinstance(item, ParsedEnd):
+            if not stack:
+                continue
+            top = stack.pop()
+            if not top[5]:
+                top[1].append(IfBranch(top[2], tuple(top[4]), top[3]))
+            if_item: ParsedIf = top[0]
+            _cur_target().append(
+                IfBlockNode(
+                    branches=tuple(top[1]),
+                    else_body=tuple(top[6]),
+                    line_number=if_item.line_number,
+                    end_line=item.line_number,
+                    start_col=if_item.start_col,
+                    end_col=item.end_col,
+                )
+            )
+        elif isinstance(item, ParsedChoiceSet):
+            new_opts = tuple(
+                replace(opt, body=build_ast_tree(opt.body)) if opt.body else opt
+                for opt in item.options
+            )
+            _cur_target().append(replace(item, options=new_opts))
+        else:
+            _cur_target().append(item)
+
+    while stack:
+        top = stack.pop()
+        if not top[5]:
+            top[1].append(IfBranch(top[2], tuple(top[4]), top[3]))
+        if_item = top[0]
+        _cur_target().append(
+            IfBlockNode(
+                branches=tuple(top[1]),
+                else_body=tuple(top[6]),
+                line_number=if_item.line_number,
+                end_line=if_item.line_number,
+                start_col=if_item.start_col,
+                end_col=if_item.end_col,
+            )
+        )
+    return tuple(root)

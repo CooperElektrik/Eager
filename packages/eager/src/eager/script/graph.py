@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from eager.script.ast import ParsedItem
+    from eager.script.ir import VmInstruction
 
 __all__ = ["EdgeKind", "SceneEdge", "SceneGraph", "SceneNode", "parse_graph", "to_graph"]
 
@@ -46,6 +47,13 @@ class SceneNode:
     speakers: tuple[str, ...]
     hooks: tuple[str, ...]
     is_anonymous: bool = False
+    instructions: tuple[VmInstruction, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.instructions and self.body:
+            from eager.script.ir import compile_scene_ir
+
+            object.__setattr__(self, "instructions", compile_scene_ir(self.body, self.id))
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,15 +80,28 @@ class SceneGraph:
     defaults: tuple[ParsedItem, ...] = ()
     _outgoing: dict[str, tuple[str, ...]] = field(init=False, repr=False, compare=False)
     _incoming: dict[str, tuple[str, ...]] = field(init=False, repr=False, compare=False)
+    _line_to_scene: dict[int, str] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         outgoing: dict[str, dict[str, None]] = {}
         incoming: dict[str, dict[str, None]] = {}
+        line_map: dict[int, str] = {}
         for edge in self.edges:
             outgoing.setdefault(edge.source, {})[edge.target] = None
             incoming.setdefault(edge.target, {})[edge.source] = None
+        for nid, node in self.nodes.items():
+            if not node.is_anonymous and node.line_number > 0:
+                line_map.setdefault(node.line_number, nid)
+            for instr in node.instructions:
+                if instr.source_line > 0 and (node.is_anonymous or instr.source_line not in line_map):
+                    line_map[instr.source_line] = instr.source_scene_id or nid
         object.__setattr__(self, "_outgoing", {k: tuple(v) for k, v in outgoing.items()})
         object.__setattr__(self, "_incoming", {k: tuple(v) for k, v in incoming.items()})
+        object.__setattr__(self, "_line_to_scene", line_map)
+
+    def scene_for_line(self, line_number: int) -> str | None:
+        """Return the scene (or anonymous inline scene) owning 1-based *line_number*."""
+        return self._line_to_scene.get(line_number)
 
     def successors(self, node_id: str) -> list[str]:
         return list(self._outgoing.get(node_id, ()))
