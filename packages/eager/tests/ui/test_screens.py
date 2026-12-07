@@ -11,15 +11,15 @@ import pytest
 from eager.backends.renderers.null import NullRenderer
 from eager.core.types import Color, Rect
 from eager.session import GameSession
+from eager.ui.layout import ButtonNode, GridBox, SaveSlotNode, SliderNode, VBox
 from eager.ui.screens import (
-    Button,
     ConfirmModalScreen,
     ExtrasScreen,
     Screen,
     ScreenManager,
-    Slider,
     TitleScreen,
 )
+from eager.ui.theme import DEFAULT_THEME, ThemeSpec
 
 
 def _as_session(session: Any) -> GameSessionProtocol:
@@ -86,9 +86,10 @@ class FakeSession:
 
 class TestScreensAndProject:
     def test_button_and_screen_interaction(self):
-        btn = Button(Rect(10, 10, 100, 40), "Click Me")
-        assert btn.hit_test(50, 20)
-        assert not (btn.hit_test(200, 200))
+        btn = ButtonNode("Click Me", width=100, height=40)
+        btn.layout(Rect(10, 10, 100, 40))
+        assert btn.hit_test(50, 20) is btn
+        assert btn.hit_test(200, 200) is None
 
         screen = TitleScreen("My Novel")
         mgr = ScreenManager()
@@ -106,13 +107,16 @@ class TestScreensAndProject:
         assert mgr.active_screen.handle_mouse_click(click_x, click_y)
 
     def test_widgets_grid(self):
-        from eager.core.types import Rect
-        from eager.ui.screens import Grid
-
-        grid = Grid(Rect(0, 0, 300, 200), rows=2, cols=3, padding=0.0, spacing_x=0.0, spacing_y=0.0)
-        c0 = grid.cell_rect(0, 0)
+        grid = GridBox(
+            [ButtonNode(f"B{i}") for i in range(6)],
+            columns=3,
+            gap_x=0.0,
+            gap_y=0.0,
+        )
+        grid.layout(Rect(0, 0, 300, 200))
+        c0 = grid.children[0].rect
         assert (c0.x, c0.y, c0.width, c0.height) == (0, 0, 100, 100)
-        c4 = grid.cell_rect_by_index(4)
+        c4 = grid.children[4].rect
         assert (c4.x, c4.y, c4.width, c4.height) == (100, 100, 100, 100)
 
     def test_preferences_screen_toggles(self):
@@ -134,23 +138,23 @@ class TestScreensAndProject:
         session.screens.register(pref_screen)
         session.screens.show("preferences", _as_session(session))
 
-        # Button 0 is Back, Buttons 1..4 are Fullscreen, Skip Unseen, Autosave, Language
+        # Buttons: Fullscreen, Skip Unseen, Autosave, Language, Back
         assert len(pref_screen.buttons) == 5
-        assert "Fullscreen" in pref_screen.buttons[1].text
-        assert "Skip Unseen" in pref_screen.buttons[2].text
-        assert "Autosave" in pref_screen.buttons[3].text
-        assert "Language:" in pref_screen.buttons[4].text
+        fs_btn = next(b for b in pref_screen.buttons if "Fullscreen" in b.text)
+        skip_btn = next(b for b in pref_screen.buttons if "Skip Unseen" in b.text)
+        assert any("Autosave" in b.text for b in pref_screen.buttons)
+        assert any("Language:" in b.text for b in pref_screen.buttons)
 
         # Test options buttons (Fullscreen & Skip Unseen toggles)
-        fs_btn = pref_screen.buttons[1]
         assert "[ OFF ]" in fs_btn.text
         assert pref_screen.handle_mouse_click(fs_btn.rect.x + 5, fs_btn.rect.y + 5)
-        assert "[ ON ]" in pref_screen.buttons[1].text
+        fs_btn_after = next(b for b in pref_screen.buttons if "Fullscreen" in b.text)
+        assert "[ ON ]" in fs_btn_after.text
 
-        skip_btn = pref_screen.buttons[2]
         assert "[ OFF ]" in skip_btn.text
         assert pref_screen.handle_mouse_click(skip_btn.rect.x + 5, skip_btn.rect.y + 5)
-        assert "[ ON ]" in pref_screen.buttons[2].text
+        skip_btn_after = next(b for b in pref_screen.buttons if "Skip Unseen" in b.text)
+        assert "[ ON ]" in skip_btn_after.text
         assert session.preferences.skip_unseen is True
 
         # Test slider apply
@@ -161,7 +165,7 @@ class TestScreensAndProject:
         # Test on_exit auto-save
         saved_prefs = {"value": False}
         cast(Any, session).save_preferences = lambda: saved_prefs.__setitem__("value", True)
-        back_btn = pref_screen.buttons[0]
+        back_btn = next(b for b in pref_screen.buttons if b.text == "Back")
         assert pref_screen.handle_mouse_click(back_btn.rect.x + 5, back_btn.rect.y + 5)
         assert not session.screens.is_active
         assert saved_prefs["value"] is True
@@ -238,14 +242,13 @@ class TestScreensAndProject:
         screen.on_enter(_as_session(session))
 
         # Slot 1 button should contain title, timestamp, and snippet
-        slot1_btn = screen.buttons[0]
-        assert "Slot 1: The Throne Room" in slot1_btn.text
-        assert "2026-10-13 15:30" in slot1_btn.text
-        assert "Welcome traveler to the kingdom." in slot1_btn.text
+        slots = [b for b in screen.buttons if isinstance(b, SaveSlotNode)]
+        assert "Slot 1: The Throne Room" in slots[0].text
+        assert "2026-10-13 15:30" in slots[0].text
+        assert "Welcome traveler to the kingdom." in slots[0].text
 
         # Slot 2 should show empty
-        slot2_btn = screen.buttons[1]
-        assert "[Empty Slot]" in slot2_btn.text
+        assert "[Empty Slot]" in slots[1].text
 
         # Draw screen
         backend = NullRenderer()
@@ -255,11 +258,10 @@ class TestScreensAndProject:
         )
 
     def test_button_multiline_card_draw(self):
-        btn = Button(Rect(10, 10, 200, 100), "Title Line\nSubtitle Line\nSnippet Line")
+        btn = ButtonNode("Title Line\nSubtitle Line\nSnippet Line")
+        btn.layout(Rect(10, 10, 200, 100))
         backend = NullRenderer()
-        btn.draw(
-            backend, Color(0, 0, 0, 1), Color(1, 1, 1, 1), Color(1, 1, 1, 1), Color(1, 1, 1, 1)
-        )
+        btn.draw(backend, DEFAULT_THEME)
 
         drawn_texts = [c["text"] for c in backend.ui_calls if c["kind"] == "text"]
         assert "Title Line" in drawn_texts
@@ -267,13 +269,10 @@ class TestScreensAndProject:
         assert "Snippet Line" in drawn_texts
 
     def test_save_slot_button_multiline_draw(self):
-        from eager.ui.screens import SaveSlotButton
-
-        btn = SaveSlotButton(Rect(10, 10, 200, 100), "Slot 1\n2026-11-05 12:00\nLast words")
+        btn = SaveSlotNode("Slot 1\n2026-11-05 12:00\nLast words")
+        btn.layout(Rect(10, 10, 200, 100))
         backend = NullRenderer()
-        btn.draw(
-            backend, Color(0, 0, 0, 1), Color(1, 1, 1, 1), Color(1, 1, 1, 1), Color(1, 1, 1, 1)
-        )
+        btn.draw(backend, DEFAULT_THEME)
         drawn_texts = [c["text"] for c in backend.ui_calls if c["kind"] == "text"]
         assert "Slot 1" in drawn_texts
         assert "2026-11-05 12:00" in drawn_texts
@@ -357,7 +356,7 @@ class TestScreensAndProject:
         history_screen.replay_voice("custom_voice.ogg")
         assert session.play_voice_calls == ["custom_voice.ogg"]
 
-        # Scrolling test with voice buttons
+        # Scrolling test with ScrollContainer
         many_entries = [
             DummyEntry("Char", f"Line {i}", voice=f"voice_{i}.ogg" if i % 2 == 0 else None)
             for i in range(15)
@@ -367,16 +366,13 @@ class TestScreensAndProject:
         scroll_session.screens.register(history_screen2)
         scroll_session.screens.show("history", _as_session(scroll_session))
 
-        # Offset 0: displays slice 8..15 (7 entries: indices 8, 9, 10, 11, 12, 13, 14)
-        # Even indices in 8..14 are 8, 10, 12, 14 -> 4 speaker buttons
-        btn_voices = [b.voice for b in history_screen2.buttons if b.voice]
-        assert btn_voices == ["voice_8.ogg", "voice_10.ogg", "voice_12.ogg", "voice_14.ogg"]
-
+        assert history_screen2.max_scroll > 0.0
+        assert history_screen2.scroll_offset == pytest.approx(history_screen2.max_scroll)
+        prev_offset = history_screen2.scroll_offset
         history_screen2.scroll_up()
-        # After scroll_up (offset 1): displays slice 7..14 (indices 7, 8, 9, 10, 11, 12, 13)
-        # Even indices: 8, 10, 12 -> 3 speaker buttons
-        btn_voices2 = [b.voice for b in history_screen2.buttons if b.voice]
-        assert btn_voices2 == ["voice_8.ogg", "voice_10.ogg", "voice_12.ogg"]
+        assert history_screen2.scroll_offset < prev_offset
+        history_screen2.scroll_down()
+        assert history_screen2.scroll_offset == pytest.approx(prev_offset)
 
     def test_proportional_layout_800x600_no_clipping(self):
         """Screens rendered at 800x600 must keep all widgets within bounds without clipping."""
@@ -387,13 +383,12 @@ class TestScreensAndProject:
             TitleScreen,
         )
 
-        # 1. HistoryScreen at 800x600: Up/Down buttons must not be at x=1100, Back button not at y=620
+        # 1. HistoryScreen at 800x600: Up/Down/Back buttons must fit inside [0, 800] x [0, 600]
         history = HistoryScreen(viewport_width=800, viewport_height=600)
-        up_btn = history.buttons[0]
-        down_btn = history.buttons[1]
-        back_btn = history.buttons[2]
+        up_btn = next(b for b in history.buttons if b.text == "^ Up")
+        down_btn = next(b for b in history.buttons if b.text == "v Down")
+        back_btn = next(b for b in history.buttons if b.text == "Back")
 
-        # In 800x600, all buttons must fit completely inside [0, 800] x [0, 600]
         assert up_btn.rect.x + up_btn.rect.width < 800.0
         assert down_btn.rect.x + down_btn.rect.width < 800.0
         assert back_btn.rect.y + back_btn.rect.height < 600.0
@@ -402,15 +397,13 @@ class TestScreensAndProject:
 
         # 2. SaveLoadScreen at 800x600: Grid and Back button must be within bounds
         save_screen = SaveLoadScreen("save", viewport_width=800, viewport_height=600)
-        save_back = save_screen.buttons[-1]
-        assert save_back.rect.y + save_back.rect.height < 600.0
         for b in save_screen.buttons:
             assert b.rect.x + b.rect.width < 800.0
             assert b.rect.y + b.rect.height < 600.0
 
         # 3. PreferencesScreen at 800x600: Sliders, labels, and buttons within bounds
         pref_screen = PreferencesScreen(viewport_width=800, viewport_height=600)
-        pref_back = pref_screen.buttons[0]
+        pref_back = next(b for b in pref_screen.buttons if b.text == "Back")
         assert pref_back.rect.y + pref_back.rect.height < 600.0
         for s in pref_screen.sliders:
             assert s.rect.x + s.rect.width < 800.0
@@ -433,17 +426,17 @@ class TestScreensAndProject:
 
         # HistoryScreen: Up/Down buttons should be placed proportionally near right margin (x > 1280)
         history = HistoryScreen(viewport_width=1920, viewport_height=1080)
-        up_btn = history.buttons[0]
-        back_btn = history.buttons[2]
+        up_btn = next(b for b in history.buttons if b.text == "^ Up")
+        back_btn = next(b for b in history.buttons if b.text == "Back")
         assert up_btn.rect.x > 1280.0
         assert back_btn.rect.y > 720.0
 
         # SaveLoadScreen: Grid slot buttons and back button should scale into 1080p space
         save_screen = SaveLoadScreen("save", viewport_width=1920, viewport_height=1080)
-        save_back = save_screen.buttons[-1]
+        save_back = next(b for b in save_screen.buttons if b.text == "Back")
         assert save_back.rect.y > 720.0
 
-        # PreferencesScreen: language buttons should extend past 1280 or sliders scale
+        # PreferencesScreen: sliders scale beyond 300px
         pref_screen = PreferencesScreen(viewport_width=1920, viewport_height=1080)
         assert pref_screen.sliders[0].rect.width > 300.0
 
@@ -681,8 +674,7 @@ class TestScreensAndProject:
         assert len(session.screens._history_stack) == 1
 
         saveload = cast(SaveLoadScreen, session.screens.active_screen)
-        # Slot 1 is button index 0
-        slot_btn = saveload.buttons[0]
+        slot_btn = next(b for b in saveload.buttons if isinstance(b, SaveSlotNode))
         assert slot_btn.action is not None
         slot_btn.action()
 
@@ -737,27 +729,28 @@ class TestScreensAndProject:
 
     def test_screen_keyboard_navigation(self):
         """Screen.handle_key allows navigating and activating buttons via keyboard."""
-        from eager.core.types import Rect
-        from eager.ui.screens import Button, Screen
-
         screen = Screen("test_screen")
-        clicked = []
-        screen.buttons = [
-            Button(Rect(0, 0, 100, 40), "Btn 0", action=lambda: clicked.append(0)),
-            Button(Rect(0, 50, 100, 40), "Btn 1", action=lambda: clicked.append(1)),
-        ]
+        clicked: list[int] = []
+        screen.root_node = VBox(
+            [
+                ButtonNode("Btn 0", action=lambda: clicked.append(0), width=100, height=40),
+                ButtonNode("Btn 1", action=lambda: clicked.append(1), width=100, height=40),
+            ],
+            gap=10.0,
+        )
+        screen.root_node.layout(Rect(0, 0, 100, 100))
 
         # Down arrow moves focus to Btn 0
         assert screen.handle_key("down") is True
-        assert screen._focused_button_index == 0
-        assert screen.buttons[0].hovered is True
-        assert screen.buttons[1].hovered is False
+        assert screen._focused_index == 0
+        assert screen.buttons[0].focused is True
+        assert screen.buttons[1].focused is False
 
         # Down arrow moves focus to Btn 1
         assert screen.handle_key("down") is True
-        assert screen._focused_button_index == 1
-        assert screen.buttons[0].hovered is False
-        assert screen.buttons[1].hovered is True
+        assert screen._focused_index == 1
+        assert screen.buttons[0].focused is False
+        assert screen.buttons[1].focused is True
 
         # Enter activates focused button
         assert screen.handle_key("enter") is True
@@ -765,7 +758,7 @@ class TestScreensAndProject:
 
         # Up arrow moves focus back to Btn 0
         assert screen.handle_key("up") is True
-        assert screen._focused_button_index == 0
+        assert screen._focused_index == 0
 
         # Space activates focused button
         assert screen.handle_key("space") is True
@@ -806,42 +799,42 @@ def test_history_screen_scroll_bounds_and_voice_button_alignment() -> None:
     screen = HistoryScreen(viewport_width=1280, viewport_height=720)
     screen.on_enter(_as_session(DummySession(backlog)))
 
-    # Max scroll_offset with 10 entries and visible_count=7 is 3 (7 + 3 = 10)
-    for _ in range(10):
+    # Starts at bottom; scrolling up decreases scroll_offset and clamps at 0.0
+    assert screen.scroll_offset == pytest.approx(screen.max_scroll)
+    for _ in range(20):
         screen.scroll_up()
-    assert screen.scroll_offset == 3
+    assert screen.scroll_offset == 0.0
 
     # Draw should align voice buttons with wrapped entry heights (non-uniform y steps)
     screen.draw(FixedWidthNullRenderer(), 1280, 720)
     voice_buttons = [b for b in screen.buttons if getattr(b, "voice", None)]
-    assert len(voice_buttons) == 7
+    assert len(voice_buttons) == 10
     ys = [b.rect.y for b in voice_buttons]
     # Because entries wrap to 3 lines, step > 65.0
     assert ys[1] - ys[0] > 65.0
 
     screen.scroll_down()
-    assert screen.scroll_offset == 2
+    assert screen.scroll_offset > 0.0
 
 
 def test_slider_drag_clamps_outside_bounds_and_width_zero_guard() -> None:
-    from eager.core.types import Rect
-    from eager.ui.screens import Slider
-
     values: list[float] = []
-    s = Slider(Rect(100.0, 100.0, 200.0, 22.0), value=0.5, on_change=values.append)
+    s = SliderNode(value=0.5, on_change=values.append, width=200.0, height=22.0)
+    s.layout(Rect(100.0, 100.0, 200.0, 22.0))
 
     # Dragging above and left of track still clamps to 0.0
-    s.handle_click(50.0, 80.0)
+    s.handle_drag(50.0, 80.0)
     assert s.value == 0.0
     assert values[-1] == 0.0
 
     # Dragging below and right of track still clamps to 1.0
-    s.handle_click(400.0, 160.0)
+    s.handle_drag(400.0, 160.0)
     assert s.value == 1.0
     assert values[-1] == 1.0
 
     # Zero-width slider does not raise ZeroDivisionError
-    s_zero = Slider(Rect(0.0, 0.0, 0.0, 22.0), value=0.5)
+    s_zero = SliderNode(value=0.5, width=0.0, height=22.0)
+    s_zero.layout(Rect(0.0, 0.0, 0.0, 22.0))
     s_zero.handle_click(10.0, 10.0)
     assert s_zero.value == 0.5
 
@@ -886,13 +879,11 @@ def test_screen_handle_key_slider_and_resize_focus_preservation() -> None:
     assert text_speed_slider.value == pytest.approx(0.05)
 
     # Focus highlight survives rebuild_layout and set_viewport
-    pref.handle_key("down")
-    while pref._focused_button_index < 0:
+    while not any(b.focused for b in pref.buttons):
         pref.handle_key("down")
-    focused_idx = pref._focused_button_index
-    assert focused_idx >= 0
+    focused_btn_idx = next(i for i, b in enumerate(pref.buttons) if b.focused)
     pref.set_viewport(1920, 1080)
-    assert pref.buttons[focused_idx].hovered is True
+    assert pref.buttons[focused_btn_idx].focused is True
 
     # TitleScreen.start_game restarts if story already started
     title = TitleScreen()
@@ -983,19 +974,84 @@ def test_history_screen_removes_offscreen_voice_buttons() -> None:
     session.overlay = None
     scr = HistoryScreen(viewport_width=640, viewport_height=40)
     scr.on_enter(session)
-    assert len([b for b in scr.buttons if getattr(b, "voice", None)]) == 7
-    scr.draw(NullRenderer(), 640, 40)
-    remaining_voice = [b for b in scr.buttons if getattr(b, "voice", None) and b.enabled]
-    assert len(remaining_voice) < 7
+    backend = NullRenderer()
+    scr.draw(backend, 640, 40)
+    drawn_voice = [c for c in backend.ui_calls if c["kind"] == "text" and c["text"] == "[>]"]
+    assert len(drawn_voice) < 7
 
 
 def test_screen_slider_keyboard_reachability() -> None:
     scr = Screen("prefs_test")
-    scr.buttons.append(Button(Rect(0, 0, 100, 30), "Back"))
-    scr.sliders.append(Slider(Rect(0, 50, 200, 20), value=0.5))
+    scr.root_node = VBox(
+        [
+            ButtonNode("Back", width=100, height=30),
+            SliderNode(value=0.5, width=200, height=20),
+        ],
+        gap=20.0,
+    )
+    scr.root_node.layout(Rect(0, 0, 200, 100))
 
-    # Up from initial state wraps to the last focus item (the slider)
+    # Up from initial state wraps to the last focusable item (the slider)
     assert scr.handle_key("up") is True
-    assert scr._focused_slider_index == 0
+    assert scr.sliders[0].focused is True
     assert scr.handle_key("right") is True
     assert scr.sliders[0].value == pytest.approx(0.55)
+
+
+def test_screen_theme_spec_and_scroll_routing() -> None:
+    from eager.core.state import Backlog
+    from eager.ui.screens import HistoryScreen
+
+    custom_bg = Color.from_hex("#112233")
+    custom_accent = Color.from_hex("#ffaa00")
+    title = TitleScreen("Themed Game")
+    title.theme = ThemeSpec(bg_color=custom_bg, accent_color=custom_accent, title_font_size=40)
+    backend = NullRenderer()
+    title.draw(backend, 1280, 720)
+    assert any(
+        c["kind"] == "rect" and Color.from_hex(c["color"]) == custom_bg for c in backend.ui_calls
+    )
+    assert any(
+        c["kind"] == "text"
+        and c["text"] == "Themed Game"
+        and c["font_size"] == 40
+        and Color.from_hex(c["color"]) == custom_accent
+        for c in backend.ui_calls
+    )
+
+    # ScrollContainer wheel + scrollbar drag + rollback click on HistoryScreen
+    backlog = Backlog()
+    for i in range(20):
+        backlog.add("Alice", f"Entry {i}", voice=f"v{i}.ogg")
+    rolled_to: list[int] = []
+
+    class RollbackSession(FakeSession):
+        def __init__(self) -> None:
+            super().__init__()
+            self.backlog = backlog
+
+        def rollback_to_backlog_index(self, idx: int) -> bool:
+            rolled_to.append(idx)
+            return True
+
+    sess = RollbackSession()
+    hist = HistoryScreen()
+    sess.screens.register(hist)
+    sess.screens.show("history", _as_session(sess))
+    assert hist.max_scroll > 0.0
+    before = hist.scroll_offset
+    assert hist.handle_scroll(1.0) is True
+    assert hist.scroll_offset < before
+
+    # Dragging scrollbar moves scroll offset to top
+    sc = hist._scroll_container
+    assert sc is not None
+    assert hist.handle_mouse_click(sc.rect.x + sc.rect.width - 4.0, sc.rect.y + 5.0) is True
+    assert hist.scroll_offset < before
+    assert hist.handle_mouse_release(sc.rect.x + sc.rect.width - 4.0, sc.rect.y + 5.0) is True
+
+    # Clicking entry 0 text area triggers rollback_to_backlog_index(0)
+    entry0 = sc.child.children[0]
+    assert hist.handle_mouse_click(entry0.rect.x + 60.0, entry0.rect.y + 10.0) is True
+    assert rolled_to == [0]
+    assert not sess.screens.is_active

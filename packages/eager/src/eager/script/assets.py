@@ -19,6 +19,7 @@ from eager.core.assets import (
 from eager.core.hooks import HOOK_SCHEMA, parse_hook_invocation
 from eager.core.types import resolve_character_id
 from eager.script.ast import (
+    IfBlockNode,
     ParsedCharacter,
     ParsedChoiceSet,
     ParsedDialogue,
@@ -125,7 +126,13 @@ def extract_asset_references(
                 scene_items.append((cur_scene, item))
 
     def _expand_item(sid: str | None, it: ParsedItem) -> Iterable[tuple[str | None, ParsedItem]]:
-        if isinstance(it, ParsedChoiceSet):
+        if isinstance(it, IfBlockNode):
+            for branch in it.branches:
+                for sub in branch.body:
+                    yield from _expand_item(sid, sub)
+            for sub in it.else_body:
+                yield from _expand_item(sid, sub)
+        elif isinstance(it, ParsedChoiceSet):
             for opt in it.options:
                 for sub in opt.body:
                     yield from _expand_item(sid, sub)

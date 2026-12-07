@@ -7,7 +7,7 @@ from typing import Any, Protocol
 
 from eager.core.audio import AudioMixer
 from eager.core.saves import Checkpoint, SaveManager
-from eager.core.state import Backlog, CheckpointHistory, StorySnapshot
+from eager.core.state import CheckpointHistory, StorySnapshot
 from eager.vm.runtime import StoryRuntimeError
 
 logger = logging.getLogger(__name__)
@@ -19,8 +19,9 @@ class SaveSessionHost(Protocol):
 
     vm: Any
     director: Any
+    stage_ctrl: Any
+    dialogue: Any
     audio: AudioMixer
-    backlog: Backlog
     pacer: Any
     save_manager: SaveManager
     checkpoints: CheckpointHistory
@@ -28,9 +29,6 @@ class SaveSessionHost(Protocol):
     renderer: Any
     _last_renderer: Any
     _playtime: float
-    active_choice_prompt: Any
-    active_text_input: Any
-    text_input_buffer: str
     is_finished: bool
     mode: str
 
@@ -46,49 +44,51 @@ class SaveController:
 
     def capture_checkpoint(self) -> Checkpoint:
         h = self.host
+        visual = (
+            h.stage_ctrl.save_visual_state()
+            if hasattr(h.stage_ctrl, "save_visual_state")
+            else h.director.save_visual_state(include_ui=False)
+        )
+        ui = (
+            h.dialogue.save_ui_state()
+            if getattr(h, "_has_director_dialogue", True)
+            else h.director.save_ui_state()
+        )
         return Checkpoint(
             story=h.vm.save().to_dict(),
-            visual=h.director.save_visual_state(include_ui=False),
+            visual=visual,
             audio=h.audio.save_state(),
-            backlog_len=len(h.backlog),
-            ui=h.director.save_ui_state(),
-            backlog=h.backlog.to_list(),
+            backlog_len=len(h.dialogue.backlog),
+            ui=ui,
+            backlog=h.dialogue.backlog.to_list(),
         )
 
     def restore_checkpoint(self, checkpoint: Checkpoint) -> None:
         h = self.host
         h.vm.load(StorySnapshot.from_dict(checkpoint.story))
-        h.director.load_visual_state(checkpoint.visual)
+        if hasattr(h.stage_ctrl, "load_visual_state"):
+            if checkpoint.visual:
+                h.stage_ctrl.load_visual_state(checkpoint.visual)
+        else:
+            h.director.load_visual_state(checkpoint.visual)
         h.audio.load_state(checkpoint.audio)
         h.apply_preferences()
-        h.director.restore_ui_state(checkpoint.ui)
-        h.director.ui_state.visible_chars = None
         h._reset_transient_state()
-        if checkpoint.backlog is not None:
-            h.backlog = Backlog.from_list(
-                checkpoint.backlog, max_entries=h.backlog.max_entries
-            )
-        elif len(h.backlog.entries) > checkpoint.backlog_len:
-            h.backlog.entries = h.backlog.entries[: checkpoint.backlog_len]
-        h.active_choice_prompt = h.vm.pending_choice
-        h.pacer._choice_timeout_remaining = (
-            h.active_choice_prompt.timeout if h.active_choice_prompt is not None else None
+        if not getattr(h, "_has_director_dialogue", True):
+            h.director.restore_ui_state(checkpoint.ui)
+        h.dialogue.restore_checkpoint_state(
+            checkpoint.ui,
+            backlog_data=checkpoint.backlog,
+            backlog_len=checkpoint.backlog_len,
+            pending_choice=h.vm.pending_choice,
+            pending_text_input=getattr(h.vm, "pending_text_input", None),
         )
-        h.pacer._choice_timeout_total = h.pacer._choice_timeout_remaining
-        h.active_text_input = getattr(h.vm, "pending_text_input", None)
-        h.text_input_buffer = (
-            h.active_text_input.default if h.active_text_input is not None else ""
-        )
+        h.pacer.sync_choice_timeout(h.dialogue.active_choice_prompt)
         h.is_finished = h.vm.is_ended
         h.mode = "ended" if h.is_finished else "game"
         scene_id = h.vm.current_scene_id
-        if scene_id is not None:
-            beat_key = f"{scene_id}:{h.vm.beat_index}"
-            h.pacer._last_beat_key = beat_key
-            h.pacer._current_beat_previously_seen = beat_key in h.pacer._seen_beats_set
-        else:
-            h.pacer._last_beat_key = None
-            h.pacer._current_beat_previously_seen = False
+        beat_key = f"{scene_id}:{h.vm.beat_index}" if scene_id is not None else None
+        h.pacer.sync_beat_seen(beat_key)
 
     def save_metadata(self) -> dict[str, Any]:
         h = self.host

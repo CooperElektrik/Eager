@@ -305,3 +305,19 @@ def test_document_scans_scene_bg_play_ambient_and_ignores_stop_volume_assets() -
     assert ("audio", "wind_loop") in asset_refs
     assert ("audio", "theme_main") in asset_refs
     assert not any(name in ("music", "0.5") for _, name in asset_refs)
+
+
+def test_document_lookup_inside_if_block_and_inline_choice() -> None:
+    text = """## Scene 1 --- s1
+@if score > 0
+    ? Choice A
+        Alice: Inside if-choice!
+    Narrator: After choice
+@end
+"""
+    doc = ScriptDocument("file:///if_lookup.es", text)
+    item = doc.get_item_at_line(3)
+    assert item is not None
+    assert getattr(item, "speaker", None) == "Alice"
+    assert doc.get_scene_at_line(3) == "s1__anon_1"
+    assert doc.get_scene_at_line(4) == "s1"

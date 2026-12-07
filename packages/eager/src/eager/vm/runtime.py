@@ -23,6 +23,7 @@ from eager.core.events import (
     StoryEvent,
     TextInputPromptEvent,
 )
+from eager.core.hooks import parse_hook_invocation
 from eager.core.state import CallFrame, StorySnapshot, fast_clone
 from eager.core.types import resolve_character_id
 from eager.script import (
@@ -572,8 +573,11 @@ class StoryVM:
         self._just_entered_scene, self._is_ended, self._next_transition_target = True, False, None
 
     def _make_hook_event(self, item: EmitHook | ParsedHook) -> HookEvent:
-        parts = self._interpolate(item.hook_name).split(None, 1)
         line_num = item.source_line if isinstance(item, EmitHook) else item.line_number
+        if "[" in item.hook_name:
+            cmd, parsed_args = parse_hook_invocation(self._interpolate(item.hook_name))
+            return HookEvent(cmd, parsed_args.raw, line_num, parsed_args=parsed_args)
+        parts = self._interpolate(item.hook_name).split(None, 1)
         return HookEvent(
             parts[0] if parts else "",
             parts[1] if len(parts) > 1 else "",

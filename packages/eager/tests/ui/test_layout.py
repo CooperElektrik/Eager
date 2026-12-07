@@ -10,10 +10,16 @@ from eager.ui.layout import (
     EdgeInsets,
     GridBox,
     HBox,
+    HistoryEntryNode,
+    ImageNode,
     LabelNode,
     Padding,
     Panel,
+    SaveSlotNode,
     ScrollContainer,
+    SliderNode,
+    Spacer,
+    Stack,
     VBox,
 )
 from eager.ui.screens import GameMenuScreen, TitleScreen
@@ -46,6 +52,7 @@ class _MockBackend:
         *,
         font_size: int = 16,
         color: Color | None = None,
+        bold: bool = False,
         anchor_x: str = "left",
         anchor_y: str = "top",
     ) -> None:
@@ -53,6 +60,9 @@ class _MockBackend:
 
     def draw_image(self, *args: Any, **kwargs: Any) -> None:
         pass
+
+    def measure_text(self, text: str, *, font_size: int = 14, **_kw: Any) -> tuple[float, float]:
+        return (len(text) * float(font_size) * 0.5, float(font_size))
 
 
 def test_theme_spec_from_dict() -> None:
@@ -123,3 +133,31 @@ def test_screens_use_vbox_root_node() -> None:
     menu = GameMenuScreen()
     assert menu.root_node is not None
     assert len(menu.buttons) == 7
+
+
+def test_slider_stack_image_spacer_and_scaled_theme() -> None:
+    theme = ThemeSpec(font_size=16, title_font_size=36, header_font_size=28, small_font_size=14)
+    scaled = theme.scaled(1080.0)
+    assert scaled.font_size == 24
+    assert scaled.title_font_size == 54
+    assert scaled.header_font_size == 42
+    assert scaled.small_font_size == 21
+
+    vals: list[float] = []
+    slider = SliderNode(0.25, on_change=vals.append, width=100.0, height=20.0)
+    stack = Stack(
+        [
+            ImageNode("bg_test"),
+            VBox([Spacer(), slider, Spacer()]),
+            SaveSlotNode("Slot 1\n2026-01-01 00:00", width=100.0, height=40.0),
+            HistoryEntryNode(speaker="Alice", emotion="happy", text="Hello!"),
+        ],
+        align="center",
+    )
+    stack.layout(Rect(0.0, 0.0, 400.0, 200.0))
+    assert slider.handle_key("right") is True
+    assert vals[-1] > 0.25
+    backend = _MockBackend()
+    stack.draw(backend, scaled)  # type: ignore[arg-type]
+    assert "Slot 1" in backend.texts
+    assert "Alice (happy)" in backend.texts

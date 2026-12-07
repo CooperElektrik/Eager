@@ -40,6 +40,47 @@ def test_two_space_indented_choice_folding() -> None:
     assert any(f.start_line == 1 and f.end_line == 3 for f in folds)
 
 
+def test_folding_ranges_ast_elif_nested_and_multi_scene() -> None:
+    """AST-driven folding handles multiple scenes, @if/@elif/@else, nested choices, and comments."""
+    text = """\
+## Scene 1 --- s1
+@if flag == 1
+    ? "Inside if"
+        @if nested
+            Narrator: Deep
+        @end
+@elif flag == 2
+    Narrator: Branch two
+@else
+    Narrator: "## Not a label"
+@end
+? "Target only" (s2)
+## Scene 2 --- s2
+# ? "Commented choice"
+Narrator: End
+"""
+    doc = ScriptDocument("file:///ast_fold.es", text)
+    spans = {(r.start_line, r.end_line) for r in compute_folding_ranges(doc)}
+    # Scene 1 (0..11) and Scene 2 (12..14)
+    assert (0, 11) in spans
+    assert (12, 14) in spans
+    # Outer @if..@end (1..10), @elif branch (6..7), inline choice (2..5), nested @if..@end (3..5)
+    assert (1, 10) in spans
+    assert (6, 7) in spans
+    assert (2, 5) in spans
+    assert (3, 5) in spans
+    # Target-only choice (11) and commented choice (13) must not fold
+    assert not any(s == 11 or s == 13 for s, _ in spans)
+
+
+def test_folding_ranges_unclosed_if_block() -> None:
+    text = "## S1 --- s1\n@if score > 0\n    Narrator: Inside\n"
+    doc = ScriptDocument("file:///unclosed.es", text)
+    spans = {(r.start_line, r.end_line) for r in compute_folding_ranges(doc)}
+    assert (0, 2) in spans
+    assert (1, 2) in spans
+
+
 def test_semantic_tokens_no_overlap() -> None:
     text = """## Implicit Title
 Narrator: Hello {voice:audio/clip.ogg} world!

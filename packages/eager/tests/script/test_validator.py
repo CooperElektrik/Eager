@@ -373,3 +373,51 @@ def test_validator_flags_misplaced_directives_and_uses_gt_for_jump() -> None:
     )
     codes = [e.code for e in res_misplaced.errors]
     assert codes.count("E_MISPLACED_DIRECTIVE") == 2
+
+
+def test_validator_recursive_if_block_diagnostics() -> None:
+    # Stray @elif, @else, @end
+    stray_res = validate(parse("## S --- s\n@elif a\n@else\n@end\nAlice: ok\n"))
+    msgs = [e.message for e in stray_res.errors]
+    assert "@elif without matching @if" in msgs
+    assert "@else without matching @if" in msgs
+    assert "@end without matching @if" in msgs
+
+    # @elif after @else and multiple @else
+    bad_order = validate(
+        parse(
+            "## S --- s\n"
+            "@if a\n"
+            "Alice: 1\n"
+            "@else\n"
+            "Alice: 2\n"
+            "@elif b\n"
+            "Alice: 3\n"
+            "@else\n"
+            "Alice: 4\n"
+            "@end\n"
+        )
+    )
+    bad_msgs = [e.message for e in bad_order.errors]
+    assert "@elif cannot follow @else" in bad_msgs
+    assert "Multiple @else clauses in single @if block" in bad_msgs
+
+    # Unclosed @if before new label
+    unclosed_before_label = validate(
+        parse("## S1 --- s1\n@if cond\nAlice: 1\n## S2 --- s2\nAlice: 2\n")
+    )
+    assert any(e.code == "E_UNCLOSED_IF" for e in unclosed_before_label.errors)
+
+    # Unreachable inside one branch does not leak outside, while branch dead code is warned
+    branch_reach = validate(
+        parse(
+            "## S --- s\n"
+            "@if cond\n"
+            "    > s\n"
+            "    Alice: Dead inside branch\n"
+            "@end\n"
+            "Alice: Reachable after @end\n"
+        )
+    )
+    assert len(branch_reach.warnings) == 1
+    assert branch_reach.warnings[0].line_number == 4

@@ -61,6 +61,7 @@ _CINEMATIC_CHOICE_DISABLED_BORDER = Color(1.0, 1.0, 1.0, 0.05)
 _END_BANNER_FILL = Color(0.04, 0.05, 0.07, 0.78)
 _END_TEXT = Color(0.85, 0.88, 0.92, 0.85)
 _TRANSPARENT = Color(0.0, 0.0, 0.0, 0.0)
+_UNSET = object()
 
 
 def _draw_panel(
@@ -633,6 +634,8 @@ class UIOverlay:
     _is_finished: bool = field(init=False, default=False)
     _bounds: Rect | None = field(init=False, default=None)
     _anim_time: float = field(init=False, default=0.0)
+    _last_dialogue_sync: tuple[Any, ...] | None = field(init=False, default=None, repr=False)
+    _last_choice_prompt: Any = field(init=False, default=_UNSET, repr=False)
 
     def __post_init__(self) -> None:
         """Initialize child UI components using current dimensions."""
@@ -672,26 +675,58 @@ class UIOverlay:
         self, ui_state: UIState, choice_prompt: Any | None = None, *, is_read: bool = False
     ) -> None:
         """Mirror narrative state onto the child components."""
-        self._is_finished = bool(getattr(ui_state, "is_finished", False))
-        self.dialogue_box.set_content(
+        speaker_color = getattr(ui_state, "speaker_color", None)
+        is_finished = bool(getattr(ui_state, "is_finished", False))
+        has_choice = choice_prompt is not None
+        sync_sig = (
             ui_state.speaker,
             ui_state.text,
             ui_state.emotion,
-            side_image=ui_state.side_image,
-            visible_chars=ui_state.visible_chars,
-            speaker_color=getattr(ui_state, "speaker_color", None),
+            ui_state.side_image,
+            ui_state.visible_chars,
+            speaker_color,
+            is_finished,
+            has_choice,
+            is_read,
         )
-        self.dialogue_box.is_read = self.quick_menu.is_read = is_read
-        plain_len = (
-            len(self.dialogue_box._get_parsed_text()[0].plain_text) if ui_state.text else 0
-        )
-        is_revealed = ui_state.visible_chars is None or int(ui_state.visible_chars) >= plain_len
-        self.dialogue_box.show_advance_arrow = choice_prompt is None and is_revealed
+        if sync_sig != self._last_dialogue_sync:
+            self._is_finished = is_finished
+            box = self.dialogue_box
+            box.is_read = self.quick_menu.is_read = is_read
+            if (
+                ui_state.text != box.text
+                or ui_state.speaker != box.speaker
+                or ui_state.emotion != box.emotion
+                or ui_state.side_image != box.side_image
+                or ui_state.visible_chars != box.visible_chars
+                or speaker_color != box.speaker_color
+            ):
+                box.set_content(
+                    ui_state.speaker,
+                    ui_state.text,
+                    ui_state.emotion,
+                    side_image=ui_state.side_image,
+                    visible_chars=ui_state.visible_chars,
+                    speaker_color=speaker_color,
+                )
+            if ui_state.visible_chars is None or not ui_state.text:
+                is_revealed = True
+            else:
+                plain_len = len(box._get_parsed_text()[0].plain_text)
+                is_revealed = int(ui_state.visible_chars) >= plain_len
+            box.show_advance_arrow = (not has_choice) and is_revealed
+            self._last_dialogue_sync = sync_sig
+
         if choice_prompt is None:
             if self.choice_menu.options:
                 self.choice_menu.clear()
-        elif tuple(choice_prompt.options) != self.choice_menu.options:
-            self.choice_menu.set_options(choice_prompt.options)
+            self._last_choice_prompt = None
+        elif choice_prompt is not self._last_choice_prompt:
+            opts = choice_prompt.options
+            opts_tuple = opts if isinstance(opts, tuple) else tuple(opts)
+            if opts_tuple != self.choice_menu.options:
+                self.choice_menu.set_options(opts_tuple)
+            self._last_choice_prompt = choice_prompt
 
     def draw(
         self,
@@ -851,11 +886,13 @@ class UIOverlay:
         self.choice_menu.selected_index = index
 
     def set_choice_options(self, options: Any) -> None:
+        self._last_choice_prompt = _UNSET
         self.choice_menu.set_options(options)
 
     def set_dialogue_visible_chars(
         self, visible_chars: int | None = None, *, show_arrow: bool = True
     ) -> None:
+        self._last_dialogue_sync = None
         self.dialogue_box.visible_chars, self.dialogue_box.show_advance_arrow = (
             visible_chars,
             show_arrow,

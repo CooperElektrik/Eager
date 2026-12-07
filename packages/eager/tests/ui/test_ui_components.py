@@ -662,3 +662,50 @@ def test_ui_components_use_normalized_byte_colors() -> None:
     )
     rect_colors = [Color.from_hex(c["color"]) for c in backend.ui_calls if c["kind"] == "rect"]
     assert any(c.r < 0.5 and c.g < 0.5 and c.b < 0.5 for c in rect_colors)
+
+
+def test_ui_overlay_sync_skips_redundant_work_when_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    """UIOverlay.sync avoids re-parsing text and re-applying identical dialogue/choice state."""
+    from eager.core.events import ChoiceOption, ChoicePromptEvent
+
+    overlay = UIOverlay(1280, 720)
+    state = UIState(speaker="Alice", text="Hello {b}world{/b}!", visible_chars=5)
+    prompt = ChoicePromptEvent(options=(ChoiceOption(index=0, text="Go", target="next"),), line_number=1)
+
+    set_content_calls = 0
+    orig_set_content = overlay.dialogue_box.set_content
+    parse_calls = 0
+    orig_get_parsed = overlay.dialogue_box._get_parsed_text
+
+    def tracked_set_content(*args, **kwargs):
+        nonlocal set_content_calls
+        set_content_calls += 1
+        return orig_set_content(*args, **kwargs)
+
+    def tracked_get_parsed():
+        nonlocal parse_calls
+        parse_calls += 1
+        return orig_get_parsed()
+
+    monkeypatch.setattr(overlay.dialogue_box, "set_content", tracked_set_content)
+    monkeypatch.setattr(overlay.dialogue_box, "_get_parsed_text", tracked_get_parsed)
+
+    # First sync applies content and parses text once
+    overlay.sync(state, prompt)
+    assert set_content_calls == 1
+    assert parse_calls == 1
+    assert overlay.dialogue_box.show_advance_arrow is False
+
+    # Repeated sync with identical state is a no-op
+    overlay.sync(state, prompt)
+    overlay.sync(state, prompt)
+    assert set_content_calls == 1
+    assert parse_calls == 1
+
+    # Advancing visible_chars triggers sync update without re-parsing text tags
+    state.visible_chars = None
+    overlay.sync(state, None)
+    assert set_content_calls == 2
+    assert parse_calls == 1
+    assert overlay.dialogue_box.show_advance_arrow is True
+    assert overlay.choice_menu.options == ()

@@ -766,3 +766,43 @@ def test_vm_submit_text_input_sanitizes_tags_and_whitespace() -> None:
     ev2 = vm2.step()
     assert ev2 is not None
     assert getattr(ev2, "text", None) == "Hi Alex"
+
+
+def test_vm_hook_event_interpolates_and_reuses_parsed_args() -> None:
+    from eager.core.events import HookEvent
+    from eager.script.ir import EmitHook
+
+    script = """
+@default room = "library"
+@default trans = "dissolve"
+## Start --- start
+~ bg forest with cut
+~ bg [room] with [trans] duration=1.5
+"""
+    g = parse_graph(script)
+    vm = StoryVM(g)
+    vm.step()  # SceneEnterEvent
+
+    ev_static = vm.step()
+    assert isinstance(ev_static, HookEvent)
+    assert ev_static.hook_name == "bg"
+    assert ev_static.parsed_args is not None
+    assert ev_static.parsed_args.positional == ("forest",)
+    assert ev_static.parsed_args.with_ == "cut"
+
+    # Verify compile-time parsed_args object is reused for static hooks
+    static_ir = next(
+        ins
+        for ins in g.nodes["start"].instructions
+        if isinstance(ins, EmitHook) and "[" not in ins.hook_name
+    )
+    assert ev_static.parsed_args is static_ir.parsed_args
+
+    ev_interp = vm.step()
+    assert isinstance(ev_interp, HookEvent)
+    assert ev_interp.hook_name == "bg"
+    assert ev_interp.args == "library with dissolve duration=1.5"
+    assert ev_interp.parsed_args is not None
+    assert ev_interp.parsed_args.positional == ("library",)
+    assert ev_interp.parsed_args.with_ == "dissolve"
+    assert ev_interp.parsed_args.get_float("duration") == 1.5

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from eager.script.ast import ParsedItem
@@ -61,20 +61,19 @@ def validate(
     from eager.core.hooks import BUILTIN_HOOK_NAMES, validate_hook_args
     from eager.script.ast import (
         EagerScriptError,
+        IfBlockNode,
         ParsedCall,
         ParsedCharacter,
         ParsedChoiceSet,
-        ParsedCondJump,
         ParsedDefault,
         ParsedDialogue,
         ParsedElif,
         ParsedElse,
         ParsedEnd,
+        ParsedError,
         ParsedHook,
-        ParsedIf,
         ParsedJump,
         ParsedLabel,
-        ParsedLocalJump,
         ParsedNarration,
         ParsedReturn,
         ParsedSet,
@@ -114,23 +113,20 @@ def validate(
         ParsedSet: "Variable set statement ('$') must appear inside a scene, not in preamble",
     }
 
-    def _validate_block(block_items: Sequence[Any], *, is_inline: bool) -> None:
+    def _validate_block(
+        block_items: Sequence[ParsedItem],
+        *,
+        is_inline: bool,
+        initial_term: tuple[str, int] | None = None,
+    ) -> None:
         nonlocal has_call, first_call_line, has_return, current_label_seen
-        if_stack: list[list[Any]] = []  # [line_number, has_else]
-        term_info: tuple[str, int] | None = None
-        if_term_stack: list[tuple[str, int] | None] = []
+        term_info: tuple[str, int] | None = initial_term
 
         for item in block_items:
+            if isinstance(item, ParsedError):
+                continue
             if isinstance(item, ParsedLabel):
                 term_info = None
-                if_term_stack.clear()
-                if current_label_seen and if_stack:
-                    _err(
-                        f"Unclosed @if block (started at line {if_stack[-1][0]}) before new scene label",
-                        item.line_number,
-                        code="E_UNCLOSED_IF",
-                    )
-                    if_stack.clear()
                 current_label_seen = True
                 if item.name in labels:
                     _err(
@@ -142,50 +138,14 @@ def validate(
                 else:
                     labels[item.name] = item.line_number
                 continue
-            if isinstance(item, ParsedIf):
-                if term_info is not None:
-                    _warn(
-                        f"Unreachable code: statement after {term_info[0]} (line {term_info[1]}) will never execute",
-                        item.line_number,
-                    )
-                if_term_stack.append(term_info)
-                if is_inline:
-                    term_info = None
-                if not is_inline and not current_label_seen:
-                    _err(
-                        "@if block must appear inside a scene, not in preamble",
-                        item.line_number,
-                        code="E_PREAMBLE_STMT",
-                    )
-                _check_expr(item.expr_src, item.line_number, "condition" if is_inline else "@if")
-                if_stack.append([item.line_number, False])
-                continue
             if isinstance(item, ParsedElif):
-                term_info = if_term_stack[-1] if if_term_stack else None
-                if not if_stack:
-                    _err("@elif without matching @if", item.line_number, code="E_UNMATCHED_BRANCH")
-                elif if_stack[-1][1]:
-                    _err("@elif cannot follow @else", item.line_number, code="E_UNMATCHED_BRANCH")
-                else:
-                    _check_expr(
-                        item.expr_src, item.line_number, "condition" if is_inline else "@elif"
-                    )
+                _err("@elif without matching @if", item.line_number, code="E_UNMATCHED_BRANCH")
                 continue
             if isinstance(item, ParsedElse):
-                term_info = if_term_stack[-1] if if_term_stack else None
-                if not if_stack:
-                    _err("@else without matching @if", item.line_number, code="E_UNMATCHED_BRANCH")
-                elif if_stack[-1][1]:
-                    _err("Multiple @else clauses in single @if block", item.line_number)
-                else:
-                    if_stack[-1][1] = True
+                _err("@else without matching @if", item.line_number, code="E_UNMATCHED_BRANCH")
                 continue
             if isinstance(item, ParsedEnd):
-                term_info = if_term_stack.pop() if if_term_stack else None
-                if not if_stack:
-                    _err("@end without matching @if", item.line_number)
-                else:
-                    if_stack.pop()
+                _err("@end without matching @if", item.line_number)
                 continue
 
             if term_info is not None:
@@ -195,6 +155,38 @@ def validate(
                 )
                 if is_inline:
                     continue
+
+            if isinstance(item, IfBlockNode):
+                if not is_inline and not current_label_seen:
+                    _err(
+                        "@if block must appear inside a scene, not in preamble",
+                        item.line_number,
+                        code="E_PREAMBLE_STMT",
+                    )
+                if not item.is_closed:
+                    _err(
+                        f"Unclosed @if block (started at line {item.line_number})",
+                        item.line_number,
+                        code="E_UNCLOSED_IF",
+                    )
+                branch_term = None if is_inline else term_info
+                for idx, branch in enumerate(item.branches):
+                    ctx = "condition" if is_inline else ("@if" if idx == 0 else "@elif")
+                    _check_expr(branch.condition, branch.line_number, ctx)
+                    _validate_block(branch.body, is_inline=is_inline, initial_term=branch_term)
+                for bad in item.malformed_clauses:
+                    if isinstance(bad, ParsedElif):
+                        _err(
+                            "@elif cannot follow @else",
+                            bad.line_number,
+                            code="E_UNMATCHED_BRANCH",
+                        )
+                    elif isinstance(bad, ParsedElse):
+                        _err("Multiple @else clauses in single @if block", bad.line_number)
+                if item.else_body:
+                    _validate_block(item.else_body, is_inline=is_inline, initial_term=branch_term)
+                continue
+
             if (
                 not is_inline
                 and not current_label_seen
@@ -257,9 +249,6 @@ def validate(
             elif isinstance(item, ParsedDefault):
                 _check_expr(item.expr_src, item.line_number, "@default")
 
-        for line_num, _ in if_stack:
-            _err(f"Unclosed @if block (started at line {line_num})", line_num, code="E_UNCLOSED_IF")
-
     _validate_block(items, is_inline=False)
     for target, line_num, ref_type in references:
         if target not in labels:
@@ -308,9 +297,7 @@ def validate(
                     continue
                 has_branch = False
                 for node in sc.body:
-                    if isinstance(
-                        node, (ParsedChoiceSet, ParsedReturn, ParsedCondJump, ParsedLocalJump)
-                    ):
+                    if isinstance(node, (ParsedChoiceSet, ParsedReturn, IfBlockNode)):
                         has_branch = True
                     elif (
                         isinstance(node, ParsedJump)

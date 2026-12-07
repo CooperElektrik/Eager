@@ -41,8 +41,11 @@ from eager.session.input_router import InputRouter
 from eager.session.pacing import PlaybackPacer
 
 if TYPE_CHECKING:
+    from eager.core.hooks import HookArgs
+    from eager.core.state import Backlog, UIState
     from eager.script.graph import SceneGraph
     from eager.stage.compositor import StageCompositor
+    from eager.stage.controllers import AudioController, DialogueController, StageController
     from eager.stage.director import StageDirector
     from eager.ui.components import UIOverlay
     from eager.ui.screens import ScreenManager
@@ -150,7 +153,6 @@ class GameSession:
         else:
             self.graph = cast("SceneGraph", project_or_script)
         from eager.core.audio import AudioMixer
-        from eager.core.state import Backlog
 
         resolved_save_dir = self._custom_save_dir or get_default_save_dir(
             _resolve_save_game_id(config, self.script_path)
@@ -179,8 +181,6 @@ class GameSession:
         self.translations: TranslationTable = load_locale_table(
             self.locales_dir, getattr(self.preferences, "locale", "en")
         )
-        self.active_text_input: TextInputPromptEvent | None = None
-        self.text_input_buffer: str = ""
         self._suspended = False
         self._suspend_reason: str | None = None
         self._pending_hook_result_var: str | None = None
@@ -213,14 +213,46 @@ class GameSession:
                 virtual_height=virtual_height,
                 audio=self.audio,
                 skip_mode_cb=lambda: self.pacer.skip_mode,
+                get_text_speed=lambda: float(getattr(self.preferences, "text_speed", 50.0)),
             )
         )
         self.compositor: StageCompositor | Any = getattr(self.director, "compositor", None)
         self.director.unlocks = self.unlocks
-        self.director.video_cb = self._on_video_hook
+        if hasattr(self.director, "stage_ctrl"):
+            self.stage_ctrl: StageController | Any = self.director.stage_ctrl
+            self.stage_ctrl.on_video = self._on_video_hook
+        else:
+            custom_stage: Any = self.director
+            self.stage_ctrl = custom_stage
+            custom_stage.video_cb = self._on_video_hook
+        self.audio_ctrl: AudioController | None = getattr(self.director, "audio_ctrl", None)
+        if hasattr(self.director, "dialogue_ctrl"):
+            self.dialogue: DialogueController = self.director.dialogue_ctrl
+            self.dialogue.get_text_speed = lambda: float(
+                getattr(self.preferences, "text_speed", 50.0)
+            )
+            self.dialogue.is_skip_active = lambda: self.pacer.skip_mode
+            self._has_director_dialogue = True
+        else:
+            from eager.stage.compositor import StageCompositor
+            from eager.stage.controllers import (
+                AudioController,
+                DialogueController,
+                StageController,
+            )
+
+            self.dialogue = DialogueController(
+                StageController(StageCompositor()),
+                AudioController(self.audio),
+                ui_state=getattr(self.director, "ui_state", None),
+                get_text_speed=lambda: float(getattr(self.preferences, "text_speed", 50.0)),
+                is_skip_active=lambda: self.pacer.skip_mode,
+            )
+            self._has_director_dialogue = False
+        self.pacer.dialogue = self.dialogue
         self.director.bind(self.dispatcher)
-        register_scene_backgrounds(self.director, config)
-        register_graph_characters(self.director, self.graph)
+        register_scene_backgrounds(self.stage_ctrl, config)
+        register_graph_characters(self.stage_ctrl, self.graph)
         self.checkpoints = CheckpointHistory(max_history=rollback_limit)
         self.keymap = Keymap()
         self.overlay: UIOverlay | Any = (
@@ -229,15 +261,58 @@ class GameSession:
         self.screens: ScreenManager | Any = (
             screens if screens is not None else create_default_screens(config, self)
         )
-        self.backlog = Backlog(max_entries=200)
         self.saves = SaveController(self)
         self.mode: str = "game"
         self.ui_hidden = self.is_finished = False
         self.debug_overlay: bool = False
         self._fps: float = 0.0
-        self.active_choice_prompt: ChoicePromptEvent | None = None
         self._last_event: StoryEvent | None = None
         self._on_quit = self._on_fullscreen = None
+
+    @property
+    def ui_state(self) -> UIState:
+        """Current dialogue/choice UI state managed by :attr:`dialogue`."""
+        return self.dialogue.ui_state
+
+    @ui_state.setter
+    def ui_state(self, value: UIState) -> None:
+        self.dialogue.ui_state = value
+
+    @property
+    def backlog(self) -> Backlog:
+        """Dialogue backlog managed by :attr:`dialogue`."""
+        return self.dialogue.backlog
+
+    @backlog.setter
+    def backlog(self, value: Backlog) -> None:
+        self.dialogue.backlog = value
+
+    @property
+    def active_choice_prompt(self) -> ChoicePromptEvent | None:
+        """Currently active choice prompt managed by :attr:`dialogue`."""
+        return self.dialogue.active_choice_prompt
+
+    @active_choice_prompt.setter
+    def active_choice_prompt(self, value: ChoicePromptEvent | None) -> None:
+        self.dialogue.active_choice_prompt = value
+
+    @property
+    def active_text_input(self) -> TextInputPromptEvent | None:
+        """Currently active text-input prompt managed by :attr:`dialogue`."""
+        return self.dialogue.active_text_input
+
+    @active_text_input.setter
+    def active_text_input(self, value: TextInputPromptEvent | None) -> None:
+        self.dialogue.active_text_input = value
+
+    @property
+    def text_input_buffer(self) -> str:
+        """Current text-input buffer managed by :attr:`dialogue`."""
+        return self.dialogue.text_input_buffer
+
+    @text_input_buffer.setter
+    def text_input_buffer(self, value: str) -> None:
+        self.dialogue.text_input_buffer = value
 
     def set_window_hooks(self, *, on_quit: Any = None, on_fullscreen: Any = None) -> None:
         """Register host window callbacks for quit and fullscreen requests."""
@@ -327,9 +402,7 @@ class GameSession:
         is_finished: bool | None = None,
     ) -> None:
         """Reset transient interaction/suspension state (and optionally playback/mode)."""
-        self.active_choice_prompt = None
-        self.active_text_input = None
-        self.text_input_buffer = ""
+        self.dialogue.clear_prompts()
         self._suspended = False
         self._suspend_reason = None
         self._pending_hook_result_var = None
@@ -339,14 +412,26 @@ class GameSession:
         if is_finished is not None:
             self.is_finished = is_finished
 
-    def _record_backlog_event(self, event: StoryEvent) -> None:
-        """Append dialogue, narration, or append events to the session backlog."""
+    def _sync_fallback_dialogue(self, event: StoryEvent, prev_text: str | None) -> None:
+        """Fallback dialogue sync when a custom mock stage without DialogueController is injected."""
         if isinstance(event, DialogueEvent):
-            self.backlog.add(event.speaker, event.text, voice=event.voice, emotion=event.emotion)
+            self.dialogue.backlog.add(event.speaker, event.text, voice=event.voice, emotion=event.emotion)
+            self.dialogue.setup_text_reveal(event.text)
         elif isinstance(event, (NarrationEvent, FreshBoxEvent)):
-            self.backlog.add(None, event.text)
+            self.dialogue.backlog.add(None, event.text)
+            self.dialogue.setup_text_reveal(event.text)
         elif isinstance(event, AppendEvent):
-            self.backlog.append_to_last(event.text)
+            from eager.core.text import parse_text_tags
+
+            initial_chars = len(parse_text_tags(prev_text).plain_text) if prev_text else 0
+            self.dialogue.backlog.append_to_last(event.text)
+            self.dialogue.setup_text_reveal(self.dialogue.ui_state.text, initial_visible_chars=initial_chars)
+        elif isinstance(event, ChoicePromptEvent):
+            self.dialogue.handle_choice_prompt_event(event)
+        elif isinstance(event, TextInputPromptEvent):
+            self.dialogue.handle_text_input_prompt_event(event)
+        elif isinstance(event, StoryEndEvent):
+            self.dialogue.text_reveal = None
 
     @property
     def is_suspended(self) -> bool:
@@ -400,19 +485,20 @@ class GameSession:
         parse_args: bool = False,
         parse_contextual: bool = False,
         result_var: str | None = None,
-    ) -> Callable[[str], None]:
+    ) -> Callable[[HookArgs], None]:
         """Register a Python hook handler with optional HookArgs parsing and ``into=<var>`` binding."""
         from eager.core.hooks import parse_hook_args
 
-        def _wrapped(raw_args: str) -> None:
-            parsed = (
-                parse_hook_args(raw_args, parse_contextual=parse_contextual)
-                if (parse_args or "into=" in raw_args)
-                else None
-            )
-            into_var = parsed.get_str("into") if parsed is not None else None
+        def _wrapped(args: HookArgs) -> None:
+            into_var = args.get_str("into")
             target_var = into_var or result_var
-            ret = handler(parsed) if parse_args else handler(raw_args)
+            if parse_args:
+                parsed = (
+                    args if parse_contextual else parse_hook_args(args.raw, parse_contextual=False)
+                )
+                ret = handler(parsed)
+            else:
+                ret = handler(args.raw)
             if self._suspended:
                 if target_var:
                     self._pending_hook_result_var = target_var
@@ -431,12 +517,15 @@ class GameSession:
             self.mode = "ended"
             return None
 
-        if self.active_text_input is not None:
-            return self.active_text_input
-        if self.active_choice_prompt is not None:
-            return self.active_choice_prompt
+        if self.dialogue.active_text_input is not None:
+            return self.dialogue.active_text_input
+        if self.dialogue.active_choice_prompt is not None:
+            return self.dialogue.active_choice_prompt
 
-        self.director.finish_animations()
+        if self.compositor is not None:
+            self.compositor.finish_animations()
+        else:
+            self.director.finish_animations()
 
         self.pacer.auto_timer = 0.0
         entered_new_scene = False
@@ -451,14 +540,15 @@ class GameSession:
             if isinstance(event, SceneEnterEvent):
                 entered_new_scene = True
 
-            prev_text = self.director.ui_state.text if event.type == "append" else None
+            prev_text = None if self._has_director_dialogue else self.dialogue.ui_state.text
 
             self.dispatcher.dispatch(event)
             self._last_event = event
             if self._suspended:
                 return event
 
-            self._record_backlog_event(event)
+            if not self._has_director_dialogue:
+                self._sync_fallback_dialogue(event, prev_text)
 
             if isinstance(event, SceneExitEvent):
                 self._flush_persistent()
@@ -479,38 +569,10 @@ class GameSession:
                 else:
                     self.pacer.sync_beat_seen(None)
 
-                text_speed = float(getattr(self.preferences, "text_speed", 50.0))
-                if event.type in ("dialogue", "narration", "fresh_box"):
-                    self.pacer.setup_text_reveal(
-                        getattr(event, "text", ""), text_speed, self.director
-                    )
-                elif event.type == "append":
-                    initial_chars = 0
-                    if prev_text:
-                        from eager.core.text import parse_text_tags
-
-                        initial_chars = len(parse_text_tags(prev_text).plain_text)
-                    self.pacer.setup_text_reveal(
-                        self.director.ui_state.text,
-                        text_speed,
-                        self.director,
-                        initial_visible_chars=initial_chars,
-                    )
-                elif event.type in ("choice_prompt", "story_end"):
-                    self.pacer.text_reveal = None
-                    self.director.ui_state.visible_chars = None
-
                 if isinstance(event, ChoicePromptEvent):
-                    self.active_choice_prompt = event
-                    self.pacer._choice_timeout_remaining = event.timeout
-                    self.pacer._choice_timeout_total = event.timeout
+                    self.pacer.sync_choice_timeout(event)
                     if self.overlay is not None:
                         self.overlay.set_choice_options(event.options)
-                elif isinstance(event, TextInputPromptEvent):
-                    self.active_text_input = event
-                    self.text_input_buffer = event.default
-                    self.pacer.text_reveal = None
-                    self.director.ui_state.visible_chars = None
                 elif isinstance(event, StoryEndEvent):
                     self.is_finished = True
                     self.mode = "ended"
@@ -539,17 +601,15 @@ class GameSession:
 
     def choose(self, choice: int | str) -> StoryEvent | None:
         """Make a branching choice and advance to the next interactive point."""
-        if self.active_choice_prompt is None:
+        prompt = self.dialogue.active_choice_prompt
+        if prompt is None:
             return None
 
         if isinstance(choice, int):
-            if (
-                0 <= choice < len(self.active_choice_prompt.options)
-                and not self.active_choice_prompt.options[choice].enabled
-            ):
+            if 0 <= choice < len(prompt.options) and not prompt.options[choice].enabled:
                 return None
         else:
-            for opt in self.active_choice_prompt.options:
+            for opt in prompt.options:
                 if (opt.target == choice or opt.text == choice) and not opt.enabled:
                     return None
 
@@ -559,12 +619,12 @@ class GameSession:
 
     def submit_text_input(self, value: str | None = None) -> StoryEvent | None:
         """Submit player text for the active @input prompt and advance."""
-        if self.active_text_input is None:
+        if self.dialogue.active_text_input is None:
             return None
-        val = self.text_input_buffer if value is None else value
+        val = self.dialogue.text_input_buffer if value is None else value
         self.vm.submit_text_input(val)
-        self.active_text_input = None
-        self.text_input_buffer = ""
+        self.dialogue.active_text_input = None
+        self.dialogue.text_input_buffer = ""
         return self.advance()
 
     def available_locales(self) -> list[str]:
@@ -596,7 +656,11 @@ class GameSession:
         if self.screens is not None:
             self.screens.hide_all(self)
         self._reset_transient_state(mode="game", is_finished=False)
-        self.director.clear_stage()
+        if hasattr(self.stage_ctrl, "clear_stage"):
+            self.stage_ctrl.clear_stage()
+        if not self._has_director_dialogue:
+            self.director.clear_stage()
+        self.dialogue.clear_state()
         self.vm.jump(scene_id)
         return self.advance()
 
@@ -680,7 +744,7 @@ class GameSession:
 
         self.graph = new_graph
         self.vm.graph = new_graph
-        register_graph_characters(self.director, new_graph)
+        register_graph_characters(self.stage_ctrl, new_graph)
 
         latest = self.checkpoints.get_latest()
         if latest is not None:
@@ -717,11 +781,14 @@ class GameSession:
             computed_vars=self._computed_vars,
         )
         self.vm.translate_fn = self.translations.translate
-        self.director.clear_stage()
+        if hasattr(self.stage_ctrl, "clear_stage"):
+            self.stage_ctrl.clear_stage()
+        if not self._has_director_dialogue:
+            self.director.clear_stage()
+        self.dialogue.clear_state(clear_backlog=True)
         self.audio.stop_all()
 
         self.checkpoints.clear()
-        self.backlog.clear()
         self._playtime = 0.0
         self._last_event = None
         self.pacer._last_beat_key = None
@@ -777,7 +844,10 @@ class GameSession:
             inst_fps = 1.0 / safe_dt
             self._fps = inst_fps if self._fps <= 0.0 else (self._fps * 0.9 + inst_fps * 0.1)
 
-        self.director.step(safe_dt)
+        if self.compositor is not None:
+            self.compositor.step(safe_dt)
+        else:
+            self.director.step(safe_dt)
         self.pacer.update_timers(safe_dt, self)
 
     def draw(
@@ -833,8 +903,10 @@ class GameSession:
             is_read = self.is_current_beat_read()
             self.overlay.set_viewport(width, height, bounds=bounds)
             timeout_ratio: float | None = None
+            choice_prompt = self.dialogue.active_choice_prompt
+            text_input = self.dialogue.active_text_input
             if (
-                self.active_choice_prompt is not None
+                choice_prompt is not None
                 and self.pacer._choice_timeout_remaining is not None
                 and self.pacer._choice_timeout_total
             ):
@@ -843,15 +915,15 @@ class GameSession:
                 )
             self.overlay.draw(
                 ui_backend,
-                self.director.ui_state,
-                self.active_choice_prompt,
+                self.dialogue.ui_state,
+                choice_prompt,
                 is_finished=self.is_finished,
                 show_quick_menu=True,
                 status_badge=status_badge,
                 is_read=is_read,
                 choice_timeout_ratio=timeout_ratio,
-                text_input_prompt=self.active_text_input.prompt if self.active_text_input else None,
-                text_input_value=self.text_input_buffer,
+                text_input_prompt=text_input.prompt if text_input else None,
+                text_input_value=self.dialogue.text_input_buffer,
                 debug_lines=debug_lines,
                 auto_progress=self.pacer.auto_progress(self),
             )

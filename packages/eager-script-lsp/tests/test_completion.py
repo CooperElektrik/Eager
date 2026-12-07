@@ -244,3 +244,115 @@ def test_completions_text_edit_for_tags_vars_and_speaker_display_name(tmp_path: 
     assert isinstance(gold_item.text_edit, TextEdit)
     assert gold_item.text_edit.range.start.character == 7
     assert gold_item.text_edit.new_text == "[gold]"
+
+
+def test_completion_hook_schema_kwargs_and_contextual_scoping(tmp_path: Path) -> None:
+    """Schema-driven hook completions restrict kwargs/contextuals per hook."""
+    (tmp_path / "assets" / "bg").mkdir(parents=True)
+    (tmp_path / "assets" / "bg" / "park.png").write_bytes(b"PNG")
+    (tmp_path / "assets" / "images").mkdir(parents=True)
+    (tmp_path / "assets" / "images" / "badge.png").write_bytes(b"PNG")
+    (tmp_path / "assets" / "videos").mkdir(parents=True)
+    (tmp_path / "assets" / "videos" / "intro.mp4").write_bytes(b"MP4")
+    (tmp_path / "assets" / "audio").mkdir(parents=True)
+    (tmp_path / "assets" / "audio" / "bgm_theme.ogg").write_bytes(b"OGG")
+    (tmp_path / "assets" / "voice").mkdir(parents=True)
+    (tmp_path / "assets" / "voice" / "line1.ogg").write_bytes(b"OGG")
+    (tmp_path / "assets" / "characters" / "alice").mkdir(parents=True)
+    (tmp_path / "assets" / "characters" / "alice" / "smile.png").write_bytes(b"PNG")
+
+    ws = WorkspaceIndex(tmp_path)
+    ws.initialize()
+    text = (
+        '@character alice "Alice"\n'
+        "@default player_name = 'Alex'\n"
+        "## Intro --- intro\n"
+        "~ shake \n"
+        "~ bg_clear \n"
+        "~ bg park \n"
+        "~ bg park with \n"
+        "~ bg park with fade \n"
+        "~ bg park transition=\n"
+        "~ show \n"
+        "~ show alice \n"
+        "~ show alice smile at \n"
+        "~ show alice flip_h=\n"
+        "~ move alice to center easing=\n"
+        "~ image \n"
+        "~ image my_badge \n"
+        "~ image my_badge badge \n"
+        "~ video \n"
+        "~ video intro \n"
+        "~ video intro skippable=\n"
+        "~ scene_bg \n"
+        "~ scene_bg intro \n"
+        "~ input \n"
+        "~ play \n"
+        "~ play voice \n"
+        "~ play_bgm bgm_theme \n"
+        "~ unknown_custom \n"
+    )
+    doc = ws.update_document((tmp_path / "main.es").as_uri(), text)
+
+    def _labels(line_idx: int) -> set[str]:
+        line_str = doc.lines[line_idx]
+        res = compute_completions(doc, ws, Position(line=line_idx, character=len(line_str)))
+        return {it.label for it in res.items}
+
+    # shake: ONLY duration= and intensity= (no flip_h=, z=, color=, loop=, etc.)
+    assert _labels(3) == {"duration=", "intensity="}
+
+    # bg_clear: contextual 'with' + duration=/transition= ONLY
+    assert _labels(4) == {"with", "duration=", "transition="}
+
+    # bg after positional arg: with, duration=, transition=
+    assert _labels(5) == {"with", "duration=", "transition="}
+
+    # bg after 'with ': transition values
+    assert {"fade", "crossfade", "dissolve"}.issubset(_labels(6))
+
+    # bg after 'with fade ': 'with' no longer suggested, only kwargs
+    assert _labels(7) == {"duration=", "transition="}
+
+    # kwarg value completion for transition=
+    assert {"fade", "cut", "crossfade"}.issubset(_labels(8))
+
+    # show arg 0: character IDs only
+    assert _labels(9) == {"alice"}
+
+    # show arg 1 (optional emotion): emotion + contextual ('at', 'with') + show kwargs
+    show_l1 = _labels(10)
+    assert {"smile", "at", "with", "flip_h=", "z=", "scale=", "tint="}.issubset(show_l1)
+
+    # show after 'at ': stage positions
+    assert {"left", "center", "right"}.issubset(_labels(11))
+
+    # kwarg value completion for bool and easing
+    assert _labels(12) == {"true", "false"}
+    assert {"linear", "ease_in_out_cubic"}.issubset(_labels(13))
+
+    # image: arg 0 is freeform name ([]), arg 1 is image asset, arg 2 is 'at' + kwargs
+    assert _labels(14) == set()
+    assert _labels(15) == {"badge"}
+    assert _labels(16) == {"at", "z=", "opacity=", "duration=", "tint="}
+
+    # video: arg 0 is video asset, arg 1 is skippable=, skippable= values are true/false
+    assert _labels(17) == {"intro"}
+    assert _labels(18) == {"skippable="}
+    assert _labels(19) == {"true", "false"}
+
+    # scene_bg: arg 0 is scene_id, arg 1 is background asset
+    assert _labels(20) == {"intro"}
+    assert _labels(21) == {"park"}
+
+    # input: arg 0 is variable name
+    assert _labels(22) == {"player_name"}
+
+    # play / play voice / play_bgm
+    play_0 = _labels(23)
+    assert {"bgm", "music", "voice", "bgm_theme"}.issubset(play_0)
+    assert _labels(24) == {"line1", "voice/line1.ogg"}
+    assert {"fade=", "fade_in=", "volume=", "loop="}.issubset(_labels(25))
+
+    # unknown custom hook does not leak global kwargs
+    assert _labels(26) == set()

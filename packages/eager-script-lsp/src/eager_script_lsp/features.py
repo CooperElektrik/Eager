@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from typing import Any
 
 import eager.script
-from eager.core.hooks import BUILTIN_HOOK_NAMES, BUILTIN_HOOK_USAGE, BUILTIN_HOOKS
-from eager.core.layout import LayoutResolver
+from eager.core.hooks import (
+    BUILTIN_HOOK_NAMES,
+    BUILTIN_HOOK_USAGE,
+    BUILTIN_HOOKS,
+    HOOK_SCHEMA,
+    HookSpec,
+)
+from eager.core.layout import EASING_MAP, LayoutResolver
 from eager.core.types import TransitionKind, resolve_character_id
+from eager.script import IfBlockNode, ParsedChoiceSet, ParsedItem, ParsedLabel
 from eager.script.assets import check_assets
 from eager.script.expr import BUILTIN_EXPR_FUNCTIONS
 from lsprotocol.types import (
@@ -52,7 +60,6 @@ __all__ = [
     "DIRECTIVES",
     "FUNCTION_DOCS",
     "HOOK_DOCS",
-    "HOOK_KWARGS",
     "HOOK_POSITIONS",
     "HOOK_TRANSITIONS",
     "INLINE_TAGS",
@@ -545,16 +552,16 @@ def compute_diagnostics(
 
 HOOK_POSITIONS = list(LayoutResolver.STANDARD_CHARACTER_POSITIONS)
 HOOK_TRANSITIONS = [t.value for t in TransitionKind]
-HOOK_KWARGS = [
-    ("duration=", "duration=${1:1.0}"),
-    ("easing=", "easing=${1:linear}"),
-    ("color=", "color=${1:#ffffff}"),
-    ("flip_h=", "flip_h=${1:true}"),
-    ("z=", "z=${1:0}"),
-    ("fade=", "fade=${1:1.0}"),
-    ("volume=", "volume=${1:1.0}"),
-    ("loop=", "loop=${1:true}"),
-]
+_AUDIO_CHANNELS = ("bgm", "music", "sound", "sfx", "voice", "ambient")
+_HOOK_ARG_TOKEN_RE = re.compile(r'"([^"]*)"|\'([^\']*)\'|(\S+)')
+_KWARG_DEFAULT_SNIPPET: dict[str, str] = {
+    "float": "1.0",
+    "int": "0",
+    "bool": "true",
+    "color": "#ffffff",
+    "easing": "linear",
+    "transition": "fade",
+}
 DIRECTIVES = [
     ("default", "@default ${1:var} = ${2:value}", "Declare a default story variable"),
     (
@@ -596,6 +603,192 @@ def _ci(
         insert_text_format=InsertTextFormat.Snippet if snippet else InsertTextFormat.PlainText,
         sort_text=sort_text,
     )
+
+
+def _complete_hook_kind(
+    kind: str, workspace: WorkspaceIndex, *, char_tok: str = ""
+) -> list[CompletionItem]:
+    if kind == "character":
+        return [
+            _ci(cid, CompletionItemKind.Class, sym.name)
+            for cid, sym in workspace.characters.items()
+        ]
+    if kind == "emotion":
+        if not char_tok:
+            return []
+        cid = resolve_character_id(char_tok, workspace.characters) or char_tok.lower()
+        return [
+            _ci(e, CompletionItemKind.EnumMember, f"{cid} expression")
+            for e in sorted(workspace.asset_index.characters.get(cid, ()))
+        ]
+    if kind == "asset:background":
+        return [
+            _ci(bg, CompletionItemKind.File, "Background asset")
+            for bg in workspace.asset_index.backgrounds
+        ]
+    if kind == "asset:image":
+        return [
+            _ci(img, CompletionItemKind.File, "Image asset")
+            for img in workspace.asset_index.images
+        ]
+    if kind == "asset:audio":
+        return [
+            _ci(a, CompletionItemKind.File, "Audio asset") for a in workspace.asset_index.audio
+        ]
+    if kind == "asset:voice":
+        return [
+            _ci(v, CompletionItemKind.File, "Voice asset")
+            for v in dict.fromkeys(workspace.asset_index.voice)
+        ]
+    if kind == "asset:video":
+        videos = (
+            getattr(workspace.asset_index, "videos", ())
+            or workspace.asset_index.catalog.scan().videos
+        )
+        return [_ci(vid, CompletionItemKind.File, "Video asset") for vid in videos]
+    if kind == "position":
+        return [_ci(p, CompletionItemKind.Constant, "Stage position") for p in HOOK_POSITIONS]
+    if kind == "transition":
+        return [_ci(t, CompletionItemKind.EnumMember, "Transition") for t in HOOK_TRANSITIONS]
+    if kind == "easing":
+        return [
+            _ci(e, CompletionItemKind.EnumMember, "Easing function") for e in sorted(EASING_MAP)
+        ]
+    if kind == "bool":
+        return [_ci(b, CompletionItemKind.Value, "Boolean") for b in ("true", "false")]
+    if kind == "scene_id":
+        return [
+            _ci(sid, CompletionItemKind.Reference, sym.display_name)
+            for sid, sym in workspace.labels.items()
+        ]
+    if kind == "variable":
+        return [
+            _ci(v, CompletionItemKind.Variable, f"Default: {sym.default_val or 'unset'}")
+            for v, sym in workspace.variables.items()
+        ]
+    return []
+
+
+def _tokenize_hook_rest(rest: str) -> tuple[list[str], str]:
+    matches = list(_HOOK_ARG_TOKEN_RE.finditer(rest))
+    if not matches:
+        return [], ""
+    if not rest or rest[-1].isspace():
+        completed = [
+            m.group(1) if m.group(1) is not None else (m.group(2) if m.group(2) is not None else m.group(3))
+            for m in matches
+        ]
+        return completed, ""
+    completed = [
+        m.group(1) if m.group(1) is not None else (m.group(2) if m.group(2) is not None else m.group(3))
+        for m in matches[:-1]
+    ]
+    return completed, matches[-1].group(0)
+
+
+def _complete_hook_args(
+    hook_cmd: str, rest: str, workspace: WorkspaceIndex
+) -> list[CompletionItem]:
+    spec: HookSpec | None = HOOK_SCHEMA.get(hook_cmd)
+    if spec is None:
+        return []
+
+    completed, current = _tokenize_hook_rest(rest)
+    positional_args: list[str] = []
+    used_contextual: set[str] = set()
+    used_kwargs: set[str] = set()
+    pending_contextual: str | None = None
+
+    for tok in completed:
+        if pending_contextual is not None:
+            if "=" not in tok:
+                used_contextual.add(pending_contextual)
+                pending_contextual = None
+                continue
+            pending_contextual = None
+        if "=" in tok:
+            if k := tok.split("=", 1)[0].strip():
+                used_kwargs.add(k)
+        elif tok.lower() in spec.contextual:
+            pending_contextual = tok.lower()
+        else:
+            positional_args.append(tok)
+
+    if "=" in current:
+        k, _, _ = current.partition("=")
+        if (kspec := spec.kwargs_spec.get(k.strip())) is not None:
+            return _complete_hook_kind(kspec.kind, workspace)
+        return []
+
+    if pending_contextual is not None:
+        if pending_contextual == "with":
+            return _complete_hook_kind("transition", workspace)
+        if pending_contextual in ("at", "to"):
+            return _complete_hook_kind("position", workspace)
+        return []
+
+    items: list[CompletionItem] = []
+    arg_idx = len(positional_args)
+
+    if spec.name == "play":
+        if arg_idx == 0:
+            items.extend(
+                _ci(ch, CompletionItemKind.EnumMember, "Audio channel") for ch in _AUDIO_CHANNELS
+            )
+            items.extend(_complete_hook_kind("asset:audio", workspace))
+            return items
+        if arg_idx == 1 and positional_args[0].lower() in _AUDIO_CHANNELS:
+            kind = "asset:voice" if positional_args[0].lower() == "voice" else "asset:audio"
+            return _complete_hook_kind(kind, workspace)
+    elif not spec.positional_params and spec.asset_kind is not None:
+        if arg_idx == spec.asset_arg_index:
+            return _complete_hook_kind(f"asset:{spec.asset_kind}", workspace)
+    elif spec.name in ("pause", "resume", "stop", "volume") and arg_idx == 0:
+        items.extend(
+            _ci(ch, CompletionItemKind.EnumMember, "Audio channel") for ch in _AUDIO_CHANNELS
+        )
+        if spec.name == "volume":
+            items.append(_ci("master", CompletionItemKind.EnumMember, "Master volume"))
+            return items
+        if spec.name in ("pause", "resume"):
+            return items
+    elif arg_idx < len(spec.positional_params):
+        pspec = spec.positional_params[arg_idx]
+        char_tok = ""
+        if pspec.kind == "emotion":
+            char_idx = next(
+                (
+                    i
+                    for i in range(arg_idx - 1, -1, -1)
+                    if spec.positional_params[i].kind == "character"
+                ),
+                None,
+            )
+            if char_idx is not None and char_idx < len(positional_args):
+                char_tok = positional_args[char_idx]
+        items.extend(_complete_hook_kind(pspec.kind, workspace, char_tok=char_tok))
+        if not pspec.optional:
+            return items
+
+    for kw in sorted(spec.contextual - used_contextual):
+        items.append(_ci(kw, CompletionItemKind.Keyword, "Hook clause", f"{kw} "))
+    for k, kspec in spec.kwargs_spec.items():
+        if k not in used_kwargs:
+            default_val = (
+                kspec.default
+                if kspec.default is not None
+                else _KWARG_DEFAULT_SNIPPET.get(kspec.kind, "val")
+            )
+            items.append(
+                _ci(
+                    f"{k}=",
+                    CompletionItemKind.Property,
+                    f"Hook parameter ({kspec.kind})",
+                    f"{k}=${{1:{default_val}}}",
+                    snippet=True,
+                )
+            )
+    return items
 
 
 def compute_completions(
@@ -754,73 +947,9 @@ def compute_completions(
         return CompletionList(is_incomplete=False, items=items)
 
     if m := re.match(r"^\s*~\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+(.*)$", prefix):
-        hook_cmd, rest = m.group(1).lower(), m.group(2)
-        if re.search(r"\bwith\s+[a-zA-Z_]*$", rest):
-            return CompletionList(
-                is_incomplete=False,
-                items=[
-                    _ci(t, CompletionItemKind.EnumMember, "Transition") for t in HOOK_TRANSITIONS
-                ],
-            )
-        if re.search(r"\b(at|to)\s+[a-zA-Z_]*$", rest):
-            return CompletionList(
-                is_incomplete=False,
-                items=[
-                    _ci(p, CompletionItemKind.Constant, "Stage position") for p in HOOK_POSITIONS
-                ],
-            )
-        if hook_cmd in ("bg", "scene") and len(rest.split()) <= 1:
-            return CompletionList(
-                is_incomplete=False,
-                items=[
-                    _ci(bg, CompletionItemKind.File, "Background asset")
-                    for bg in workspace.asset_index.backgrounds
-                ],
-            )
-        if hook_cmd == "image" and len(rest.split()) >= 1:
-            return CompletionList(
-                is_incomplete=False,
-                items=[
-                    _ci(img, CompletionItemKind.File, "Image asset")
-                    for img in workspace.asset_index.images
-                ],
-            )
-        if hook_cmd in ("show", "hide", "move", "expr"):
-            tokens = rest.split()
-            if not tokens or (len(tokens) == 1 and not rest.endswith(" ")):
-                return CompletionList(
-                    is_incomplete=False,
-                    items=[
-                        _ci(cid, CompletionItemKind.Class, sym.name)
-                        for cid, sym in workspace.characters.items()
-                    ],
-                )
-            if hook_cmd in ("show", "expr"):
-                cid = resolve_character_id(tokens[0], workspace.characters) or tokens[0].lower()
-                if exprs := workspace.asset_index.characters.get(cid):
-                    return CompletionList(
-                        is_incomplete=False,
-                        items=[
-                            _ci(e, CompletionItemKind.EnumMember, f"{cid} expression")
-                            for e in sorted(exprs)
-                        ],
-                    )
-        if hook_cmd.startswith("play"):
-            src = (
-                workspace.asset_index.voice
-                if hook_cmd == "play_voice"
-                else workspace.asset_index.audio
-            )
-            return CompletionList(
-                is_incomplete=False,
-                items=[_ci(a, CompletionItemKind.File, "Audio asset") for a in src],
-            )
         return CompletionList(
             is_incomplete=False,
-            items=[
-                _ci(k, CompletionItemKind.Property, "Hook parameter", snip, snippet=True)
-                for k, snip in HOOK_KWARGS
-            ],
+            items=_complete_hook_args(m.group(1).lower(), m.group(2), workspace),
         )
 
     if re.search(r"\{[a-zA-Z0-9_:]*$", prefix):
@@ -938,48 +1067,101 @@ def compute_semantic_tokens(doc: ScriptDocument) -> SemanticTokens:
     return SemanticTokens(data=data)
 
 
+def _node_last_line_0(item: ParsedItem) -> int:
+    if isinstance(item, IfBlockNode):
+        if item.is_closed and item.end_line > 0:
+            return item.end_line - 1
+        last = max(0, item.line_number - 1)
+        for br in item.branches:
+            last = max(last, br.line_number - 1, _ast_last_line_0(br.body))
+        if item.else_body:
+            last = max(last, _ast_last_line_0(item.else_body))
+        return last
+    if isinstance(item, ParsedChoiceSet):
+        last = max(0, item.line_number - 1)
+        for opt in item.options:
+            last = max(last, opt.line_number - 1)
+            if opt.body:
+                last = max(last, _ast_last_line_0(opt.body))
+        return last
+    return max(-1, getattr(item, "line_number", 0) - 1)
+
+
+def _ast_last_line_0(items: Sequence[ParsedItem]) -> int:
+    return max((_node_last_line_0(it) for it in items), default=-1)
+
+
 def compute_folding_ranges(doc: ScriptDocument) -> list[FoldingRange]:
+    if not doc.ast_items:
+        return []
     ranges: list[FoldingRange] = []
+
+    def _walk_items(items: Sequence[ParsedItem]) -> None:
+        for item in items:
+            if isinstance(item, IfBlockNode):
+                start_0 = item.line_number - 1
+                end_0 = (
+                    item.end_line - 1
+                    if item.is_closed and item.end_line > 0
+                    else _node_last_line_0(item)
+                )
+                if end_0 > start_0:
+                    ranges.append(
+                        FoldingRange(
+                            start_line=start_0, end_line=end_0, kind=FoldingRangeKind.Region
+                        )
+                    )
+                for br in item.branches[1:]:
+                    br_start = br.line_number - 1
+                    br_end = _ast_last_line_0(br.body)
+                    if br_end > br_start:
+                        ranges.append(
+                            FoldingRange(
+                                start_line=br_start, end_line=br_end, kind=FoldingRangeKind.Region
+                            )
+                        )
+                for br in item.branches:
+                    _walk_items(br.body)
+                if item.else_body:
+                    _walk_items(item.else_body)
+            elif isinstance(item, ParsedChoiceSet):
+                for opt in item.options:
+                    if opt.body:
+                        opt_start = opt.line_number - 1
+                        opt_end = _ast_last_line_0(opt.body)
+                        if opt_end > opt_start:
+                            ranges.append(
+                                FoldingRange(
+                                    start_line=opt_start,
+                                    end_line=opt_end,
+                                    kind=FoldingRangeKind.Region,
+                                )
+                            )
+                        _walk_items(opt.body)
+
     scene_start: int | None = None
-    if_stack: list[int] = []
-    for i, raw in enumerate(doc.lines):
-        st = raw.strip()
-        if st.startswith("## "):
-            if scene_start is not None and i - 1 > scene_start:
+    for item in doc.ast_items:
+        if isinstance(item, ParsedLabel):
+            label_0 = item.line_number - 1
+            if scene_start is not None and label_0 - 1 > scene_start:
                 ranges.append(
                     FoldingRange(
-                        start_line=scene_start, end_line=i - 1, kind=FoldingRangeKind.Region
+                        start_line=scene_start,
+                        end_line=label_0 - 1,
+                        kind=FoldingRangeKind.Region,
                     )
                 )
-            scene_start = i
-        elif st.startswith("@if "):
-            if_stack.append(i)
-        elif st == "@end" and if_stack:
-            if i > (s_line := if_stack.pop()):
-                ranges.append(
-                    FoldingRange(start_line=s_line, end_line=i, kind=FoldingRangeKind.Region)
-                )
-        elif st.startswith("? "):
-            indent = len(raw) - len(raw.lstrip())
-            j = i + 1
-            while j < len(doc.lines) and (
-                not doc.lines[j].strip()
-                or (len(doc.lines[j]) - len(doc.lines[j].lstrip())) > indent
-            ):
-                j += 1
-            end_j = j - 1
-            while end_j > i and not doc.lines[end_j].strip():
-                end_j -= 1
-            if end_j > i:
-                ranges.append(
-                    FoldingRange(start_line=i, end_line=end_j, kind=FoldingRangeKind.Region)
-                )
+            scene_start = label_0
     if scene_start is not None and len(doc.lines) - 1 > scene_start:
         ranges.append(
             FoldingRange(
-                start_line=scene_start, end_line=len(doc.lines) - 1, kind=FoldingRangeKind.Region
+                start_line=scene_start,
+                end_line=len(doc.lines) - 1,
+                kind=FoldingRangeKind.Region,
             )
         )
+
+    _walk_items(doc.ast_items)
     return ranges
 
 

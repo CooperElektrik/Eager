@@ -879,3 +879,50 @@ def test_compile_time_hook_parsing_and_validation() -> None:
     res = validate(items)
     codes = [w.code for w in res.warnings]
     assert codes.count("W_INVALID_HOOK_ARG") == 4
+
+
+def test_parser_emits_hierarchical_if_block_nodes_directly() -> None:
+    from eager.script import IfBlockNode, ParsedElif, ParsedElse, ParsedEnd, ParsedIf
+
+    script = (
+        "## Start --- start\n"
+        "@if x > 0\n"
+        "Alice: Positive\n"
+        "@else\n"
+        "? Choose\n"
+        "    @if y\n"
+        "        Alice: Nested in choice\n"
+        "    @end\n"
+        "@end\n"
+    )
+    items = parse(script)
+    assert items == list(parse_iter(script))
+    assert not any(
+        isinstance(it, (ParsedIf, ParsedElif, ParsedElse, ParsedEnd)) for it in items
+    )
+    if_nodes = [it for it in items if isinstance(it, IfBlockNode)]
+    assert len(if_nodes) == 1
+    assert if_nodes[0].is_closed
+    choice_set = if_nodes[0].else_body[0]
+    assert isinstance(choice_set, ParsedChoiceSet)
+    assert isinstance(choice_set.options[0].body[0], IfBlockNode)
+
+
+def test_parser_unclosed_if_closes_before_next_label_and_hoists_recovery_errors() -> None:
+    from eager.script import IfBlockNode
+
+    script = (
+        "## First --- first\n"
+        "@if cond\n"
+        "    $ broken %%%\n"
+        "## Second --- second\n"
+        "Bob: Safe\n"
+    )
+    items = parse(script, recovery=True)
+    errors = [it for it in items if isinstance(it, ParsedError)]
+    labels = [it for it in items if isinstance(it, ParsedLabel)]
+    if_nodes = [it for it in items if isinstance(it, IfBlockNode)]
+    assert len(errors) == 1
+    assert [lbl.name for lbl in labels] == ["first", "second"]
+    assert len(if_nodes) == 1
+    assert not if_nodes[0].is_closed

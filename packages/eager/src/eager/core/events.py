@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, ClassVar, TypeAlias
+from typing import Any, ClassVar, TypeAlias
 
-if TYPE_CHECKING:
-    from eager.core.hooks import HookArgs
+from eager.core.hooks import HookArgs, parse_hook_args
 
 __all__ = [
     "AppendEvent",
@@ -196,15 +195,17 @@ class EventDispatcher:
     """Dispatches narrative events and script engine hooks to registered callbacks."""
 
     def __init__(self, *, warn_unhandled_hooks: bool = True, strict_hooks: bool = False) -> None:
-        self._hook_handlers: dict[str, list[_Callable[..., Any]]] = {}
+        self._hook_handlers: dict[str, list[_Callable[[HookArgs], Any]]] = {}
         self._event_handlers: dict[type[StoryEvent], list[_Callable[[Any], Any]]] = {}
         self._any_hook_handlers: list[_Callable[[HookEvent], Any]] = []
         self._any_event_handlers: list[_Callable[[StoryEvent], Any]] = []
         self._unhandled_hook_handlers: list[_Callable[[HookEvent], Any]] = []
         self.warn_unhandled_hooks, self.strict_hooks = warn_unhandled_hooks, strict_hooks
 
-    def on_hook(self, hook_name: str) -> _Callable[[_Callable[..., Any]], _Callable[..., Any]]:
-        def decorator(func: _Callable[..., Any]) -> _Callable[..., Any]:
+    def on_hook(
+        self, hook_name: str
+    ) -> _Callable[[_Callable[[HookArgs], Any]], _Callable[[HookArgs], Any]]:
+        def decorator(func: _Callable[[HookArgs], Any]) -> _Callable[[HookArgs], Any]:
             self._hook_handlers.setdefault(hook_name, []).append(func)
             return func
 
@@ -242,9 +243,15 @@ class EventDispatcher:
             for any_hook in list(self._any_hook_handlers):
                 any_hook(event)
                 handled = True
-            for handler in list(self._hook_handlers.get(event.hook_name, ())):
-                handler(event.args)
-                handled = True
+            if hook_handlers := self._hook_handlers.get(event.hook_name):
+                parsed = (
+                    event.parsed_args
+                    if event.parsed_args is not None
+                    else parse_hook_args(event.args)
+                )
+                for handler in list(hook_handlers):
+                    handler(parsed)
+                    handled = True
             if not handled:
                 for fallback in list(self._unhandled_hook_handlers):
                     fallback(event)

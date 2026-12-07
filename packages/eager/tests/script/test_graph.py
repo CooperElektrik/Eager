@@ -3,6 +3,7 @@
 import pytest
 
 from eager.script import (
+    IfBlockNode,
     ParsedChoiceSet,
     ParsedDialogue,
     ParsedHook,
@@ -328,9 +329,44 @@ Alice: Hello
 """
     graph = parse_graph(script)
     main_node = graph.nodes["main"]
-    # Body should contain the statements from the unclosed @if branch
-    dialogues = [b for b in main_node.body if hasattr(b, "text")]
-    assert any(getattr(b, "text", "") == "Inside unclosed if" for b in dialogues)
+    if_nodes = [b for b in main_node.body if isinstance(b, IfBlockNode)]
+    assert len(if_nodes) == 1
+    assert not if_nodes[0].is_closed
+    assert any(
+        isinstance(b, ParsedDialogue) and b.text == "Inside unclosed if"
+        for b in if_nodes[0].branches[0].body
+    )
+
+
+def test_scene_node_preserves_if_block_and_lowers_nested_inline_choices() -> None:
+    script = """
+## Main --- main
+@if score > 5
+    ? High option
+        Alice: High inline
+@else
+    ? Low option
+        Alice: Low inline
+    <<
+@end
+"""
+    graph = parse_graph(script)
+    main_node = graph.nodes["main"]
+    if_nodes = [b for b in main_node.body if isinstance(b, IfBlockNode)]
+    assert len(if_nodes) == 1
+    if_node = if_nodes[0]
+    assert isinstance(if_node.branches[0].body[0], ParsedChoiceSet)
+    assert if_node.branches[0].body[0].options[0].target == "main__anon_1"
+    assert isinstance(if_node.else_body[0], ParsedChoiceSet)
+    assert if_node.else_body[0].options[0].target == "main__anon_2"
+    assert main_node.speakers == ()
+    assert graph.nodes["main__anon_1"].speakers == ("Alice",)
+    assert "main__anon_1" in graph.nodes
+    assert "main__anon_2" in graph.nodes
+    choice_edges = {e.target: e.condition for e in graph.edges if e.kind == "choice"}
+    assert choice_edges["main__anon_1"] == "score > 5"
+    assert choice_edges["main__anon_2"] == "not (score > 5)"
+    assert "main" not in graph.terminal_scenes()
 
 
 def test_stray_top_level_elif_else_end_do_not_truncate_scene() -> None:

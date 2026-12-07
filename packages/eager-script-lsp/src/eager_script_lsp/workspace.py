@@ -12,6 +12,7 @@ from eager.core.assets import AssetCatalog
 from eager.core.types import CHARACTER_KNOWN_KEYS
 from eager.script import (
     EagerScriptError,
+    IfBlockNode,
     IncludeError,
     ParsedCharacter,
     ParsedChoiceSet,
@@ -132,23 +133,54 @@ def _search_item(items: Any, target_line_1: int, col_0: int | None = None) -> Pa
             for opt in item.options:
                 if opt.body and (found := _search_item(opt.body, target_line_1, col_0)) is not None:
                     return found
+        elif isinstance(item, IfBlockNode):
+            for br in item.branches:
+                if (found := _search_item(br.body, target_line_1, col_0)) is not None:
+                    return found
+            if (
+                item.else_body
+                and (found := _search_item(item.else_body, target_line_1, col_0)) is not None
+            ):
+                return found
     return None
 
 
 def _find_anon_scene(items: Any, parent_scene: str, target_line_1: int) -> str | None:
     anon_counter = 0
-    for it in items:
-        if isinstance(it, ParsedChoiceSet):
-            for opt in it.options:
-                if not opt.body:
-                    continue
-                anon_counter += 1
-                anon_id = anon_scene_id(parent_scene, anon_counter)
-                if any(getattr(sub, "line_number", None) == target_line_1 for sub in opt.body):
-                    return anon_id
-                if nested := _find_anon_scene(opt.body, anon_id, target_line_1):
-                    return nested
-    return None
+
+    def _walk(sub_items: Any) -> str | None:
+        nonlocal anon_counter
+        for it in sub_items:
+            if isinstance(it, ParsedChoiceSet):
+                for opt in it.options:
+                    if not opt.body:
+                        continue
+                    anon_counter += 1
+                    anon_id = anon_scene_id(parent_scene, anon_counter)
+                    if _search_item(opt.body, target_line_1) is not None:
+                        return _find_anon_scene(opt.body, anon_id, target_line_1) or anon_id
+            elif isinstance(it, IfBlockNode):
+                for br in it.branches:
+                    if hit := _walk(br.body):
+                        return hit
+                if it.else_body and (hit := _walk(it.else_body)):
+                    return hit
+        return None
+
+    return _walk(items)
+
+
+def _collect_first_lines(items: Sequence[ParsedItem], out: list[str], limit: int = 3) -> None:
+    for item in items:
+        if len(out) >= limit:
+            return
+        if isinstance(item, (ParsedDialogue, ParsedNarration)):
+            out.append(item.text[:60] + ("..." if len(item.text) > 60 else ""))
+        elif isinstance(item, IfBlockNode):
+            for br in item.branches:
+                _collect_first_lines(br.body, out, limit)
+            if item.else_body:
+                _collect_first_lines(item.else_body, out, limit)
 
 
 class ScriptDocument:
@@ -255,19 +287,21 @@ class ScriptDocument:
         current_label, items_in_scene = None, []
         for item in self.ast_items:
             if isinstance(item, ParsedLabel):
-                if current_label is not None and (
-                    anon := _find_anon_scene(items_in_scene, current_label, target_line)
-                ):
-                    return anon
+                if current_label is not None:
+                    if anon := _find_anon_scene(items_in_scene, current_label, target_line):
+                        return anon
+                    if _search_item(items_in_scene, target_line) is not None:
+                        return current_label
                 current_label, items_in_scene = item.name, []
             elif current_label is not None:
                 items_in_scene.append(item)
             if getattr(item, "line_number", 0) == target_line:
                 return current_label
-        if current_label is not None and (
-            anon := _find_anon_scene(items_in_scene, current_label, target_line)
-        ):
-            return anon
+        if current_label is not None:
+            if anon := _find_anon_scene(items_in_scene, current_label, target_line):
+                return anon
+            if _search_item(items_in_scene, target_line) is not None:
+                return current_label
         return current_label
 
 
@@ -437,14 +471,7 @@ def _extract_doc_symbols(uri: str, doc: ScriptDocument) -> _DocSymbols:
     if doc.scene_graph:
         for nid, node in doc.scene_graph.nodes.items():
             if sym := ds.labels.get(nid):
-                for item in node.body:
-                    if (
-                        isinstance(item, (ParsedDialogue, ParsedNarration))
-                        and len(sym.first_lines) < 3
-                    ):
-                        sym.first_lines.append(
-                            item.text[:60] + ("..." if len(item.text) > 60 else "")
-                        )
+                _collect_first_lines(node.body, sym.first_lines)
         for edge in doc.scene_graph.edges:
             if src := ds.labels.get(edge.source):
                 src.successors.add(edge.target)

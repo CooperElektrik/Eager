@@ -18,9 +18,11 @@ from eager.core.events import (
     SceneEnterEvent,
     SceneExitEvent,
     StoryEndEvent,
+    TextInputPromptEvent,
 )
-from eager.core.hooks import HookArgs, parse_hook_args
-from eager.core.state import UIState
+from eager.core.hooks import HookArgs
+from eager.core.state import Backlog, UIState
+from eager.core.text import TextReveal, parse_text_tags
 from eager.core.types import (
     BLACK,
     WHITE,
@@ -59,7 +61,7 @@ def _opt_float(args: HookArgs, key: str) -> float | None:
 
 
 class EventDispatcherLike(Protocol):
-    def on_hook(self, hook_name: str, /) -> Callable[[Callable[[str], object]], object]: ...
+    def on_hook(self, hook_name: str, /) -> Callable[[Callable[[HookArgs], object]], object]: ...
     def on_event(self, event_type: Any, /) -> Callable[[Callable[[Any], object]], object]: ...
 
 
@@ -137,7 +139,13 @@ class StageController:
         self.characters[cid] = cfg
         return cfg
 
-    def find_character(self, speaker_or_id: str) -> CharacterConfig | None:
+    def find_character(
+        self, speaker_or_id: str | None = None, *, character_id: str | None = None
+    ) -> CharacterConfig | None:
+        if character_id and (cid := character_id.strip().lower()) in self.characters:
+            return self.characters[cid]
+        if not speaker_or_id:
+            return None
         if (cid := resolve_character_id(speaker_or_id, self.characters)) is not None:
             return self.characters.get(cid)
         return None
@@ -155,13 +163,20 @@ class StageController:
             duration,
         )
 
-    def resolve_side_image(self, speaker: str, emotion: str | None = None) -> str | None:
-        if not speaker or (cfg := self.find_character(speaker)) is None:
+    def resolve_side_image(
+        self,
+        speaker: str | None,
+        emotion: str | None = None,
+        *,
+        character_id: str | None = None,
+    ) -> str | None:
+        if (cfg := self.find_character(speaker, character_id=character_id)) is None:
             return None
         if cfg.side_image:
             return cfg.side_image
-        if emotion:
-            return f"{cfg.asset_prefix or cfg.character_id}_{cfg.expressions.get(emotion, emotion)}"
+        if cfg.asset_prefix:
+            raw_expr = emotion.strip().lower() if emotion else cfg.default_expression
+            return f"{cfg.asset_prefix}_{cfg.resolve_expression(raw_expr)}"
         return None
 
     def bind_hooks(self, dispatcher: EventDispatcherLike) -> None:
@@ -186,162 +201,154 @@ class StageController:
         ):
             dispatcher.on_hook(name)(getattr(self, f"handle_{name}"))
 
-    def handle_bg(self, args: str) -> None:
-        parsed = parse_hook_args(args)
-        if not parsed.positional:
+    def handle_bg(self, args: HookArgs) -> None:
+        if not args.positional:
             return
-        asset_id = normalize_background_id(parsed.positional[0])
-        trans = parsed.with_ or parsed.get_str("transition", "cut") or "cut"
+        asset_id = normalize_background_id(args.positional[0])
+        trans = args.with_ or args.get_str("transition", "cut") or "cut"
         self.compositor.set_background(
             asset_id=asset_id,
             transition=trans,
-            duration=parsed.get_float("duration", 0.5 if trans != "cut" else 0.0),
+            duration=args.get_float("duration", 0.5 if trans != "cut" else 0.0),
         )
 
-    def handle_bg_clear(self, args: str) -> None:
-        parsed = parse_hook_args(args)
-        trans = parsed.with_ or parsed.get_str("transition", "cut") or "cut"
+    def handle_bg_clear(self, args: HookArgs) -> None:
+        trans = args.with_ or args.get_str("transition", "cut") or "cut"
         self.compositor.clear_background(
             transition=trans,
-            duration=parsed.get_float("duration", 0.5 if trans != "cut" else 0.0),
+            duration=args.get_float("duration", 0.5 if trans != "cut" else 0.0),
         )
 
-    def handle_scene(self, args: str) -> None:
+    def handle_scene(self, args: HookArgs) -> None:
         if (char_layer := self.compositor.stage.get_layer("characters")) is not None:
             char_layer.clear()
         self._dimmed_characters.clear()
         self.handle_bg(args)
 
-    def handle_image(self, args: str) -> None:
-        parsed = parse_hook_args(args)
-        if len(parsed.positional) < 2:
+    def handle_image(self, args: HookArgs) -> None:
+        if len(args.positional) < 2:
             return
-        elem_id, asset_id = parsed.positional[0], parsed.positional[1]
+        elem_id, asset_id = args.positional[0], args.positional[1]
         self.compositor.show_element(
-            parsed.get_str("layer", "foreground") or "foreground",
+            args.get_str("layer", "foreground") or "foreground",
             elem_id,
             asset_id,
-            position=parsed.at or parsed.get_str("pos", "center") or "center",
-            anchor=Anchor.from_str(parsed.get_str("anchor", "center") or "center"),
-            opacity=parsed.get_float("opacity", 1.0),
-            duration=parsed.get_float("duration", 0.0),
-            z_index=parsed.get_int("z", 0),
+            position=args.at or args.get_str("pos", "center") or "center",
+            anchor=Anchor.from_str(args.get_str("anchor", "center") or "center"),
+            opacity=args.get_float("opacity", 1.0),
+            duration=args.get_float("duration", 0.0),
+            z_index=args.get_int("z", 50),
+            tint=_parse_hook_color(args, "tint", WHITE),
         )
 
-    def _hide_element(self, args: str, *, from_image: bool) -> None:
-        parsed = parse_hook_args(args)
-        pos = list(parsed.positional)
+    def _hide_element(self, args: HookArgs, *, from_image: bool) -> None:
+        pos = list(args.positional)
         if not pos:
             return
         if not from_image and len(pos) >= 2:
             layer, elem_id = pos[0], pos[1]
         else:
-            layer, elem_id = parsed.get_str("layer", "foreground") or "foreground", pos[0]
-        self.compositor.hide_element(layer, elem_id, duration=parsed.get_float("duration", 0.0))
+            layer, elem_id = args.get_str("layer", "foreground") or "foreground", pos[0]
+        self.compositor.hide_element(layer, elem_id, duration=args.get_float("duration", 0.0))
 
-    def handle_hide_image(self, args: str) -> None:
+    def handle_hide_image(self, args: HookArgs) -> None:
         self._hide_element(args, from_image=True)
 
-    def handle_hide_element(self, args: str) -> None:
+    def handle_hide_element(self, args: HookArgs) -> None:
         self._hide_element(args, from_image=False)
 
-    def handle_scene_bg(self, args: str) -> None:
-        parsed = parse_hook_args(args)
-        if len(parsed.positional) < 2:
+    def handle_scene_bg(self, args: HookArgs) -> None:
+        if len(args.positional) < 2:
             return
-        trans = parsed.with_ or parsed.get_str("transition", "crossfade") or "crossfade"
+        trans = args.with_ or args.get_str("transition", "crossfade") or "crossfade"
         self.register_scene_bg(
-            parsed.positional[0],
-            parsed.positional[1],
+            args.positional[0],
+            args.positional[1],
             transition=trans,
-            duration=parsed.get_float("duration", 0.5),
+            duration=args.get_float("duration", 0.5),
         )
 
-    def handle_show(self, args: str) -> None:
-        parsed = parse_hook_args(args)
-        if not parsed.positional:
+    def handle_show(self, args: HookArgs) -> None:
+        if not args.positional:
             return
-        cid, cfg = self.resolve_char(parsed.positional[0])
+        cid, cfg = self.resolve_char(args.positional[0])
         raw_expr = (
-            parsed.positional[1]
-            if len(parsed.positional) >= 2
+            args.positional[1]
+            if len(args.positional) >= 2
             else (
-                parsed.get_str("expression")
-                or parsed.get_str("emotion")
+                args.get_str("expression")
+                or args.get_str("emotion")
                 or (cfg.default_expression if cfg else "default")
             )
         )
         expr = (cfg.expressions.get(raw_expr, raw_expr) if cfg else raw_expr).strip().lower()
         pos = (
-            parsed.at
-            or parsed.get_str("pos")
-            or parsed.get_str("position")
+            args.at
+            or args.get_str("pos")
+            or args.get_str("position")
             or (cfg.default_position if cfg else "center")
         )
-        trans = parsed.with_ or parsed.get_str("transition", "fade") or "fade"
+        trans = args.with_ or args.get_str("transition", "fade") or "fade"
         self.compositor.show_character(
             cid,
             expr,
             position=pos,
             transition=trans,
-            duration=parsed.get_float("duration", 0.3),
-            z_index=parsed.get_int("z", 0),
-            flip_h=parsed.get_bool("flip_h", False),
-            flip_v=parsed.get_bool("flip_v", False),
-            scale=parsed.get_float("scale", 1.0),
-            scale_x=_opt_float(parsed, "scale_x"),
-            scale_y=_opt_float(parsed, "scale_y"),
-            rotation=parsed.get_float("rotation", 0.0),
-            tint=_parse_hook_color(parsed, "tint", WHITE),
+            duration=args.get_float("duration", 0.3),
+            z_index=args.get_int("z", 0),
+            flip_h=args.get_bool("flip_h", False),
+            flip_v=args.get_bool("flip_v", False),
+            scale=args.get_float("scale", 1.0),
+            scale_x=_opt_float(args, "scale_x"),
+            scale_y=_opt_float(args, "scale_y"),
+            rotation=args.get_float("rotation", 0.0),
+            tint=_parse_hook_color(args, "tint", WHITE),
             asset_prefix=cfg.asset_prefix if cfg else None,
         )
 
-    def handle_hide(self, args: str) -> None:
-        parsed = parse_hook_args(args)
-        if not parsed.positional:
+    def handle_hide(self, args: HookArgs) -> None:
+        if not args.positional:
             return
-        cid, _ = self.resolve_char(parsed.positional[0])
-        trans = parsed.with_ or parsed.get_str("transition", "fade") or "fade"
+        cid, _ = self.resolve_char(args.positional[0])
+        trans = args.with_ or args.get_str("transition", "fade") or "fade"
         self.compositor.hide_character(
-            cid, transition=trans, duration=parsed.get_float("duration", 0.3)
+            cid, transition=trans, duration=args.get_float("duration", 0.3)
         )
 
-    def handle_move(self, args: str) -> None:
-        parsed = parse_hook_args(args)
-        if not parsed.positional:
+    def handle_move(self, args: HookArgs) -> None:
+        if not args.positional:
             return
-        cid, _ = self.resolve_char(parsed.positional[0])
+        cid, _ = self.resolve_char(args.positional[0])
         target_pos = (
-            parsed.to
-            or parsed.at
-            or (parsed.positional[1] if len(parsed.positional) >= 2 else None)
-            or parsed.get_str("pos")
-            or parsed.get_str("position")
+            args.to
+            or args.at
+            or (args.positional[1] if len(args.positional) >= 2 else None)
+            or args.get_str("pos")
+            or args.get_str("position")
         )
         if target_pos is None:
             return
-        easing = parsed.get_str("easing", "ease_in_out_quad") or "ease_in_out_quad"
+        easing = args.get_str("easing", "ease_in_out_quad") or "ease_in_out_quad"
         try:
             self.compositor.move_character(
                 cid,
                 target_pos,
-                duration=parsed.get_float("duration", 0.5),
+                duration=args.get_float("duration", 0.5),
                 easing=easing,
             )
         except ValueError:
             self.compositor.move_character(
                 cid,
                 target_pos,
-                duration=parsed.get_float("duration", 0.5),
+                duration=args.get_float("duration", 0.5),
                 easing="ease_in_out_quad",
             )
 
-    def handle_expr(self, args: str) -> None:
-        parsed = parse_hook_args(args)
-        if len(parsed.positional) < 2:
+    def handle_expr(self, args: HookArgs) -> None:
+        if len(args.positional) < 2:
             return
-        cid, cfg = self.resolve_char(parsed.positional[0])
-        raw_expr = parsed.positional[1]
+        cid, cfg = self.resolve_char(args.positional[0])
+        raw_expr = args.positional[1]
         self.compositor.set_expression(
             cid,
             cfg.expressions.get(raw_expr, raw_expr) if cfg else raw_expr,
@@ -349,50 +356,46 @@ class StageController:
         )
 
     def _screen_effect(
-        self, args: str, fn: Callable[..., None], default_dur: float, default_color: Color
+        self, args: HookArgs, fn: Callable[..., None], default_dur: float, default_color: Color
     ) -> None:
-        parsed = parse_hook_args(args)
         fn(
-            duration=parsed.get_float("duration", default_dur),
-            color=_parse_hook_color(parsed, "color", default_color),
+            duration=args.get_float("duration", default_dur),
+            color=_parse_hook_color(args, "color", default_color),
         )
 
-    def handle_fade_in(self, args: str) -> None:
+    def handle_fade_in(self, args: HookArgs) -> None:
         self._screen_effect(args, self.compositor.fade_in, 1.0, BLACK)
 
-    def handle_fade_out(self, args: str) -> None:
+    def handle_fade_out(self, args: HookArgs) -> None:
         self._screen_effect(args, self.compositor.fade_out, 1.0, BLACK)
 
-    def handle_flash(self, args: str) -> None:
+    def handle_flash(self, args: HookArgs) -> None:
         self._screen_effect(args, self.compositor.flash, 0.15, WHITE)
 
-    def handle_shake(self, args: str) -> None:
-        parsed = parse_hook_args(args)
+    def handle_shake(self, args: HookArgs) -> None:
         self.compositor.shake(
-            intensity=parsed.get_float("intensity", 1.0),
-            duration=parsed.get_float("duration", 0.3),
+            intensity=args.get_float("intensity", 1.0),
+            duration=args.get_float("duration", 0.3),
         )
 
-    def handle_camera(self, args: str) -> None:
-        parsed = parse_hook_args(args)
-        if parsed.positional and parsed.positional[0].lower() == "reset":
+    def handle_camera(self, args: HookArgs) -> None:
+        if args.positional and args.positional[0].lower() == "reset":
             self.compositor.reset_camera(
-                duration=parsed.get_float("duration", 0.5),
-                easing=parsed.get_str("easing", "ease_in_out_quad") or "ease_in_out_quad",
+                duration=args.get_float("duration", 0.5),
+                easing=args.get_str("easing", "ease_in_out_quad") or "ease_in_out_quad",
             )
             return
         self.compositor.set_camera(
-            x=_opt_float(parsed, "x"),
-            y=_opt_float(parsed, "y"),
-            zoom=_opt_float(parsed, "zoom"),
-            duration=parsed.get_float("duration", 0.5),
-            easing=parsed.get_str("easing", "ease_in_out_quad") or "ease_in_out_quad",
+            x=_opt_float(args, "x"),
+            y=_opt_float(args, "y"),
+            zoom=_opt_float(args, "zoom"),
+            duration=args.get_float("duration", 0.5),
+            easing=args.get_str("easing", "ease_in_out_quad") or "ease_in_out_quad",
         )
 
-    def handle_video(self, args: str) -> None:
-        parsed = parse_hook_args(args)
-        if parsed.positional and self.on_video is not None:
-            self.on_video(parsed.positional[0], parsed.get_bool("skippable", True))
+    def handle_video(self, args: HookArgs) -> None:
+        if args.positional and self.on_video is not None:
+            self.on_video(args.positional[0], args.get_bool("skippable", True))
 
     def _set_char_tint(self, elem: Any, target_tint: Color) -> None:
         if self.dim_duration > 0.0:
@@ -412,15 +415,19 @@ class StageController:
                     self._set_char_tint(elem, WHITE)
         self._dimmed_characters.clear()
 
-    def update_speaker_dimming(self, active_speaker: str | None) -> None:
+    def update_speaker_dimming(
+        self, active_speaker: str | None, *, character_id: str | None = None
+    ) -> None:
         if not self.dim_inactive_speakers or (
             char_layer := self.compositor.stage.get_layer("characters")
         ) is None:
             return
-        if active_speaker is None:
+        if active_speaker is None and not character_id:
             self.restore_dimmed_speakers()
             return
-        active_eid = self._resolve_speaker_element_id(active_speaker)
+        active_eid = self._resolve_speaker_element_id(
+            active_speaker or "", character_id=character_id
+        )
         for eid, elem in char_layer.elements.items():
             if eid == active_eid:
                 if eid in self._dimmed_characters:
@@ -430,18 +437,23 @@ class StageController:
                 self._set_char_tint(elem, self.dim_color)
                 self._dimmed_characters.add(eid)
 
-    def _resolve_speaker_element_id(self, speaker: str) -> str:
+    def _resolve_speaker_element_id(
+        self, speaker: str, *, character_id: str | None = None
+    ) -> str:
         low = speaker.strip().lower()
+        cid_low = character_id.strip().lower() if character_id else None
         if (char_layer := self.compositor.stage.get_layer("characters")) is None:
+            return cid_low or low
+        if cid_low and char_layer.has_element(cid_low):
+            return cid_low
+        if low and char_layer.has_element(low):
             return low
-        if char_layer.has_element(low):
-            return low
-        if (cfg := self.find_character(speaker)) is not None:
+        if (cfg := self.find_character(speaker, character_id=character_id)) is not None:
             if char_layer.has_element(cfg.character_id):
                 return cfg.character_id
             if cfg.asset_prefix and char_layer.has_element(cfg.asset_prefix):
                 return cfg.asset_prefix
-        return low
+        return cid_low or low
 
     def handle_scene_enter_event(self, event: SceneEnterEvent) -> None:
         if (entry := self.scene_backgrounds.get(event.scene_id)) is not None:
@@ -497,26 +509,27 @@ class AudioController:
         elif not voice and self.audio.is_playing("voice"):
             self.audio.stop("voice")
 
-    def handle_crossfade_bgm(self, args: str) -> None:
+    def handle_crossfade_bgm(self, args: HookArgs) -> None:
         if self.audio is None:
             return
-        parsed = parse_hook_args(args)
-        if not parsed.positional:
+        if not args.positional:
             return
+        track = args.positional[0]
         self.audio.crossfade_bgm(
-            parsed.positional[0],
-            duration=parsed.get_float("duration", 1.0),
-            volume=_opt_float(parsed, "volume"),
-            loop=parsed.get_bool("loop", True),
-            loop_start=_opt_float(parsed, "loop_start"),
-            loop_end=_opt_float(parsed, "loop_end"),
+            track,
+            duration=args.get_float("duration", 1.0),
+            volume=_opt_float(args, "volume"),
+            loop=args.get_bool("loop", True),
+            loop_start=_opt_float(args, "loop_start"),
+            loop_end=_opt_float(args, "loop_end"),
         )
+        if self.on_track_play is not None:
+            self.on_track_play(track)
 
-    def handle_play(self, args: str, channel: str | None = None) -> None:
+    def handle_play(self, args: HookArgs, channel: str | None = None) -> None:
         if self.audio is None:
             return
-        parsed = parse_hook_args(args)
-        pos, kw = parsed.positional, parsed.kwargs
+        pos, kw = args.positional, args.kwargs
         if channel is not None:
             chan = self.audio.normalize_channel(channel)
             asset_id = pos[0] if pos else kw.get("track")
@@ -535,11 +548,11 @@ class AudioController:
         self.audio.play(
             chan,
             asset_id,
-            loop=parsed.get_bool("loop") if "loop" in kw else None,
-            fade_in=parsed.get_float("fade", parsed.get_float("fade_in", 0.0)),
-            volume=_opt_float(parsed, "volume"),
-            loop_start=_opt_float(parsed, "loop_start"),
-            loop_end=_opt_float(parsed, "loop_end"),
+            loop=args.get_bool("loop") if "loop" in kw else None,
+            fade_in=args.get_float("fade", args.get_float("fade_in", 0.0)),
+            volume=_opt_float(args, "volume"),
+            loop_start=_opt_float(args, "loop_start"),
+            loop_end=_opt_float(args, "loop_end"),
         )
         if chan == "music" and self.on_track_play is not None:
             self.on_track_play(asset_id)
@@ -551,28 +564,30 @@ class AudioController:
             or (parsed.positional[0] if parsed.positional else None)
             or parsed.get_str("channel")
             or default
-        )
+        ).strip().lower()
 
-    def handle_stop(self, args: str, channel: str | None = None) -> None:
+    def handle_stop(self, args: HookArgs, channel: str | None = None) -> None:
         if self.audio is None:
             return
-        parsed = parse_hook_args(args)
-        chan = self._resolve_audio_channel(parsed, channel, "music")
-        self.audio.stop(chan, fade_out=parsed.get_float("fade", parsed.get_float("fade_out", 0.0)))
+        chan = self._resolve_audio_channel(args, channel, "all")
+        fade_out = args.get_float("fade", args.get_float("fade_out", 0.0))
+        if chan == "all":
+            self.audio.stop_all(fade_out=fade_out)
+        else:
+            self.audio.stop(chan, fade_out=fade_out)
 
-    def handle_volume(self, args: str, channel: str | None = None) -> None:
+    def handle_volume(self, args: HookArgs, channel: str | None = None) -> None:
         if self.audio is None:
             return
-        parsed = parse_hook_args(args)
-        pos = parsed.positional
+        pos = args.positional
         if channel is not None:
-            chan, val_str = channel, (pos[0] if pos else parsed.get_str("volume"))
+            chan, val_str = channel, (pos[0] if pos else args.get_str("volume"))
         elif len(pos) >= 2:
             chan, val_str = pos[0], pos[1]
         elif len(pos) == 1:
-            chan, val_str = parsed.get_str("channel", "master") or "master", pos[0]
+            chan, val_str = args.get_str("channel", "master") or "master", pos[0]
         else:
-            chan, val_str = parsed.get_str("channel", "master") or "master", parsed.get_str("volume")
+            chan, val_str = args.get_str("channel", "master") or "master", args.get_str("volume")
         if val_str is None:
             return
         try:
@@ -584,40 +599,152 @@ class AudioController:
         else:
             self.audio.set_volume(chan, vol)
 
-    def _pause_resume(self, args: str, channel: str | None, *, resume: bool) -> None:
+    def _pause_resume(self, args: HookArgs, channel: str | None, *, resume: bool) -> None:
         if self.audio is None:
             return
-        chan = self._resolve_audio_channel(parse_hook_args(args), channel, "")
-        if resume:
+        chan = self._resolve_audio_channel(args, channel, "all")
+        if chan == "all":
+            if resume:
+                self.audio.resume_all()
+            else:
+                self.audio.pause_all()
+        elif resume:
             self.audio.resume(chan)
         else:
             self.audio.pause(chan)
 
-    def handle_pause(self, args: str, channel: str | None = None) -> None:
+    def handle_pause(self, args: HookArgs, channel: str | None = None) -> None:
         self._pause_resume(args, channel, resume=False)
 
-    def handle_resume(self, args: str, channel: str | None = None) -> None:
+    def handle_resume(self, args: HookArgs, channel: str | None = None) -> None:
         self._pause_resume(args, channel, resume=True)
 
 
 class DialogueController:
-    """Manages dialogue textbox UIState, choices, and speaker/voice coordination."""
+    """Manages dialogue UIState, typewriter TextReveal, Backlog, and active prompts."""
 
     def __init__(
         self,
         stage_ctrl: StageController,
         audio_ctrl: AudioController,
         ui_state: UIState | None = None,
+        *,
+        backlog: Backlog | None = None,
+        backlog_max_entries: int = 200,
+        get_text_speed: Callable[[], float] | None = None,
+        is_skip_active: Callable[[], bool] | None = None,
     ) -> None:
         self.stage_ctrl = stage_ctrl
         self.audio_ctrl = audio_ctrl
         self.ui_state = ui_state if ui_state is not None else UIState()
+        self.backlog = backlog if backlog is not None else Backlog(max_entries=backlog_max_entries)
+        self.text_reveal: TextReveal | None = None
+        self.active_choice_prompt: ChoicePromptEvent | None = None
+        self.active_text_input: TextInputPromptEvent | None = None
+        self.text_input_buffer: str = ""
+        self.get_text_speed = get_text_speed
+        self.is_skip_active = is_skip_active
+
+    def _is_skipping(self) -> bool:
+        cb = (
+            self.is_skip_active
+            if self.is_skip_active is not None
+            else self.audio_ctrl.is_skip_active
+        )
+        return bool(cb()) if cb is not None else False
+
+    def _text_speed(self) -> float:
+        return float(self.get_text_speed()) if self.get_text_speed is not None else 0.0
+
+    @property
+    def is_reveal_complete(self) -> bool:
+        """True when there is no active typewriter reveal or it has finished."""
+        return self.text_reveal is None or self.text_reveal.is_complete
+
+    def setup_text_reveal(
+        self,
+        text: str,
+        text_speed: float | None = None,
+        *,
+        initial_visible_chars: int = 0,
+    ) -> None:
+        """Initialize or immediately complete typewriter reveal for *text*."""
+        speed = self._text_speed() if text_speed is None else float(text_speed)
+        if self._is_skipping() or not text or speed <= 0.0:
+            self.text_reveal = None
+            self.ui_state.visible_chars = None
+            return
+        self.text_reveal = TextReveal(
+            parse_text_tags(text),
+            chars_per_second=speed,
+            initial_visible_chars=initial_visible_chars,
+        )
+        if self.text_reveal.is_complete:
+            self.ui_state.visible_chars = None
+        else:
+            self.ui_state.visible_chars = int(self.text_reveal.visible_chars)
+
+    def step_text_reveal(self, dt: float) -> None:
+        """Advance active typewriter reveal by *dt* seconds and sync UIState."""
+        if self.text_reveal is not None and not self.text_reveal.is_complete:
+            self.text_reveal.update(dt)
+            if self.text_reveal.is_complete:
+                self.ui_state.visible_chars = None
+            else:
+                self.ui_state.visible_chars = int(self.text_reveal.visible_chars)
+
+    def complete_text_reveal(self) -> bool:
+        """Finish any active typewriter reveal immediately; return True if it was still running."""
+        if self.text_reveal is not None and not self.text_reveal.is_complete:
+            self.text_reveal.complete_immediately()
+            self.ui_state.visible_chars = None
+            return True
+        if self.text_reveal is not None and self.ui_state.visible_chars is not None:
+            self.ui_state.visible_chars = None
+        return False
+
+    def clear_prompts(self) -> None:
+        """Clear active choice/text-input prompts and typewriter reveal state."""
+        self.active_choice_prompt = None
+        self.active_text_input = None
+        self.text_input_buffer = ""
+        self.text_reveal = None
+
+    def clear_state(self, *, clear_backlog: bool = False) -> None:
+        """Reset dialogue UIState, active prompts, and optionally the backlog."""
+        self.ui_state.clear_dialogue()
+        self.ui_state.clear_choices()
+        self.ui_state.is_finished = False
+        self.clear_prompts()
+        if clear_backlog:
+            self.backlog.clear()
 
     def save_ui_state(self) -> dict[str, Any]:
         return self.ui_state.to_dict()
 
     def restore_ui_state(self, state: dict[str, Any]) -> None:
         self.ui_state = UIState.from_dict(state)
+
+    def restore_checkpoint_state(
+        self,
+        ui_data: dict[str, Any],
+        *,
+        backlog_data: list[dict[str, Any]] | None = None,
+        backlog_len: int | None = None,
+        pending_choice: ChoicePromptEvent | None = None,
+        pending_text_input: TextInputPromptEvent | None = None,
+    ) -> None:
+        """Restore UIState, backlog, and active prompt state from a checkpoint."""
+        self.ui_state = UIState.from_dict(ui_data)
+        self.ui_state.visible_chars = None
+        self.text_reveal = None
+        if backlog_data is not None:
+            self.backlog = Backlog.from_list(backlog_data, max_entries=self.backlog.max_entries)
+        elif backlog_len is not None and len(self.backlog.entries) > backlog_len:
+            self.backlog.entries = self.backlog.entries[:backlog_len]
+        self.active_choice_prompt = pending_choice
+        self.active_text_input = pending_text_input
+        self.text_input_buffer = pending_text_input.default if pending_text_input is not None else ""
 
     def bind_events(self, dispatcher: EventDispatcherLike) -> None:
         for evt, handler in (
@@ -626,34 +753,58 @@ class DialogueController:
             (FreshBoxEvent, self.handle_fresh_box_event),
             (NarrationEvent, self.handle_narration_event),
             (ChoicePromptEvent, self.handle_choice_prompt_event),
+            (TextInputPromptEvent, self.handle_text_input_prompt_event),
+            (SceneExitEvent, self.handle_scene_exit_event),
             (StoryEndEvent, self.handle_story_end_event),
         ):
             dispatcher.on_event(evt)(handler)
 
     def handle_dialogue_event(self, event: DialogueEvent) -> None:
-        cfg = self.stage_ctrl.find_character(event.speaker)
+        cfg = self.stage_ctrl.find_character(event.speaker, character_id=event.character_id)
         if event.emotion:
-            cid = cfg.character_id if cfg is not None else event.speaker.strip().lower()
-            expr = cfg.expressions.get(event.emotion, event.emotion) if cfg is not None else event.emotion
+            cid = (
+                cfg.character_id
+                if cfg is not None
+                else (
+                    event.character_id.strip().lower()
+                    if event.character_id
+                    else event.speaker.strip().lower()
+                )
+            )
+            raw_expr = event.emotion.strip().lower()
+            expr = cfg.resolve_expression(raw_expr) if cfg is not None else raw_expr
             self.stage_ctrl.compositor.set_expression(
                 cid, expr, asset_prefix=cfg.asset_prefix if cfg is not None else None
             )
-        self.stage_ctrl.update_speaker_dimming(event.speaker)
-        self.ui_state.speaker = cfg.name if cfg is not None else event.speaker
+        self.stage_ctrl.update_speaker_dimming(event.speaker, character_id=event.character_id)
+        self.ui_state.speaker = cfg.name if cfg is not None and cfg.name else event.speaker
         self.ui_state.speaker_color = cfg.color if cfg is not None else None
         self.ui_state.emotion = event.emotion
         self.ui_state.text = event.text
-        self.ui_state.side_image = self.stage_ctrl.resolve_side_image(event.speaker, event.emotion)
+        self.ui_state.side_image = self.stage_ctrl.resolve_side_image(
+            event.speaker, event.emotion, character_id=event.character_id
+        )
         self.ui_state.choices = []
+        self.clear_prompts()
         self.audio_ctrl.play_dialogue_voice(event.voice)
+        self.backlog.add(event.speaker, event.text, voice=event.voice, emotion=event.emotion)
+        self.setup_text_reveal(event.text)
 
     def handle_append_event(self, event: AppendEvent) -> None:
-        self.ui_state.text = f"{self.ui_state.text or ''} {event.text}".strip()
+        prev_text = self.ui_state.text
+        initial_chars = len(parse_text_tags(prev_text).plain_text) if prev_text else 0
+        self.ui_state.text = f"{prev_text or ''} {event.text}".strip()
         self.ui_state.clear_choices()
+        self.clear_prompts()
+        self.backlog.append_to_last(event.text)
+        self.setup_text_reveal(self.ui_state.text, initial_visible_chars=initial_chars)
 
     def handle_fresh_box_event(self, event: FreshBoxEvent) -> None:
         self.ui_state.text = event.text
         self.ui_state.clear_choices()
+        self.clear_prompts()
+        self.backlog.add(None, event.text)
+        self.setup_text_reveal(event.text)
 
     def handle_narration_event(self, event: NarrationEvent) -> None:
         self.stage_ctrl.restore_dimmed_speakers()
@@ -663,8 +814,11 @@ class DialogueController:
         self.ui_state.side_image = None
         self.ui_state.text = event.text
         self.ui_state.clear_choices()
+        self.clear_prompts()
         if self.audio_ctrl.audio is not None:
             self.audio_ctrl.audio.stop("voice")
+        self.backlog.add(None, event.text)
+        self.setup_text_reveal(event.text)
 
     def handle_choice_prompt_event(self, event: ChoicePromptEvent) -> None:
         self.ui_state.choices = [
@@ -677,10 +831,20 @@ class DialogueController:
             )
             for o in event.options
         ]
+        self.active_choice_prompt = event
+        self.text_reveal = None
+        self.ui_state.visible_chars = None
+
+    def handle_text_input_prompt_event(self, event: TextInputPromptEvent) -> None:
+        self.active_text_input = event
+        self.text_input_buffer = event.default
+        self.text_reveal = None
+        self.ui_state.visible_chars = None
 
     def handle_scene_exit_event(self, _event: SceneExitEvent) -> None:
         self.ui_state.clear_dialogue()
         self.ui_state.clear_choices()
+        self.clear_prompts()
         self.stage_ctrl.restore_dimmed_speakers()
         if self.audio_ctrl.audio is not None:
             self.audio_ctrl.audio.stop("voice")
@@ -688,5 +852,7 @@ class DialogueController:
     def handle_story_end_event(self, _event: StoryEndEvent) -> None:
         self.stage_ctrl.restore_dimmed_speakers()
         self.ui_state.is_finished = True
+        self.text_reveal = None
+        self.ui_state.visible_chars = None
         if self.audio_ctrl.audio is not None:
             self.audio_ctrl.audio.stop("voice")

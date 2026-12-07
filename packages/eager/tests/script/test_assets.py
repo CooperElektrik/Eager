@@ -283,3 +283,29 @@ def test_asset_catalog_scan_and_resolve_video_and_kinds(tmp_path: Path) -> None:
     assert cat.resolve_by_kind("image", "badge") == (assets_dir / "images" / "badge.png").resolve()
     with pytest.raises(ValueError):
         cat.resolve_video("../secret")
+
+
+def test_extract_asset_references_walks_if_blocks_recursively() -> None:
+    script = """\
+## Start --- start
+@if has_map
+    ~ bg forest
+    Alice (happy): Found the trail!
+@elif has_torch
+    ~ show bob worried
+    ? Light the torch
+        ~ play sfx match_strike
+@else
+    Bob: {voice:bob_lost.ogg} Too dark to see.
+@end
+"""
+    refs_ast, _ = extract_asset_references(parse(script))
+    refs_graph, _ = extract_asset_references(eager.script.parse_graph(script))
+
+    for refs in (refs_ast, refs_graph):
+        ids = [(r.kind, r.identifier) for r in refs]
+        assert ("background", "forest") in ids
+        assert ("character", "alice/happy") in ids
+        assert ("character", "bob/worried") in ids
+        assert ("audio", "match_strike") in ids
+        assert ("voice", "bob_lost.ogg") in ids

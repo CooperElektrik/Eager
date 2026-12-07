@@ -1,311 +1,50 @@
-"""Immediate-mode UI widgets, screen manager, and built-in visual novel menus."""
+"""Composable UINode-based screen manager and built-in visual novel menus."""
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from eager.backends.types import UIDrawBackend
 from eager.core.layout import scale_font_size
-from eager.core.text import get_wrapped_lines, parse_text_tags
+from eager.core.text import TextAnchor, parse_text_tags
 from eager.core.types import Color, Rect
-from eager.ui.components import TextAnchor, _ViewportBox
-from eager.ui.layout import UINode, VBox, WidgetAdapter
+from eager.ui.components import _ViewportBox
+from eager.ui.layout import (
+    ButtonNode,
+    EdgeInsets,
+    GridBox,
+    HBox,
+    HistoryEntryNode,
+    ImageNode,
+    LabelNode,
+    Padding,
+    Panel,
+    SaveSlotNode,
+    ScrollContainer,
+    SliderNode,
+    Spacer,
+    Stack,
+    UINode,
+    VBox,
+    collect_nodes,
+)
 from eager.ui.theme import DEFAULT_THEME, ThemeSpec
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "Button",
     "ConfirmModalScreen",
     "ExtrasScreen",
     "GameMenuScreen",
-    "Grid",
     "HistoryScreen",
-    "Label",
     "PreferencesScreen",
     "SaveLoadScreen",
-    "SaveSlotButton",
     "Screen",
     "ScreenManager",
-    "Slider",
     "TitleScreen",
 ]
-
-_BG_COLOR = Color(0.05, 0.06, 0.09, 0.94)
-_PRIMARY_COLOR = Color(0.24, 0.48, 0.88, 1.0)
-_ACCENT_COLOR = Color(0.95, 0.86, 0.62, 1.0)
-_TEXT_COLOR = Color(0.94, 0.95, 0.97, 1.0)
-_MUTED_TEXT_COLOR = Color(0.65, 0.68, 0.72, 0.60)
-_BUTTON_FILL = Color(0.08, 0.10, 0.14, 0.90)
-_BUTTON_HOVER = Color(0.16, 0.20, 0.28, 0.96)
-_BUTTON_BORDER = Color(1.0, 1.0, 1.0, 0.14)
-_BUTTON_TEXT = Color(0.94, 0.95, 0.97, 1.0)
-_TITLE_FONT_SIZE = 36
-_FONT_SIZE = 16
-_SLOT_LINE_STYLES: tuple[tuple[float, float, int], ...] = (
-    (1.0, 1.0, 10),
-    (0.75, 13.0 / 16.0, 10),
-    (0.88, 14.0 / 16.0, 11),
-)
-
-
-def _rect_has(r: Rect, x: float, y: float) -> bool:
-    return r.x <= x <= r.x + r.width and r.y <= y <= r.y + r.height
-
-
-# ── Widgets ──────────────────────────────────────────────────────────────────
-
-
-@dataclass
-class Button:
-    """Selectable interactive button widget."""
-
-    rect: Rect
-    text: str
-    action: Callable[[], Any] | None = None
-    enabled: bool = True
-    hovered: bool = False
-    voice: str | None = None
-
-    def hit_test(self, x: float, y: float) -> bool:
-        return _rect_has(self.rect, x, y)
-
-    def _draw_bg(
-        self, backend: UIDrawBackend, fill_color: Color, hover_color: Color, border_color: Color
-    ) -> None:
-        backend.draw_rect(
-            self.rect.x,
-            self.rect.y,
-            self.rect.width,
-            self.rect.height,
-            hover_color if self.hovered else fill_color,
-            border_color=border_color,
-            border_width=1.0,
-        )
-
-    def _draw_lines(
-        self,
-        backend: UIDrawBackend,
-        lines: list[str],
-        tx: float,
-        anchor_x: str,
-        text_color: Color,
-        font_size: int,
-        *,
-        styled: bool = False,
-    ) -> None:
-        line_spacing = font_size * 1.35
-        start_y = (
-            self.rect.y + (self.rect.height - len(lines) * line_spacing) / 2.0 + (font_size * 0.4)
-        )
-        for idx, line in enumerate(lines):
-            if styled:
-                c_scale, f_scale, min_fs = _SLOT_LINE_STYLES[min(idx, len(_SLOT_LINE_STYLES) - 1)]
-                col = (
-                    text_color
-                    if c_scale == 1.0
-                    else Color(
-                        text_color.r * c_scale,
-                        text_color.g * c_scale,
-                        text_color.b * c_scale,
-                        text_color.a,
-                    )
-                )
-                fs = font_size if f_scale == 1.0 else max(min_fs, round(font_size * f_scale))
-            else:
-                col, fs = text_color, font_size
-            backend.draw_text(
-                tx,
-                start_y + idx * line_spacing,
-                line,
-                color=col,
-                font_size=fs,
-                anchor_x=anchor_x,
-                anchor_y=TextAnchor.MIDDLE,
-            )
-
-    def draw(
-        self,
-        backend: UIDrawBackend,
-        fill_color: Color,
-        hover_color: Color,
-        border_color: Color,
-        text_color: Color,
-        font_size: int = 16,
-    ) -> None:
-        self._draw_bg(backend, fill_color, hover_color, border_color)
-        lines = self.text.split("\n")
-        tx = self.rect.x + self.rect.width / 2
-        if len(lines) == 1:
-            backend.draw_text(
-                tx,
-                self.rect.y + self.rect.height / 2,
-                self.text,
-                color=text_color,
-                font_size=font_size,
-                anchor_x=TextAnchor.CENTER,
-                anchor_y=TextAnchor.MIDDLE,
-            )
-            return
-        self._draw_lines(backend, lines, tx, TextAnchor.CENTER, text_color, font_size)
-
-
-@dataclass
-class SaveSlotButton(Button):
-    """Specialized button for displaying save/load slot cards with metadata formatting."""
-
-    thumbnail: str | None = None
-    thumbnail_path: Any | None = None
-
-    def draw(
-        self,
-        backend: UIDrawBackend,
-        fill_color: Color,
-        hover_color: Color,
-        border_color: Color,
-        text_color: Color,
-        font_size: int = 16,
-    ) -> None:
-        lines = self.text.split("\n")
-        if len(lines) <= 1:
-            super().draw(
-                backend, fill_color, hover_color, border_color, text_color, font_size=font_size
-            )
-            return
-        self._draw_bg(backend, fill_color, hover_color, border_color)
-        pad = max(8.0, 10.0 * (font_size / 16.0))
-        tx = self.rect.x + max(12.0, 16.0 * (font_size / 16.0))
-        if self.thumbnail is not None:
-            thumb_h = max(16.0, self.rect.height - pad * 2)
-            thumb_w = min(self.rect.width * 0.36, thumb_h * (16.0 / 9.0))
-            resolver = getattr(backend, "asset_resolver", None)
-            if (
-                self.thumbnail_path is not None
-                and resolver is not None
-                and hasattr(resolver, "register_external_asset")
-            ):
-                resolver.register_external_asset(self.thumbnail, self.thumbnail_path)
-            backend.draw_image(
-                self.thumbnail, self.rect.x + pad, self.rect.y + pad, thumb_w, thumb_h
-            )
-            tx = self.rect.x + pad + thumb_w + pad
-        self._draw_lines(backend, lines, tx, TextAnchor.LEFT, text_color, font_size, styled=True)
-
-
-@dataclass
-class Label:
-    """Text label widget."""
-
-    text: str
-    x: float
-    y: float
-    color: Color
-    font_size: int = 16
-    anchor_x: str = TextAnchor.LEFT
-    anchor_y: str = TextAnchor.TOP
-
-    def draw(self, backend: UIDrawBackend) -> None:
-        backend.draw_text(
-            self.x,
-            self.y,
-            self.text,
-            color=self.color,
-            font_size=self.font_size,
-            anchor_x=self.anchor_x,
-            anchor_y=self.anchor_y,
-        )
-
-
-@dataclass
-class Slider:
-    """Numeric range slider widget."""
-
-    rect: Rect
-    value: float
-    on_change: Callable[[float], None] | None = None
-
-    def hit_test(self, x: float, y: float) -> bool:
-        return _rect_has(self.rect, x, y)
-
-    def handle_click(self, x: float, y: float) -> None:
-        if self.rect.width <= 0:
-            return
-        self.value = max(0.0, min(1.0, (x - self.rect.x) / self.rect.width))
-        if self.on_change:
-            self.on_change(self.value)
-
-    def draw(
-        self,
-        backend: UIDrawBackend,
-        bar_color: Color,
-        fill_color: Color,
-        *,
-        focused: bool = False,
-        focus_color: Color | None = None,
-        thumb_color: Color | None = None,
-    ) -> None:
-        border_col = (
-            (focus_color or _ACCENT_COLOR) if focused else Color(1.0, 1.0, 1.0, 0.16)
-        )
-        backend.draw_rect(
-            self.rect.x,
-            self.rect.y,
-            self.rect.width,
-            self.rect.height,
-            bar_color,
-            border_color=border_col,
-            border_width=2.0 if focused else 1.0,
-        )
-        backend.draw_rect(
-            self.rect.x, self.rect.y, self.rect.width * self.value, self.rect.height, fill_color
-        )
-        knob_w, knob_h = max(8.0, self.rect.height * 0.45), self.rect.height + 4.0
-        knob_x = max(
-            self.rect.x,
-            min(
-                self.rect.x + self.rect.width - knob_w,
-                self.rect.x + self.rect.width * self.value - knob_w / 2.0,
-            ),
-        )
-        backend.draw_rect(
-            knob_x,
-            self.rect.y - 2.0,
-            knob_w,
-            knob_h,
-            thumb_color or Color(0.95, 0.96, 0.98, 1.0),
-            border_color=border_col,
-            border_width=1.0,
-        )
-
-
-@dataclass
-class Grid:
-    """Layout helper for positioning items in a row/column grid."""
-
-    rect: Rect
-    rows: int
-    cols: int
-    padding: float = 10.0
-    spacing_x: float = 10.0
-    spacing_y: float = 10.0
-
-    def cell_rect(self, row: int, col: int) -> Rect:
-        avail_w = self.rect.width - 2 * self.padding - (self.cols - 1) * self.spacing_x
-        avail_h = self.rect.height - 2 * self.padding - (self.rows - 1) * self.spacing_y
-        cell_w = max(0.0, avail_w / self.cols) if self.cols > 0 else 0.0
-        cell_h = max(0.0, avail_h / self.rows) if self.rows > 0 else 0.0
-        return Rect(
-            self.rect.x + self.padding + col * (cell_w + self.spacing_x),
-            self.rect.y + self.padding + row * (cell_h + self.spacing_y),
-            cell_w,
-            cell_h,
-        )
-
-    def cell_rect_by_index(self, index: int) -> Rect:
-        return self.cell_rect(index // self.cols if self.cols > 0 else 0, index % self.cols if self.cols > 0 else 0)
 
 
 # ── Screen Base & Manager ────────────────────────────────────────────────────
@@ -318,143 +57,89 @@ class Screen(_ViewportBox):
         super().__init__(viewport_width, viewport_height)
         self.name: str = name
         self.session: Any = None
-        self.buttons: list[Button] = []
-        self.sliders: list[Slider] = []
-        self.labels: list[Label] = []
         self.visible: bool = False
         self.dismissible: bool = True
         self.theme: ThemeSpec = DEFAULT_THEME
         self.root_node: UINode | None = None
-        self._focused_button_index: int = -1
-        self._focused_slider_index: int = -1
-        self._dragging_slider: Slider | None = None
+        self._focused_index: int = -1
+        self._dragging_node: UINode | None = None
 
-    def sx(self, x: float) -> float:
-        return x * (self._content_rect().width / 1280.0)
+    @property
+    def buttons(self) -> list[ButtonNode]:
+        """Return all :class:`ButtonNode` instances in ``self.root_node``."""
+        return collect_nodes(self.root_node, ButtonNode)
 
-    def sy(self, y: float) -> float:
-        return y * (self._content_rect().height / 720.0)
+    @property
+    def sliders(self) -> list[SliderNode]:
+        """Return all :class:`SliderNode` instances in ``self.root_node``."""
+        return collect_nodes(self.root_node, SliderNode)
 
-    def px(self, x: float) -> float:
-        return self._content_rect().x + self.sx(x)
-
-    def py(self, y: float) -> float:
-        return self._content_rect().y + self.sy(y)
-
-    def sfont(self, size: int) -> int:
-        return max(10, round(self.sy(size)))
-
-    def srect(self, x: float, y: float, w: float, h: float) -> Rect:
-        return Rect(self.px(x), self.py(y), self.sx(w), self.sy(h))
-
-    def draw_buttons(
-        self,
-        backend: UIDrawBackend,
-        fill_color: Color,
-        hover_color: Color,
-        border_color: Color,
-        text_color: Color,
-        font_size: int = 16,
-    ) -> None:
-        for b in self.buttons:
-            b.draw(backend, fill_color, hover_color, border_color, text_color, font_size=font_size)
-
-    def draw_std_buttons(self, backend: UIDrawBackend) -> None:
-        self.draw_buttons(
-            backend,
-            _BUTTON_FILL,
-            _BUTTON_HOVER,
-            _BUTTON_BORDER,
-            _BUTTON_TEXT,
-            font_size=self.sfont(_FONT_SIZE),
-        )
-
-    def draw_header(
-        self,
-        backend: UIDrawBackend,
-        width: int,
-        height: int,
-        title: str,
-        *,
-        bg: Color = _BG_COLOR,
-        title_x: float = 100.0,
-        title_y: float = 40.0,
-        title_size: int = 28,
-        title_color: Color = _TEXT_COLOR,
-        center: bool = False,
-    ) -> Rect:
-        Screen.draw(self, backend, width, height)
+    def _ui_scale(self) -> tuple[float, float]:
         rect = self._content_rect()
-        backend.draw_rect(rect.x, rect.y, rect.width, rect.height, bg)
-        backend.draw_text(
-            rect.x + rect.width / 2.0 if center else self.px(title_x),
-            self.py(title_y),
-            title,
-            color=title_color,
-            font_size=scale_font_size(title_size, max(1, round(rect.height))),
-            anchor_x=TextAnchor.CENTER if center else TextAnchor.LEFT,
-            anchor_y=TextAnchor.TOP,
-        )
-        return rect
+        return (rect.width / 1280.0, rect.height / 720.0)
 
-    def add_column(
+    def _focusables(self) -> list[UINode]:
+        return self.root_node.iter_focusable() if self.root_node is not None else []
+
+    def _sync_focus(self) -> None:
+        focusables = self._focusables()
+        if self._focused_index >= len(focusables):
+            self._focused_index = -1
+        for idx, node in enumerate(focusables):
+            node.focused = idx == self._focused_index
+
+    def _set_root(self, node: UINode) -> None:
+        self.root_node = node
+        node.layout(self._content_rect())
+        self._sync_focus()
+
+    def _centered_menu_root(
         self,
+        title: str,
         items: list[tuple[str, Callable[[], None]]],
         *,
-        x: float,
-        y0: float,
-        step_y: float,
-        w: float,
-        h: float,
+        fill_role: str,
+        top_space: float,
+        title_height: float,
+        title_gap: float,
+        btn_height: float,
+        btn_gap: float,
     ) -> None:
-        self.buttons.extend(
-            Button(self.srect(x, y0 + i * step_y, w, h), label, action=cb)
-            for i, (label, cb) in enumerate(items)
-        )
-
-    def add_tabs(
-        self,
-        tabs: tuple[tuple[str, str], ...],
-        current_tab: str,
-        on_select: Callable[[str], None],
-        *,
-        x0: float,
-        y: float,
-        step_x: float,
-        w: float,
-        h: float,
-    ) -> None:
-        self.buttons.extend(
-            Button(
-                self.srect(x0 + i * step_x, y, w, h),
-                f"[{label}]" if current_tab == key else label,
-                action=lambda k=key: on_select(k),
+        sx, sy = self._ui_scale()
+        bw = self.theme.button_width * sx
+        self._set_root(
+            Panel(
+                VBox(
+                    [
+                        Spacer(height=top_space * sy),
+                        LabelNode(
+                            title,
+                            font_role="title",
+                            color_role="accent",
+                            align_x=TextAnchor.CENTER,
+                            height=title_height * sy,
+                        ),
+                        Spacer(height=title_gap * sy),
+                        VBox(
+                            [ButtonNode(lbl, cb, width=bw, height=btn_height * sy) for lbl, cb in items],
+                            gap=btn_gap * sy,
+                            align="center",
+                        ),
+                        Spacer(),
+                    ],
+                    gap=0.0,
+                    align="center",
+                ),
+                fill_role=fill_role,
+                border_width=0.0,
             )
-            for i, (key, label) in enumerate(tabs)
         )
 
-    def add_pager(
-        self,
-        on_page: Callable[[int], None],
-        *,
-        prev_x: float,
-        next_x: float,
-        y: float,
-        w: float = 100.0,
-        h: float = 40.0,
-    ) -> None:
-        self.buttons.append(Button(self.srect(prev_x, y, w, h), "< Prev", action=lambda: on_page(-1)))
-        self.buttons.append(Button(self.srect(next_x, y, w, h), "Next >", action=lambda: on_page(1)))
-
-    def _restore_focus_highlight(self) -> None:
-        if (
-            0 <= self._focused_button_index < len(self.buttons)
-            and self.buttons[self._focused_button_index].enabled
-        ):
-            for i, b in enumerate(self.buttons):
-                b.hovered = i == self._focused_button_index
-        elif self._focused_button_index >= len(self.buttons):
-            self._focused_button_index = -1
+    def _focus_node(self, target: UINode | None) -> None:
+        focusables = self._focusables()
+        if target is not None and target in focusables:
+            self._focused_index = focusables.index(target)
+        self._sync_focus()
 
     def set_viewport(self, width: int, height: int, *, bounds: Rect | None = None) -> None:
         if self.viewport_width != width or self.viewport_height != height or self._bounds != bounds:
@@ -462,7 +147,7 @@ class Screen(_ViewportBox):
             self.rebuild_layout()
 
     def rebuild_layout(self) -> None:
-        """Recompute layout/geometry of widgets based on current viewport dimensions."""
+        """Recompute layout tree geometry based on current viewport dimensions."""
 
     def on_enter(self, session: Any) -> None:
         self.visible = True
@@ -475,6 +160,7 @@ class Screen(_ViewportBox):
 
     def on_exit(self, session: Any) -> None:
         self.visible = False
+        self._dragging_node = None
 
     def on_cancel(self, session: Any = None) -> bool:
         return False
@@ -483,101 +169,99 @@ class Screen(_ViewportBox):
         """Advance per-frame animations or timers while this screen is active."""
 
     def handle_mouse_move(self, x: float, y: float) -> bool:
-        changed = False
-        if self._dragging_slider is not None:
-            self._dragging_slider.handle_click(x, y)
-            changed = True
-        for idx, b in enumerate(self.buttons):
-            new_hover = b.hit_test(x, y)
-            if b.hovered != new_hover:
-                b.hovered = new_hover
-                changed = True
-            if new_hover and self._focused_button_index != idx:
-                self._focused_button_index = idx
+        if self._dragging_node is not None:
+            return self._dragging_node.handle_drag(x, y)
+        if self.root_node is None:
+            return False
+        btns = self.buttons
+        prev_hovered = [b.hovered for b in btns]
+        self.root_node.handle_hover(x, y)
+        new_hovered = [b.hovered for b in btns]
+        changed = prev_hovered != new_hovered
+        for idx, b in enumerate(btns):
+            if b.hovered and not prev_hovered[idx]:
+                self._focus_node(b)
+                break
         return changed
 
     def handle_mouse_click(self, x: float, y: float) -> bool:
-        for b in self.buttons:
-            if b.enabled and b.hit_test(x, y):
-                if b.action:
-                    b.action()
-                return True
-        for idx, s in enumerate(self.sliders):
-            if s.hit_test(x, y):
-                self._dragging_slider, self._focused_slider_index, self._focused_button_index = (
-                    s,
-                    idx,
-                    -1,
-                )
-                s.handle_click(x, y)
-                return True
-        self._dragging_slider = None
-        return False
+        if self.root_node is None:
+            return False
+        hit = self.root_node.hit_test(x, y)
+        handled = self.root_node.handle_click(x, y)
+        if handled:
+            self._dragging_node = hit if (hit is not None and hit.draggable) else None
+            if hit is not None and hit.focusable:
+                self._focus_node(hit)
+        else:
+            self._dragging_node = None
+        return handled
 
     def handle_mouse_release(self, x: float, y: float) -> bool:
-        if getattr(self, "_dragging_slider", None) is not None:
-            self._dragging_slider = None
+        if self._dragging_node is not None:
+            self._dragging_node.handle_release(x, y)
+            self._dragging_node = None
             return True
         return False
+
+    def handle_scroll(self, delta: float) -> bool:
+        if self.root_node is None:
+            return False
+        return self.root_node.handle_scroll(delta)
 
     def handle_key(self, key_name: str, session: Any = None) -> bool:
         k = key_name.strip().lower()
-        enabled_buttons = [i for i, b in enumerate(self.buttons) if b.enabled]
+        focusables = self._focusables()
 
-        if k in ("left", "nav_left", "right", "nav_right") and self.sliders:
-            s_idx = self._focused_slider_index
-            if s_idx < 0 and not enabled_buttons:
-                s_idx = self._focused_slider_index = 0
-            if 0 <= s_idx < len(self.sliders):
-                sl = self.sliders[s_idx]
-                sl.value = max(0.0, min(1.0, sl.value + (-0.05 if k in ("left", "nav_left") else 0.05)))
-                if sl.on_change:
-                    sl.on_change(sl.value)
-                return True
-
-        focus_items: list[tuple[str, int]] = [
-            *[("button", i) for i in enabled_buttons],
-            *[("slider", i) for i in range(len(self.sliders))],
-        ]
-        current_focus: tuple[str, int] | None = (
-            ("slider", self._focused_slider_index)
-            if 0 <= self._focused_slider_index < len(self.sliders)
-            else (("button", self._focused_button_index) if self._focused_button_index in enabled_buttons else None)
-        )
-
-        if k in ("up", "nav_up", "left", "nav_left", "shift+tab", "down", "nav_down", "right", "nav_right", "tab"):
-            if not focus_items:
-                return False
-            step = -1 if k in ("up", "nav_up", "left", "nav_left", "shift+tab") else 1
-            target = (
-                focus_items[(focus_items.index(current_focus) + step) % len(focus_items)]
-                if current_focus in focus_items
-                else focus_items[-1 if step < 0 else 0]
-            )
-            is_btn = target[0] == "button"
-            self._focused_button_index = target[1] if is_btn else -1
-            self._focused_slider_index = -1 if is_btn else target[1]
-            for i, b in enumerate(self.buttons):
-                b.hovered = is_btn and i == target[1]
+        if 0 <= self._focused_index < len(focusables) and focusables[
+            self._focused_index
+        ].handle_key(k):
             return True
 
-        if k in ("enter", "return", "space", "confirm"):
-            if 0 <= self._focused_button_index < len(self.buttons):
-                btn = self.buttons[self._focused_button_index]
-                if btn.enabled and btn.action:
-                    btn.action()
-                    return True
-            return False
+        if (
+            k in ("left", "nav_left", "right", "nav_right")
+            and self._focused_index < 0
+            and focusables
+            and not self.buttons
+        ):
+            self._focused_index = 0
+            self._sync_focus()
+            return focusables[0].handle_key(k)
 
-        for keys, attr in ((("pageup", "scroll_up"), "scroll_up"), (("pagedown", "scroll_down"), "scroll_down")):
-            if k in keys and callable(fn := getattr(self, attr, None)):
-                fn()
-                return True
+        if k in (
+            "up",
+            "nav_up",
+            "left",
+            "nav_left",
+            "shift+tab",
+            "down",
+            "nav_down",
+            "right",
+            "nav_right",
+            "tab",
+        ):
+            if not focusables:
+                return False
+            step = -1 if k in ("up", "nav_up", "left", "nav_left", "shift+tab") else 1
+            if 0 <= self._focused_index < len(focusables):
+                self._focused_index = (self._focused_index + step) % len(focusables)
+            else:
+                self._focused_index = len(focusables) - 1 if step < 0 else 0
+            self._sync_focus()
+            return True
+
+        if k in ("pageup", "scroll_up"):
+            return self.handle_scroll(1.0)
+        if k in ("pagedown", "scroll_down"):
+            return self.handle_scroll(-1.0)
         return False
 
     def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
         if self.viewport_width != width or self.viewport_height != height:
             self.set_viewport(width, height)
+        if self.root_node is not None:
+            vh = max(1.0, self._content_rect().height)
+            self.root_node.draw(backend, self.theme.scaled(vh))
 
 
 class ScreenManager:
@@ -685,6 +369,9 @@ class ScreenManager:
             else False
         )
 
+    def handle_scroll(self, delta: float) -> bool:
+        return bool(s.handle_scroll(delta)) if (s := self._active) else False
+
     def cancel(self, session: Any = None) -> bool:
         if not (s := self._active):
             return False
@@ -715,10 +402,15 @@ class ScreenManager:
             self.set_viewport(width, height, bounds=self._bounds)
         if s := self._active:
             s.draw(backend, width, height)
-            if 0.0 < self._transition_timer < self.transition_duration and self.transition_duration > 0.0:
+            if (
+                0.0 < self._transition_timer < self.transition_duration
+                and self.transition_duration > 0.0
+            ):
                 alpha = min(1.0, self._transition_timer / self.transition_duration) * 0.45
                 rect = s._content_rect()
-                backend.draw_rect(rect.x, rect.y, rect.width, rect.height, Color(0.0, 0.0, 0.0, alpha))
+                backend.draw_rect(
+                    rect.x, rect.y, rect.width, rect.height, Color(0.0, 0.0, 0.0, alpha)
+                )
 
 
 # ── Built-in Screens ─────────────────────────────────────────────────────────
@@ -760,6 +452,69 @@ def _hide_screen_cb(screen: Screen) -> Callable[[], None]:
     )
 
 
+def _empty_notice(message: str, top_space: float) -> VBox:
+    return VBox(
+        [
+            Spacer(height=top_space),
+            LabelNode(message, color_role="muted", align_x=TextAnchor.CENTER),
+            Spacer(),
+        ],
+        flex=1.0,
+    )
+
+
+def _make_tabs_row(
+    tabs: tuple[tuple[str, str], ...],
+    current_tab: str,
+    on_select: Callable[[str], None],
+    *,
+    width: float,
+    height: float,
+    gap: float,
+    justify: str = "start",
+) -> HBox:
+    return HBox(
+        [
+            ButtonNode(
+                f"[{label}]" if current_tab == key else label,
+                action=lambda k=key: on_select(k),
+                width=width,
+                height=height,
+            )
+            for key, label in tabs
+        ],
+        gap=gap,
+        justify=justify,
+        height=height,
+    )
+
+
+def _make_pager_nodes(
+    on_page: Callable[[int], None],
+    *,
+    btn_w: float,
+    btn_h: float,
+    page_text: str | None = None,
+    label_w: float = 0.0,
+) -> list[UINode]:
+    nodes: list[UINode] = [
+        ButtonNode("< Prev", action=lambda: on_page(-1), width=btn_w, height=btn_h),
+    ]
+    if page_text is not None:
+        nodes.append(
+            LabelNode(
+                page_text,
+                font_role="small",
+                color_role="muted",
+                align_x=TextAnchor.CENTER,
+                width=label_w,
+                height=btn_h,
+            )
+        )
+    nodes.append(ButtonNode("Next >", action=lambda: on_page(1), width=btn_w, height=btn_h))
+    return nodes
+
+
 class TitleScreen(Screen):
     """Main menu screen (Start Game, Load Game, Preferences, Extras, Quit)."""
 
@@ -784,7 +539,6 @@ class TitleScreen(Screen):
             else:
                 s.advance()
 
-        self.buttons.clear()
         items = [
             ("Start Game", start_game),
             ("Load Game", _show_screen_cb(self, "load")),
@@ -792,28 +546,16 @@ class TitleScreen(Screen):
             ("Extras", _show_screen_cb(self, "extras")),
             ("Quit", lambda: _quit_action(self.session)),
         ]
-        bw, bh, gap = self.sx(300.0), self.sy(48.0), self.sy(12.0)
-        self.buttons = [Button(Rect(0.0, 0.0, bw, bh), label, cb) for label, cb in items]
-        vbox = VBox(
-            [WidgetAdapter(b, width=bw, height=bh) for b in self.buttons],
-            gap=gap,
-            align="center",
-        )
-        vbox.layout(Rect(self.px(490.0), self.py(280.0), bw, len(items) * bh + (len(items) - 1) * gap))
-        self.root_node = vbox
-
-    def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
-        self.draw_header(
-            backend,
-            width,
-            height,
+        self._centered_menu_root(
             self.title,
-            title_y=160.0,
-            title_size=_TITLE_FONT_SIZE,
-            title_color=_ACCENT_COLOR,
-            center=True,
+            items,
+            fill_role="bg",
+            top_space=160.0,
+            title_height=56.0,
+            title_gap=64.0,
+            btn_height=self.theme.button_height,
+            btn_gap=self.theme.gap,
         )
-        self.draw_std_buttons(backend)
 
 
 class GameMenuScreen(Screen):
@@ -831,7 +573,6 @@ class GameMenuScreen(Screen):
                 lambda: self.session.return_to_title() if self.session is not None else None,
             )
 
-        self.buttons.clear()
         items = [
             ("Resume", _hide_screen_cb(self)),
             ("Save Game", _show_screen_cb(self, "save")),
@@ -841,29 +582,16 @@ class GameMenuScreen(Screen):
             ("Main Menu", return_to_title),
             ("Quit Game", lambda: _quit_action(self.session)),
         ]
-        bw, bh, gap = self.sx(300.0), self.sy(44.0), self.sy(8.0)
-        self.buttons = [Button(Rect(0.0, 0.0, bw, bh), label, cb) for label, cb in items]
-        vbox = VBox(
-            [WidgetAdapter(b, width=bw, height=bh) for b in self.buttons],
-            gap=gap,
-            align="center",
-        )
-        vbox.layout(Rect(self.px(490.0), self.py(175.0), bw, len(items) * bh + (len(items) - 1) * gap))
-        self.root_node = vbox
-
-    def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
-        self.draw_header(
-            backend,
-            width,
-            height,
+        self._centered_menu_root(
             "Game Menu",
-            bg=Color(0.04, 0.05, 0.08, 0.88),
-            title_y=100.0,
-            title_size=_TITLE_FONT_SIZE,
-            title_color=_ACCENT_COLOR,
-            center=True,
+            items,
+            fill_role="menu_bg",
+            top_space=100.0,
+            title_height=50.0,
+            title_gap=25.0,
+            btn_height=44.0,
+            btn_gap=8.0,
         )
-        self.draw_std_buttons(backend)
 
 
 class SaveLoadScreen(Screen):
@@ -932,20 +660,13 @@ class SaveLoadScreen(Screen):
         return slot_action
 
     def rebuild_layout(self) -> None:
-        self.buttons.clear()
-        grid = Grid(
-            self.srect(220.0, 110.0, 840.0, 380.0),
-            rows=3,
-            cols=2,
-            spacing_x=self.sx(28.0),
-            spacing_y=self.sy(22.0),
-            padding=0.0,
-        )
+        sx, sy = self._ui_scale()
         save_mgr = getattr(self.session, "save_manager", None)
         prefix, count = self._TAB_SPECS.get(self.current_tab, ("Slot", 6))
         tag = self.current_tab if self.current_tab != "slots" else "slot"
         page_offset = self.current_page * count if self.current_tab == "slots" else 0
 
+        slot_nodes: list[UINode] = []
         for i in range(count):
             slot_num = page_offset + i + 1
             sname = f"{tag}_{slot_num}"
@@ -956,9 +677,8 @@ class SaveLoadScreen(Screen):
                 tp = save_mgr.thumbnail_path(sname)
                 if tp.is_file():
                     thumb_id, thumb_path = f"__thumb_{sname}", tp
-            self.buttons.append(
-                SaveSlotButton(
-                    grid.cell_rect_by_index(i),
+            slot_nodes.append(
+                SaveSlotNode(
                     self._format_slot_label(prefix, slot_num, meta),
                     action=self._make_slot_action(sname, meta is not None),
                     thumbnail=thumb_id,
@@ -970,48 +690,74 @@ class SaveLoadScreen(Screen):
             self.current_tab, self.current_page, self.delete_mode = k, 0, False
             self.rebuild_layout()
 
-        self.add_tabs(
-            self._TABS, self.current_tab, _select_tab, x0=220.0, y=65.0, step_x=142.0, w=130.0, h=32.0
-        )
+        def toggle_delete() -> None:
+            self.delete_mode = not self.delete_mode
+            self.rebuild_layout()
+
+        footer_nodes: list[UINode] = [
+            ButtonNode("Back", action=_hide_screen_cb(self), width=140.0 * sx, height=40.0 * sy),
+            ButtonNode(
+                "Delete: ON" if self.delete_mode else "Delete Slot",
+                action=toggle_delete,
+                width=140.0 * sx,
+                height=40.0 * sy,
+            ),
+            Spacer(),
+        ]
         if self.current_tab == "slots":
 
             def _page(delta: int) -> None:
                 self.current_page = (self.current_page + delta) % self.total_pages
                 self.rebuild_layout()
 
-            self.add_pager(_page, prev_x=780.0, next_x=960.0, y=520.0)
+            footer_nodes.extend(
+                _make_pager_nodes(
+                    _page,
+                    btn_w=100.0 * sx,
+                    btn_h=40.0 * sy,
+                    page_text=f"{self.current_page + 1}/{self.total_pages}",
+                    label_w=60.0 * sx,
+                )
+            )
 
-        def toggle_delete() -> None:
-            self.delete_mode = not self.delete_mode
-            self.rebuild_layout()
-
-        self.buttons.extend(
-            (
-                Button(
-                    self.srect(380.0, 520.0, 140.0, 40.0),
-                    "Delete: ON" if self.delete_mode else "Delete Slot",
-                    action=toggle_delete,
+        self._set_root(
+            Panel(
+                Padding(
+                    VBox(
+                        [
+                            LabelNode(
+                                "Save Game" if self.mode == "save" else "Load Game",
+                                font_role="header",
+                                height=36.0 * sy,
+                            ),
+                            _make_tabs_row(
+                                self._TABS,
+                                self.current_tab,
+                                _select_tab,
+                                width=130.0 * sx,
+                                height=32.0 * sy,
+                                gap=12.0 * sx,
+                            ),
+                            GridBox(
+                                slot_nodes,
+                                columns=2,
+                                rows=3,
+                                gap_x=28.0 * sx,
+                                gap_y=22.0 * sy,
+                                flex=1.0,
+                            ),
+                            HBox(footer_nodes, gap=16.0 * sx, align="center", height=40.0 * sy),
+                        ],
+                        gap=14.0 * sy,
+                    ),
+                    insets=EdgeInsets(
+                        top=36.0 * sy, right=220.0 * sx, bottom=40.0 * sy, left=220.0 * sx
+                    ),
                 ),
-                Button(self.srect(220.0, 520.0, 140.0, 40.0), "Back", action=_hide_screen_cb(self)),
+                fill_role="bg",
+                border_width=0.0,
             )
         )
-        self._restore_focus_highlight()
-
-    def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
-        rect = self.draw_header(
-            backend, width, height, "Save Game" if self.mode == "save" else "Load Game", title_x=220.0
-        )
-        if self.current_tab == "slots":
-            backend.draw_text(
-                self.px(920.0),
-                self.py(540.0),
-                f"{self.current_page + 1}/{self.total_pages}",
-                color=_MUTED_TEXT_COLOR,
-                font_size=scale_font_size(14, max(1, round(rect.height))),
-                anchor_x=TextAnchor.CENTER,
-                anchor_y=TextAnchor.MIDDLE,
-            )
-        self.draw_std_buttons(backend)
 
 
 class PreferencesScreen(Screen):
@@ -1037,39 +783,77 @@ class PreferencesScreen(Screen):
         self.session.save_preferences()
 
     def rebuild_layout(self) -> None:
-        self.buttons.clear()
-        self.sliders.clear()
-        self.labels.clear()
+        rect = self._content_rect()
+        sx, sy = self._ui_scale()
+        vh = max(1, round(rect.height))
         prefs = getattr(self.session, "preferences", None)
-        vh = max(1, round(self._content_rect().height))
-        fs16 = scale_font_size(16, vh)
 
-        def _add_slider(idx: int, title: str, norm_val: float, cb: Callable[[float], None]) -> None:
-            y = 110.0 + idx * 46.0
-            self.labels.append(
-                Label(title, self.px(100.0), self.py(y + 2.0), color=_TEXT_COLOR, font_size=fs16)
-            )
-            self.sliders.append(
-                Slider(self.srect(280.0, y, 300.0, 22.0), value=max(0.0, min(1.0, norm_val)), on_change=cb)
+        slider_rows: list[UINode] = []
+
+        def _add_slider_row(
+            title: str,
+            norm_val: float,
+            cb: Callable[[float], None],
+            fmt: Callable[[float], str],
+        ) -> None:
+            clamped = max(0.0, min(1.0, norm_val))
+            val_lbl = LabelNode(
+                fmt(clamped),
+                font_role="small",
+                color_role="muted",
+                width=80.0 * sx,
+                height=24.0 * sy,
             )
 
-        for idx, (label_text, field_name, default) in enumerate(self._VOL_FIELDS):
+            def _on_change(v: float) -> None:
+                cb(v)
+                val_lbl.text = fmt(v)
+
+            slider_rows.append(
+                HBox(
+                    [
+                        LabelNode(title, width=170.0 * sx, height=24.0 * sy),
+                        SliderNode(clamped, on_change=_on_change, width=300.0 * sx, height=22.0 * sy),
+                        val_lbl,
+                    ],
+                    gap=12.0 * sx,
+                    align="center",
+                    height=28.0 * sy,
+                )
+            )
+
+        for label_text, field_name, default in self._VOL_FIELDS:
+
             def _vol_cb(v: float, f: str = field_name) -> None:
                 if prefs is not None:
                     setattr(prefs, f, v)
                     self._apply_and_save(apply=True)
 
-            _add_slider(idx, label_text, getattr(prefs, field_name, default) if prefs else default, _vol_cb)
+            _add_slider_row(
+                label_text,
+                getattr(prefs, field_name, default) if prefs else default,
+                _vol_cb,
+                lambda v: f"{round(v * 100)}%",
+            )
 
         raw_speed = getattr(prefs, "text_speed", 50.0) if prefs else 50.0
-        speed_norm = 1.0 if raw_speed <= 0.0 else ((max(20.0, min(200.0, raw_speed)) - 20.0) / 180.0) * 0.99
+        speed_norm = (
+            1.0
+            if raw_speed <= 0.0
+            else ((max(20.0, min(200.0, raw_speed)) - 20.0) / 180.0) * 0.99
+        )
 
         def _speed_cb(val: float) -> None:
             if prefs is not None:
                 prefs.text_speed = 0.0 if val >= 0.99 else 20.0 + (max(0.0, val) / 0.99) * 180.0
                 self._apply_and_save(apply=True)
 
-        _add_slider(5, "Text Speed", speed_norm, _speed_cb)
+        _add_slider_row(
+            "Text Speed",
+            speed_norm,
+            _speed_cb,
+            lambda v: "Instant" if v >= 0.99 else f"{round(20.0 + (v / 0.99) * 180.0)} cps",
+        )
 
         raw_auto = getattr(prefs, "auto_forward_time", 3.0) if prefs else 3.0
 
@@ -1078,11 +862,11 @@ class PreferencesScreen(Screen):
                 prefs.auto_forward_time = 1.0 + val * 9.0
                 self._apply_and_save()
 
-        _add_slider(6, "Auto Forward", (raw_auto - 1.0) / 9.0, _auto_cb)
-
-        self.buttons.append(Button(self.srect(100.0, 520.0, 140.0, 40.0), "Back", action=_hide_screen_cb(self)))
-        self.labels.append(
-            Label("Options", self.px(680.0), self.py(112.0), color=_TEXT_COLOR, font_size=scale_font_size(18, vh))
+        _add_slider_row(
+            "Auto Forward",
+            (raw_auto - 1.0) / 9.0,
+            _auto_cb,
+            lambda v: f"{1.0 + v * 9.0:.1f}s",
         )
 
         def _toggle_fs() -> None:
@@ -1103,7 +887,9 @@ class PreferencesScreen(Screen):
             return _cb
 
         cur_locale = str(getattr(prefs, "locale", "en")) if prefs else "en"
-        avail_locales = (list(self.session.available_locales()) if self.session is not None else []) or ["en"]
+        avail_locales = (
+            list(self.session.available_locales()) if self.session is not None else []
+        ) or ["en"]
 
         def _cycle_locale() -> None:
             if prefs is None:
@@ -1123,235 +909,258 @@ class PreferencesScreen(Screen):
         def _on_off(attr: str, default: bool) -> str:
             return "[ ON ]" if (getattr(prefs, attr, default) if prefs else default) else "[ OFF ]"
 
-        self.add_column(
+        option_items = [
+            (f"Fullscreen: {_on_off('fullscreen', False)}", _toggle_fs),
+            (f"Skip Unseen: {_on_off('skip_unseen', False)}", _toggle_bool("skip_unseen", False)),
+            (
+                f"Autosave: {_on_off('autosave_enabled', True)}",
+                _toggle_bool("autosave_enabled", True),
+            ),
+            (f"Language: {cur_locale.upper()}", _cycle_locale),
+        ]
+        options_col = VBox(
             [
-                (f"Fullscreen: {_on_off('fullscreen', False)}", _toggle_fs),
-                (f"Skip Unseen: {_on_off('skip_unseen', False)}", _toggle_bool("skip_unseen", False)),
-                (f"Autosave: {_on_off('autosave_enabled', True)}", _toggle_bool("autosave_enabled", True)),
-                (f"Language: {cur_locale.upper()}", _cycle_locale),
+                LabelNode(
+                    "Options", font_size=scale_font_size(18, vh), height=30.0 * sy
+                ),
+                *[
+                    ButtonNode(label, cb, width=220.0 * sx, height=36.0 * sy)
+                    for label, cb in option_items
+                ],
             ],
-            x=680.0,
-            y0=146.0,
-            step_y=46.0,
-            w=220.0,
-            h=36.0,
+            gap=10.0 * sy,
+            flex=0.9,
         )
-        self._restore_focus_highlight()
+
+        self._set_root(
+            Panel(
+                Padding(
+                    VBox(
+                        [
+                            LabelNode("Preferences", font_role="header", height=38.0 * sy),
+                            HBox(
+                                [VBox(slider_rows, gap=18.0 * sy, flex=1.3), options_col],
+                                gap=60.0 * sx,
+                                flex=1.0,
+                            ),
+                            HBox(
+                                [
+                                    ButtonNode(
+                                        "Back",
+                                        action=_hide_screen_cb(self),
+                                        width=140.0 * sx,
+                                        height=40.0 * sy,
+                                    )
+                                ],
+                                height=40.0 * sy,
+                            ),
+                        ],
+                        gap=24.0 * sy,
+                    ),
+                    insets=EdgeInsets(
+                        top=36.0 * sy, right=100.0 * sx, bottom=40.0 * sy, left=100.0 * sx
+                    ),
+                ),
+                fill_role="bg",
+                border_width=0.0,
+            )
+        )
 
     def on_exit(self, session: Any) -> None:
         super().on_exit(session)
         session.save_preferences()
-
-    def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
-        rect = self.draw_header(backend, width, height, "Preferences", title_x=100.0)
-        for lbl in self.labels:
-            lbl.draw(backend)
-        val_fs = scale_font_size(14, max(1, round(rect.height)))
-        for idx, s in enumerate(self.sliders):
-            s.draw(
-                backend,
-                bar_color=_BUTTON_FILL,
-                fill_color=_PRIMARY_COLOR,
-                focused=(idx == self._focused_slider_index),
-                focus_color=_ACCENT_COLOR,
-            )
-            val_text = (
-                f"{round(s.value * 100)}%"
-                if idx < 5
-                else (
-                    ("Instant" if s.value >= 0.99 else f"{round(20.0 + (s.value / 0.99) * 180.0)} cps")
-                    if idx == 5
-                    else f"{1.0 + s.value * 9.0:.1f}s"
-                )
-            )
-            backend.draw_text(
-                s.rect.x + s.rect.width + self.sx(14.0),
-                s.rect.y + s.rect.height / 2.0,
-                val_text,
-                color=_MUTED_TEXT_COLOR,
-                font_size=val_fs,
-                anchor_x=TextAnchor.LEFT,
-                anchor_y=TextAnchor.MIDDLE,
-            )
-        self.draw_std_buttons(backend)
 
 
 class HistoryScreen(Screen):
     """Backlog / History screen displaying past dialogue and narration."""
 
     def __init__(self, viewport_width: int = 1280, viewport_height: int = 720) -> None:
-        self.scroll_offset: int = 0
-        self._last_built_scroll_offset: int | None = None
-        self._last_built_entry_count: int | None = None
-        self._last_built_viewport: tuple[int, int] | None = None
-        self._dragging_scrollbar: bool = False
-        self._entry_rects: list[tuple[Rect, int]] = []
+        self._scroll_container: ScrollContainer | None = None
+        self._built_state: tuple[int, int, int] | None = None
         super().__init__("history", viewport_width=viewport_width, viewport_height=viewport_height)
-        self._rebuild_buttons()
+        self.rebuild_layout()
+
+    @property
+    def scroll_offset(self) -> float:
+        return self._scroll_container.scroll_offset if self._scroll_container is not None else 0.0
+
+    @property
+    def max_scroll(self) -> float:
+        return self._scroll_container.max_scroll if self._scroll_container is not None else 0.0
 
     def on_enter(self, session: Any) -> None:
-        self.scroll_offset = 0
         super().on_enter(session)
-
-    def rebuild_layout(self) -> None:
-        self._rebuild_buttons()
+        if self._scroll_container is not None:
+            self._scroll_container.scroll_to_bottom()
 
     def replay_voice(self, voice: str) -> None:
         if voice and self.session is not None:
             self.session.play_voice(voice)
 
-    def _visible_entries(self) -> tuple[list[Any], list[Any]]:
-        backlog = getattr(self.session, "backlog", None) if self.session is not None else None
-        entries = backlog.entries if backlog else []
-        end_idx = len(entries) - self.scroll_offset
-        return entries, entries[max(0, end_idx - 7) : end_idx]
-
-    def _rebuild_buttons(self) -> None:
-        self.buttons = [
-            Button(self.srect(1100.0, 110.0, 100.0, 40.0), "^ Up", action=self.scroll_up),
-            Button(self.srect(1100.0, 170.0, 100.0, 40.0), "v Down", action=self.scroll_down),
-            Button(self.srect(100.0, 620.0, 140.0, 40.0), "Back", action=_hide_screen_cb(self)),
-        ]
-        entries, displayed = self._visible_entries()
-        self._last_built_scroll_offset = self.scroll_offset
-        self._last_built_entry_count = len(entries)
-        self._last_built_viewport = (self.viewport_width, self.viewport_height)
-        for idx, entry in enumerate(displayed):
-            if voice := getattr(entry, "voice", None):
-                vstr = str(voice)
-                self.buttons.append(
-                    Button(
-                        self.srect(60.0, 106.0 + idx * 65.0, 32.0, 28.0),
-                        "[>]",
-                        action=lambda v=vstr: self.replay_voice(v),
-                        voice=vstr,
-                    )
-                )
-        self._restore_focus_highlight()
-
     def scroll_up(self) -> None:
-        if self.session is None:
-            return
-        backlog = getattr(self.session, "backlog", None)
-        if self.scroll_offset + 7 < (len(backlog.entries) if backlog else 0):
-            self.scroll_offset += 1
-            self._rebuild_buttons()
+        if self._scroll_container is not None:
+            self._scroll_container.handle_scroll(1.0)
 
     def scroll_down(self) -> None:
-        if self.session is not None and self.scroll_offset > 0:
-            self.scroll_offset -= 1
-            self._rebuild_buttons()
+        if self._scroll_container is not None:
+            self._scroll_container.handle_scroll(-1.0)
 
-    def _scrollbar_rect(self) -> Rect:
-        return self.srect(1072.0, 110.0, 12.0, 490.0)
-
-    def _set_scroll_from_y(self, y: float) -> None:
+    def _backlog_entries(self) -> list[Any]:
         backlog = getattr(self.session, "backlog", None) if self.session is not None else None
-        max_offset = max(0, (len(backlog.entries) if backlog else 0) - 7)
-        if max_offset <= 0:
-            return
-        track = self._scrollbar_rect()
-        ratio = max(0.0, min(1.0, (y - track.y) / max(1.0, track.height)))
-        if (new_offset := round((1.0 - ratio) * max_offset)) != self.scroll_offset:
-            self.scroll_offset = new_offset
-            self._rebuild_buttons()
+        return list(backlog.entries) if backlog else []
 
-    def handle_mouse_click(self, x: float, y: float) -> bool:
-        if super().handle_mouse_click(x, y):
-            return True
-        if _rect_has(self._scrollbar_rect(), x, y):
-            self._dragging_scrollbar = True
-            self._set_scroll_from_y(y)
-            return True
-        for er, abs_idx in self._entry_rects:
-            if (
-                _rect_has(er, x, y)
-                and callable(jump_fn := getattr(self.session, "rollback_to_backlog_index", None))
-                and jump_fn(abs_idx)
+    def _make_rollback_cb(self, abs_idx: int) -> Callable[[], bool]:
+        def _jump() -> bool:
+            if callable(jump_fn := getattr(self.session, "rollback_to_backlog_index", None)) and jump_fn(
+                abs_idx
             ):
                 if (screens := getattr(self.session, "screens", None)) is not None:
                     screens.hide(self.session)
                 return True
-        return False
+            return False
 
-    def handle_mouse_move(self, x: float, y: float) -> bool:
-        changed = super().handle_mouse_move(x, y)
-        if self._dragging_scrollbar:
-            self._set_scroll_from_y(y)
-            return True
-        return changed
+        return _jump
 
-    def handle_mouse_release(self, x: float, y: float) -> bool:
-        if self._dragging_scrollbar:
-            self._dragging_scrollbar = False
-            return True
-        return super().handle_mouse_release(x, y)
+    def rebuild_layout(self) -> None:
+        rect = self._content_rect()
+        sx, sy = self._ui_scale()
+        vh = max(1, round(rect.height))
+        entry_fs = scale_font_size(14, vh)
+        prev_offset = self._scroll_container.scroll_offset if self._scroll_container is not None else None
+        was_at_bottom = (
+            self._scroll_container is not None
+            and abs(self._scroll_container.scroll_offset - self._scroll_container.max_scroll) < 1.0
+        )
+
+        entries = self._backlog_entries()
+        self._built_state = (len(entries), self.viewport_width, self.viewport_height)
+
+        entry_nodes: list[UINode] = []
+        for idx, entry in enumerate(entries):
+            voice = getattr(entry, "voice", None)
+            vbtn = (
+                ButtonNode(
+                    "[>]",
+                    action=lambda v=str(voice): self.replay_voice(v),
+                    voice=str(voice),
+                    font_role="small",
+                    width=32.0 * sx,
+                    height=28.0 * sy,
+                )
+                if voice
+                else None
+            )
+            entry_nodes.append(
+                HistoryEntryNode(
+                    speaker=entry.speaker,
+                    emotion=getattr(entry, "emotion", None),
+                    text=parse_text_tags(entry.text).plain_text,
+                    voice_button=vbtn,
+                    on_activate=self._make_rollback_cb(idx),
+                    min_row_height=65.0 * sy,
+                    line_pad_y=15.0 * sy,
+                    voice_col_width=40.0 * sx,
+                    font_size=entry_fs,
+                )
+            )
+
+        body: UINode
+        if entry_nodes:
+            self._scroll_container = ScrollContainer(
+                VBox(entry_nodes, gap=0.0),
+                scroll_step=65.0 * sy,
+                flex=1.0,
+            )
+            body = self._scroll_container
+        else:
+            self._scroll_container = None
+            body = Padding(
+                VBox(
+                    [
+                        LabelNode("No dialogue recorded yet.", color_role="muted", height=32.0 * sy),
+                        Spacer(),
+                    ],
+                ),
+                insets=EdgeInsets(left=40.0 * sx),
+                flex=1.0,
+            )
+
+        side_controls = VBox(
+            [
+                ButtonNode("^ Up", action=self.scroll_up, width=100.0 * sx, height=40.0 * sy),
+                ButtonNode("v Down", action=self.scroll_down, width=100.0 * sx, height=40.0 * sy),
+                Spacer(),
+            ],
+            gap=20.0 * sy,
+            width=100.0 * sx,
+        )
+        self._set_root(
+            Panel(
+                Padding(
+                    VBox(
+                        [
+                            Padding(
+                                LabelNode("Dialogue History", font_role="header", height=38.0 * sy),
+                                insets=EdgeInsets(left=40.0 * sx),
+                            ),
+                            HBox([body, side_controls], gap=16.0 * sx, flex=1.0),
+                            Padding(
+                                HBox(
+                                    [
+                                        ButtonNode(
+                                            "Back",
+                                            action=_hide_screen_cb(self),
+                                            width=140.0 * sx,
+                                            height=40.0 * sy,
+                                        )
+                                    ],
+                                    height=40.0 * sy,
+                                ),
+                                insets=EdgeInsets(left=40.0 * sx),
+                            ),
+                        ],
+                        gap=18.0 * sy,
+                    ),
+                    insets=EdgeInsets(
+                        top=36.0 * sy, right=80.0 * sx, bottom=36.0 * sy, left=60.0 * sx
+                    ),
+                ),
+                fill_role="bg",
+                border_width=0.0,
+            )
+        )
+        if self._scroll_container is not None:
+            if was_at_bottom or prev_offset is None:
+                self._scroll_container.scroll_to_bottom()
+            else:
+                self._scroll_container.scroll_offset = min(
+                    self._scroll_container.max_scroll, prev_offset
+                )
+                self._scroll_container.layout(self._scroll_container.rect)
 
     def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
-        entries, displayed = self._visible_entries()
-        if self.session is not None and (
-            not self.buttons
-            or self._last_built_scroll_offset != self.scroll_offset
-            or self._last_built_entry_count != len(entries)
-            or self._last_built_viewport != (self.viewport_width, self.viewport_height)
-        ):
-            self._rebuild_buttons()
-
-        rect = self.draw_header(backend, width, height, "Dialogue History", title_x=100.0)
-        vh = max(1, round(rect.height))
-        title_x, entry_fs = self.px(100.0), scale_font_size(14, vh)
-        if not entries:
-            backend.draw_text(
-                title_x, self.py(120.0), "No dialogue recorded yet.", color=_MUTED_TEXT_COLOR, font_size=scale_font_size(16, vh)
+        if self.viewport_width != width or self.viewport_height != height:
+            self.set_viewport(width, height)
+        entries = self._backlog_entries()
+        if self._built_state != (len(entries), self.viewport_width, self.viewport_height):
+            self.rebuild_layout()
+        if self._scroll_container is not None:
+            vh = max(1.0, self._content_rect().height)
+            entry_fs = scale_font_size(14, max(1, round(vh)))
+            at_bottom = (
+                abs(self._scroll_container.scroll_offset - self._scroll_container.max_scroll) < 1.0
             )
-            self.draw_std_buttons(backend)
-            return
-
-        curr_y, step_y, max_y = self.py(110.0), self.sy(65.0), self.py(600.0)
-        max_w, line_h = self.sx(960.0), float(entry_fs) * 1.35
-        voice_btns = [b for b in self.buttons if getattr(b, "voice", None)]
-        v_idx = 0
-        self._entry_rects.clear()
-        start_abs_idx = max(0, len(entries) - self.scroll_offset - len(displayed))
-
-        for disp_idx, entry in enumerate(displayed):
-            if curr_y + line_h > max_y:
-                break
-            entry_top = curr_y
-            if getattr(entry, "voice", None) and v_idx < len(voice_btns):
-                voice_btns[v_idx].rect = Rect(self.px(60.0), curr_y - self.sy(4.0), self.sx(32.0), self.sy(28.0))
-                v_idx += 1
-            plain_text = parse_text_tags(entry.text).plain_text
-            text_x, text_col, avail_w = title_x, _MUTED_TEXT_COLOR, max_w
-            if entry.speaker:
-                emo = getattr(entry, "emotion", None)
-                spk_text = f"{entry.speaker} ({emo})" if emo else entry.speaker
-                spk_w = backend.measure_text(spk_text, font_size=entry_fs, bold=True)[0] or len(spk_text) * 9.0 * (
-                    rect.width / 1280.0
-                )
-                col_w = backend.measure_text(": ", font_size=entry_fs)[0] or 12.0 * (rect.width / 1280.0)
-                backend.draw_text(title_x, curr_y, spk_text, color=_ACCENT_COLOR, font_size=entry_fs, bold=True)
-                backend.draw_text(title_x + spk_w, curr_y, ": ", color=_ACCENT_COLOR, font_size=entry_fs)
-                text_x, text_col, avail_w = title_x + spk_w + col_w, _TEXT_COLOR, max(100.0, max_w - spk_w - col_w)
-
-            wrapped = get_wrapped_lines(plain_text, avail_w, backend.measure_text, font_size=entry_fs)
-            lines = [w[0] if isinstance(w, tuple) else w for w in wrapped] or [plain_text]
-            for line_idx, line_str in enumerate(lines[:3]):
-                backend.draw_text(text_x, curr_y + line_idx * line_h, line_str, color=text_col, font_size=entry_fs)
-            row_advance = max(step_y, min(len(lines), 3) * line_h + self.sy(15.0))
-            self._entry_rects.append((Rect(title_x, entry_top, max_w, row_advance), start_abs_idx + disp_idx))
-            curr_y += row_advance
-
-        if len(entries) > 7:
-            track = self._scrollbar_rect()
-            backend.draw_rect(track.x, track.y, track.width, track.height, Color(1.0, 1.0, 1.0, 0.08))
-            thumb_h = max(self.sy(28.0), track.height * (7.0 / len(entries)))
-            ratio = 1.0 - (self.scroll_offset / max(1, len(entries) - 7))
-            backend.draw_rect(track.x, track.y + (track.height - thumb_h) * ratio, track.width, thumb_h, _ACCENT_COLOR)
-
-        for unused_btn in voice_btns[v_idx:]:
-            unused_btn.enabled = unused_btn.hovered = False
-        self.draw_std_buttons(backend)
+            changed = False
+            for node in self._scroll_container.child.children:
+                if isinstance(node, HistoryEntryNode) and node.sync_measure(
+                    backend.measure_text, entry_fs
+                ):
+                    changed = True
+            if changed:
+                self._scroll_container.layout(self._scroll_container.rect)
+                if at_bottom:
+                    self._scroll_container.scroll_to_bottom()
+        super().draw(backend, width, height)
 
 
 class ConfirmModalScreen(Screen):
@@ -1375,35 +1184,47 @@ class ConfirmModalScreen(Screen):
             if cb is not None:
                 cb()
 
-        self.buttons = [
-            Button(self.srect(466.0, 402.0, 160.0, 44.0), "Confirm", action=_confirm),
-            Button(self.srect(654.0, 402.0, 160.0, 44.0), "Cancel", action=_hide_screen_cb(self)),
-        ]
-
-    def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
-        super().draw(backend, width, height)
-        rect = self._content_rect()
-        backend.draw_rect(rect.x, rect.y, rect.width, rect.height, Color.from_bytes(0, 0, 0, 175))
-        box = self.srect(380.0, 250.0, 520.0, 220.0)
-        backend.draw_rect(
-            box.x,
-            box.y,
-            box.width,
-            box.height,
-            Color.from_bytes(24, 28, 38, 248),
-            border_color=_ACCENT_COLOR,
+        sx, sy = self._ui_scale()
+        modal_box = Panel(
+            Padding(
+                VBox(
+                    [
+                        LabelNode(
+                            self.message,
+                            align_x=TextAnchor.CENTER,
+                            anchor_y=TextAnchor.TOP,
+                            flex=1.0,
+                        ),
+                        HBox(
+                            [
+                                ButtonNode(
+                                    "Confirm", action=_confirm, width=160.0 * sx, height=44.0 * sy
+                                ),
+                                ButtonNode(
+                                    "Cancel",
+                                    action=_hide_screen_cb(self),
+                                    width=160.0 * sx,
+                                    height=44.0 * sy,
+                                ),
+                            ],
+                            gap=28.0 * sx,
+                            justify="center",
+                            height=44.0 * sy,
+                        ),
+                    ],
+                    gap=20.0 * sy,
+                ),
+                insets=EdgeInsets.symmetric(vertical=32.0 * sy, horizontal=28.0 * sx),
+            ),
+            fill_role="modal",
+            border_role="accent",
             border_width=2.0,
+            width=520.0 * sx,
+            height=220.0 * sy,
         )
-        backend.draw_text(
-            rect.x + rect.width / 2.0,
-            box.y + self.sy(54.0),
-            self.message,
-            color=_TEXT_COLOR,
-            font_size=scale_font_size(_FONT_SIZE, max(1, round(rect.height))),
-            anchor_x=TextAnchor.CENTER,
-            anchor_y=TextAnchor.TOP,
+        self._set_root(
+            Stack([Panel(fill_role="scrim", border_width=0.0), modal_box], align="center")
         )
-        self.draw_std_buttons(backend)
 
 
 class ExtrasScreen(Screen):
@@ -1424,17 +1245,18 @@ class ExtrasScreen(Screen):
     def _get_unlocks(self) -> Any:
         return getattr(self.session, "unlocks", None) if self.session is not None else None
 
-    def _build_grid_buttons(
-        self, items: list[str], cols: int, label_fn: Callable[[str], str], action_fn: Callable[[str], Callable[[], None]]
-    ) -> None:
-        for i, item_id in enumerate(items[self.current_page * 12 : (self.current_page + 1) * 12]):
-            self.buttons.append(
-                Button(
-                    self.srect(120.0 + (i % cols) * 264.0, 180.0 + (i // cols) * 68.0, 240.0, 52.0),
-                    label_fn(item_id),
-                    action=action_fn(item_id),
-                )
-            )
+    def _build_grid_content(
+        self,
+        items: list[str],
+        cols: int,
+        label_fn: Callable[[str], str],
+        action_fn: Callable[[str], Callable[[], None]],
+        empty_msg: str,
+        sx: float,
+        sy: float,
+        footer_nodes: list[UINode],
+    ) -> UINode:
+        page_items = items[self.current_page * 12 : (self.current_page + 1) * 12]
         if len(items) > 12:
             total_pages = (len(items) + 11) // 12
 
@@ -1442,16 +1264,51 @@ class ExtrasScreen(Screen):
                 self.current_page = (self.current_page + delta) % total_pages
                 self.rebuild_layout()
 
-            self.add_pager(_page, prev_x=920.0, next_x=1080.0, y=644.0, h=44.0)
+            footer_nodes.extend(_make_pager_nodes(_page, btn_w=100.0 * sx, btn_h=44.0 * sy))
+        if not page_items:
+            return _empty_notice(empty_msg, 40.0 * sy)
+        return GridBox(
+            [ButtonNode(label_fn(item_id), action=action_fn(item_id)) for item_id in page_items],
+            columns=cols,
+            rows=3 if cols == 4 else 4,
+            gap_x=24.0 * sx,
+            gap_y=16.0 * sy,
+            row_height=52.0 * sy,
+            flex=1.0,
+        )
 
     def rebuild_layout(self) -> None:
-        self.buttons, self.sliders = [], []
+        sx, sy = self._ui_scale()
         if self.preview_cg is not None:
-            self.buttons.append(
-                Button(
-                    self.srect(1120.0, 650.0, 130.0, 44.0),
-                    "Close",
-                    action=lambda: (setattr(self, "preview_cg", None), self.rebuild_layout())[1],
+            self._set_root(
+                Stack(
+                    [
+                        Panel(fill_role="bg", border_width=0.0),
+                        ImageNode(self.preview_cg),
+                        Padding(
+                            VBox(
+                                [
+                                    Spacer(),
+                                    HBox(
+                                        [
+                                            Spacer(),
+                                            ButtonNode(
+                                                "Close",
+                                                action=lambda: (
+                                                    setattr(self, "preview_cg", None),
+                                                    self.rebuild_layout(),
+                                                )[1],
+                                                width=130.0 * sx,
+                                                height=44.0 * sy,
+                                            ),
+                                        ],
+                                        height=44.0 * sy,
+                                    ),
+                                ]
+                            ),
+                            insets=EdgeInsets.symmetric(vertical=26.0 * sy, horizontal=30.0 * sx),
+                        ),
+                    ]
                 )
             )
             return
@@ -1460,96 +1317,125 @@ class ExtrasScreen(Screen):
             self.current_tab, self.current_page = k, 0
             self.rebuild_layout()
 
-        self.add_tabs(
-            self.TABS, self.current_tab, _select_tab, x0=216.0, y=110.0, step_x=216.0, w=200.0, h=40.0
-        )
+        footer_left: list[UINode] = [
+            ButtonNode("Back", action=_hide_screen_cb(self), width=140.0 * sx, height=44.0 * sy),
+        ]
+        footer_right: list[UINode] = []
+        unlocks = self._get_unlocks()
+        body: UINode
 
-        if (unlocks := self._get_unlocks()) is not None:
-            if self.current_tab == "gallery":
-                self._build_grid_buttons(
-                    list(unlocks.unlocked_cgs),
-                    4,
-                    lambda c: c,
-                    lambda cid: lambda: (setattr(self, "preview_cg", cid), self.rebuild_layout())[1],
+        if self.current_tab == "achievements":
+            achs = list(unlocks.achievements) if unlocks is not None else []
+            page_achs = achs[self.current_page * 12 : (self.current_page + 1) * 12]
+            if not page_achs:
+                body = _empty_notice("No achievements unlocked yet.", 40.0 * sy)
+            else:
+                body = VBox(
+                    [LabelNode(f"[Unlocked] {ach_id}", height=32.0 * sy) for ach_id in page_achs]
+                    + [Spacer()],
+                    gap=4.0 * sy,
+                    flex=1.0,
                 )
-            elif self.current_tab == "music":
+        elif self.current_tab == "gallery":
+            items = list(unlocks.unlocked_cgs) if unlocks is not None else []
+            body = self._build_grid_content(
+                items,
+                4,
+                lambda c: c,
+                lambda cid: lambda: (setattr(self, "preview_cg", cid), self.rebuild_layout())[1],
+                "No CGs unlocked yet.",
+                sx,
+                sy,
+                footer_right,
+            )
+        elif self.current_tab == "music":
 
-                def _play_track(tid: str) -> Callable[[], None]:
-                    return lambda: (
-                        self.session.audio.play("music", tid, loop=True)
+            def _play_track(tid: str) -> Callable[[], None]:
+                return lambda: (
+                    self.session.audio.play("music", tid, loop=True)
+                    if self.session and getattr(self.session, "audio", None)
+                    else None
+                )
+
+            footer_left.append(
+                ButtonNode(
+                    "Stop Music",
+                    action=lambda: (
+                        self.session.audio.stop("music")
                         if self.session and getattr(self.session, "audio", None)
                         else None
-                    )
-
-                self._build_grid_buttons(list(unlocks.unlocked_tracks), 3, lambda t: f"Play: {t}", _play_track)
-                self.buttons.append(
-                    Button(
-                        self.srect(240.0, 644.0, 160.0, 44.0),
-                        "Stop Music",
-                        action=lambda: (
-                            self.session.audio.stop("music")
-                            if self.session and getattr(self.session, "audio", None)
-                            else None
-                        ),
-                    )
+                    ),
+                    width=160.0 * sx,
+                    height=44.0 * sy,
                 )
-            elif self.current_tab == "scenes":
-                self._build_grid_buttons(
-                    list(unlocks.unlocked_scenes),
-                    3,
-                    lambda s: s,
-                    lambda sid: lambda: self.session.replay_scene(sid) if self.session is not None else None,
-                )
+            )
+            items = list(unlocks.unlocked_tracks) if unlocks is not None else []
+            body = self._build_grid_content(
+                items,
+                3,
+                lambda t: f"Play: {t}",
+                _play_track,
+                "No music tracks unlocked yet.",
+                sx,
+                sy,
+                footer_right,
+            )
+        else:
+            items = list(unlocks.unlocked_scenes) if unlocks is not None else []
+            body = self._build_grid_content(
+                items,
+                3,
+                lambda s: s,
+                lambda sid: lambda: self.session.replay_scene(sid)
+                if self.session is not None
+                else None,
+                "No scenes unlocked yet.",
+                sx,
+                sy,
+                footer_right,
+            )
 
-        self.buttons.append(Button(self.srect(80.0, 644.0, 140.0, 44.0), "Back", action=_hide_screen_cb(self)))
-        self._restore_focus_highlight()
+        footer = HBox(
+            [*footer_left, Spacer(), *footer_right],
+            gap=20.0 * sx,
+            height=44.0 * sy,
+        )
+        self._set_root(
+            Panel(
+                Padding(
+                    VBox(
+                        [
+                            LabelNode(
+                                "Extras",
+                                font_role="title",
+                                color_role="accent",
+                                align_x=TextAnchor.CENTER,
+                                height=44.0 * sy,
+                            ),
+                            _make_tabs_row(
+                                self.TABS,
+                                self.current_tab,
+                                _select_tab,
+                                width=200.0 * sx,
+                                height=40.0 * sy,
+                                gap=16.0 * sx,
+                                justify="center",
+                            ),
+                            body,
+                            footer,
+                        ],
+                        gap=18.0 * sy,
+                    ),
+                    insets=EdgeInsets(
+                        top=36.0 * sy, right=80.0 * sx, bottom=32.0 * sy, left=80.0 * sx
+                    ),
+                ),
+                fill_role="bg",
+                border_width=0.0,
+            )
+        )
 
     def on_enter(self, session: Any) -> None:
         self.preview_cg = None
         self.current_page = 0
         super().on_enter(session)
-
-    def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
-        if self.preview_cg is not None:
-            super().draw(backend, width, height)
-            rect = self._content_rect()
-            backend.draw_rect(rect.x, rect.y, rect.width, rect.height, _BG_COLOR)
-            backend.draw_image(self.preview_cg, rect.x, rect.y, rect.width, rect.height)
-            self.draw_std_buttons(backend)
-            return
-
-        rect = self.draw_header(
-            backend, width, height, "Extras", title_size=_TITLE_FONT_SIZE, title_color=_ACCENT_COLOR, center=True
-        )
-        unlocks = self._get_unlocks()
-        fs16 = scale_font_size(_FONT_SIZE, max(1, round(rect.height)))
-        empty_msg: str | None = None
-        if self.current_tab == "achievements":
-            achs = unlocks.achievements if unlocks is not None else ()
-            if not achs:
-                empty_msg = "No achievements unlocked yet."
-            else:
-                for i, ach_id in enumerate(achs[self.current_page * 12 : (self.current_page + 1) * 12]):
-                    backend.draw_text(
-                        self.px(140.0), self.py(190.0 + i * 36.0), f"[Unlocked] {ach_id}", color=_TEXT_COLOR, font_size=fs16
-                    )
-        elif unlocks is not None:
-            pair = {
-                "gallery": (unlocks.unlocked_cgs, "No CGs unlocked yet."),
-                "music": (unlocks.unlocked_tracks, "No music tracks unlocked yet."),
-                "scenes": (unlocks.unlocked_scenes, "No scenes unlocked yet."),
-            }.get(self.current_tab)
-            if pair is not None and not pair[0]:
-                empty_msg = pair[1]
-
-        if empty_msg is not None:
-            backend.draw_text(
-                rect.x + rect.width / 2.0,
-                self.py(240.0),
-                empty_msg,
-                color=_MUTED_TEXT_COLOR,
-                font_size=fs16,
-                anchor_x=TextAnchor.CENTER,
-                anchor_y=TextAnchor.TOP,
-            )
-        self.draw_std_buttons(backend)

@@ -4,19 +4,23 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from eager.core.text import TextReveal, parse_text_tags
-
 if TYPE_CHECKING:
+    from eager.core.text import TextReveal
     from eager.session import GameSession
 
 __all__ = ["PlaybackPacer"]
 
 
 class PlaybackPacer:
-    """Owns typewriter reveal, auto-forward, skip-mode, choice timeout, and seen-beat state."""
+    """Coordinates auto-forward, skip-mode, choice timeout, and seen-beat state."""
 
-    def __init__(self, seen_beats: set[str] | None = None, skip_interval: float = 0.03) -> None:
-        self.text_reveal: TextReveal | None = None
+    def __init__(
+        self,
+        seen_beats: set[str] | None = None,
+        skip_interval: float = 0.03,
+        dialogue: Any = None,
+    ) -> None:
+        self.dialogue: Any = dialogue
         self.skip_mode: bool = False
         self.auto_mode: bool = False
         self._skip_timer: float = 0.0
@@ -28,36 +32,43 @@ class PlaybackPacer:
         self._last_beat_key: str | None = None
         self._current_beat_previously_seen: bool = False
 
+    @property
+    def text_reveal(self) -> TextReveal | None:
+        """Return the active TextReveal owned by DialogueController, if any."""
+        return getattr(self.dialogue, "text_reveal", None) if self.dialogue is not None else None
+
     def setup_text_reveal(
         self,
         text: str,
         text_speed: float,
-        director: Any,
+        target: Any = None,
         *,
         initial_visible_chars: int = 0,
     ) -> None:
-        """Initialize or immediately complete typewriter reveal for *text*."""
-        if self.skip_mode or not text or text_speed <= 0.0:
-            self.text_reveal = None
-            director.ui_state.visible_chars = None
-            return
-        self.text_reveal = TextReveal(
-            parse_text_tags(text),
-            chars_per_second=text_speed,
-            initial_visible_chars=initial_visible_chars,
+        """Delegate typewriter reveal initialization to DialogueController."""
+        dlg = (
+            self.dialogue
+            if self.dialogue is not None
+            else getattr(target, "dialogue_ctrl", target)
         )
-        if self.text_reveal.is_complete:
-            director.ui_state.visible_chars = None
-        else:
-            director.ui_state.visible_chars = int(self.text_reveal.visible_chars)
+        if dlg is not None and hasattr(dlg, "setup_text_reveal"):
+            dlg.setup_text_reveal(text, text_speed, initial_visible_chars=initial_visible_chars)
 
-    def complete_text_reveal(self, director: Any) -> bool:
+    def complete_text_reveal(self, target: Any = None) -> bool:
         """Finish any active typewriter reveal immediately; return True if it was still running."""
-        if self.text_reveal is not None and not self.text_reveal.is_complete:
-            self.text_reveal.complete_immediately()
-            director.ui_state.visible_chars = None
-            return True
+        dlg = (
+            self.dialogue
+            if self.dialogue is not None
+            else getattr(target, "dialogue_ctrl", target)
+        )
+        if dlg is not None and hasattr(dlg, "complete_text_reveal"):
+            return bool(dlg.complete_text_reveal())
         return False
+
+    def sync_choice_timeout(self, prompt: Any) -> None:
+        """Sync choice timeout timers from an active ChoicePromptEvent (or None)."""
+        self._choice_timeout_remaining = prompt.timeout if prompt is not None else None
+        self._choice_timeout_total = self._choice_timeout_remaining
 
     def mark_beat_seen(self, beat_key: str) -> bool:
         """Record *beat_key* as seen; return True if it was newly added."""
@@ -81,7 +92,8 @@ class PlaybackPacer:
         """Reset transient choice timeouts, text reveal, and optionally playback flags."""
         self._choice_timeout_remaining = None
         self._choice_timeout_total = None
-        self.text_reveal = None
+        if self.dialogue is not None:
+            self.dialogue.text_reveal = None
         if clear_playback:
             self.skip_mode = False
             self._skip_timer = 0.0
@@ -93,17 +105,18 @@ class PlaybackPacer:
         if not self.auto_mode:
             return None
         base_time = float(getattr(session.preferences, "auto_forward_time", 3.0))
-        cur_text = session.director.ui_state.text or ""
+        cur_text = session.dialogue.ui_state.text or ""
         threshold = max(0.001, base_time + min(2.0, len(cur_text) * 0.02))
         return max(0.0, min(1.0, self.auto_timer / threshold))
 
     def update_timers(self, safe_dt: float, session: GameSession) -> None:
         """Advance choice timeouts, typewriter reveal, skip mode, and auto-forward timers."""
-        if session.active_choice_prompt is not None and self._choice_timeout_remaining is not None:
+        dlg = session.dialogue
+        if dlg.active_choice_prompt is not None and self._choice_timeout_remaining is not None:
             self._choice_timeout_remaining -= safe_dt
             if self._choice_timeout_remaining <= 0.0:
-                opts = session.active_choice_prompt.options
-                def_idx = session.active_choice_prompt.default_index
+                opts = dlg.active_choice_prompt.options
+                def_idx = dlg.active_choice_prompt.default_index
                 chosen = None
                 if 0 <= def_idx < len(opts) and opts[def_idx].enabled:
                     chosen = def_idx
@@ -116,21 +129,14 @@ class PlaybackPacer:
                     session.choose(chosen)
                 return
 
-        if self.text_reveal is not None and not self.text_reveal.is_complete:
-            self.text_reveal.update(safe_dt)
-            if self.text_reveal.is_complete:
-                session.director.ui_state.visible_chars = None
-            else:
-                session.director.ui_state.visible_chars = int(self.text_reveal.visible_chars)
+        dlg.step_text_reveal(safe_dt)
 
         if session.overlay is not None:
             session.overlay.update_toast(safe_dt)
 
         if self.skip_mode and not session.is_finished:
-            if self.text_reveal is not None:
-                self.text_reveal.complete_immediately()
-                session.director.ui_state.visible_chars = None
-            if session.active_choice_prompt is not None:
+            dlg.complete_text_reveal()
+            if dlg.active_choice_prompt is not None:
                 self.skip_mode = False
             else:
                 self._skip_timer += safe_dt
@@ -141,8 +147,8 @@ class PlaybackPacer:
                     self.skip_mode
                     and not session._suspended
                     and not session.is_finished
-                    and session.active_choice_prompt is None
-                    and session.active_text_input is None
+                    and dlg.active_choice_prompt is None
+                    and dlg.active_text_input is None
                     and self._skip_timer >= step_interval
                     and advances < max_skip_per_frame
                 ):
@@ -168,20 +174,18 @@ class PlaybackPacer:
             self.auto_mode
             and not session._suspended
             and not session.is_finished
-            and session.active_choice_prompt is None
-            and session.active_text_input is None
+            and dlg.active_choice_prompt is None
+            and dlg.active_text_input is None
         ):
-            reveal_done = self.text_reveal is None or self.text_reveal.is_complete
+            reveal_done = dlg.is_reveal_complete
             voice_playing = session.audio.is_playing("voice")
             if reveal_done and not voice_playing:
                 self.auto_timer += safe_dt
                 base_time = float(getattr(session.preferences, "auto_forward_time", 3.0))
-                cur_text = session.director.ui_state.text or ""
+                cur_text = dlg.ui_state.text or ""
                 extra_pause = min(2.0, len(cur_text) * 0.02)
                 threshold = base_time + extra_pause
                 if self.auto_timer >= threshold:
                     self.auto_timer = 0.0
-                    if self.text_reveal is not None:
-                        self.text_reveal.complete_immediately()
-                        session.director.ui_state.visible_chars = None
+                    dlg.complete_text_reveal()
                     session.advance()

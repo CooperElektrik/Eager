@@ -140,7 +140,18 @@ class SceneGraph:
         return [nid for nid, node in self.nodes.items() if node.is_anonymous]
 
     def terminal_scenes(self) -> list[str]:
-        from eager.script.ast import ParsedReturn
+        from eager.script.ast import IfBlockNode, ParsedReturn
+
+        def _has_return(items: Sequence[ParsedItem]) -> bool:
+            for item in items:
+                if isinstance(item, ParsedReturn):
+                    return True
+                if isinstance(item, IfBlockNode) and (
+                    any(_has_return(br.body) for br in item.branches)
+                    or _has_return(item.else_body)
+                ):
+                    return True
+            return False
 
         reachable = self.reachable_from(self.entry) if self.entry else set()
         return [
@@ -148,147 +159,131 @@ class SceneGraph:
             for nid in self.nodes
             if nid in reachable
             and not self._outgoing.get(nid)
-            and not any(isinstance(item, ParsedReturn) for item in self.nodes[nid].body)
+            and not _has_return(self.nodes[nid].body)
         ]
 
 
 def _process_scene_body(
-    body: list[ParsedItem], scene_id: str, nodes: dict[str, SceneNode], edges: list[SceneEdge]
+    body: Sequence[ParsedItem], scene_id: str, nodes: dict[str, SceneNode], edges: list[SceneEdge]
 ) -> tuple[tuple[ParsedItem, ...], tuple[str, ...], tuple[str, ...]]:
-    """Lower one scene body in a single pass: flatten ``@if`` blocks and resolve inline choices."""
+    """Lower inline choices into anonymous scenes while keeping hierarchical ``IfBlockNode``s."""
     from eager.script.ast import (
+        IfBlockNode,
+        IfBranch,
         ParsedCall,
         ParsedChoiceSet,
-        ParsedCondJump,
         ParsedDialogue,
         ParsedElif,
         ParsedElse,
         ParsedEnd,
         ParsedHook,
-        ParsedIf,
         ParsedJump,
-        ParsedLocalJump,
         ParsedReturn,
     )
 
-    flat: list[ParsedItem] = []
     speakers: list[str] = []
     hooks: list[str] = []
     anon_counter = 0
-    # Each frame: [cond_patch_idx | None, end_patches, priors, current_cond | None]
-    stack: list[list[Any]] = []
 
-    def _active_cond() -> str | None:
-        levels = []
-        for _, _, priors, cur in stack:
-            parts = [f"not ({p})" for p in priors] + ([cur] if cur is not None else [])
-            if parts:
-                levels.append(
-                    parts[0] if len(parts) == 1 else " and ".join(f"({p})" for p in parts)
-                )
-        return (
-            None
-            if not levels
-            else (levels[0] if len(levels) == 1 else " and ".join(f"({c})" for c in levels))
-        )
+    def _combine_cond(levels: tuple[str, ...]) -> str | None:
+        if not levels:
+            return None
+        return levels[0] if len(levels) == 1 else " and ".join(f"({c})" for c in levels)
 
-    def _close_frame(frame: list[Any], end_idx: int) -> None:
-        if frame[0] is not None:
-            flat[frame[0]] = replace(flat[frame[0]], target_index=end_idx)
-        for p_idx in frame[1]:
-            flat[p_idx] = replace(flat[p_idx], target_index=end_idx)
+    def _walk(items: Sequence[ParsedItem], cond_levels: tuple[str, ...]) -> tuple[ParsedItem, ...]:
+        nonlocal anon_counter
+        out: list[ParsedItem] = []
+        active = _combine_cond(cond_levels)
 
-    for item in body:
-        if isinstance(item, ParsedIf):
-            stack.append([len(flat), [], [], item.expr_src])
-            flat.append(
-                ParsedCondJump(item.expr_src, 0, item.line_number, item.start_col, item.end_col)
-            )
-        elif isinstance(item, (ParsedElif, ParsedElse)):
-            if not stack:
+        for item in items:
+            if isinstance(item, (ParsedElif, ParsedElse, ParsedEnd)):
                 continue
-            frame = stack[-1]
-            frame[1].append(len(flat))
-            flat.append(ParsedLocalJump(0, item.line_number, item.start_col, item.end_col))
-            if frame[0] is not None:
-                flat[frame[0]] = replace(flat[frame[0]], target_index=len(flat))
-            if frame[3] is not None:
-                frame[2].append(frame[3])
-            if isinstance(item, ParsedElif):
-                frame[0], frame[3] = len(flat), item.expr_src
-                flat.append(
-                    ParsedCondJump(item.expr_src, 0, item.line_number, item.start_col, item.end_col)
-                )
-            else:
-                frame[0], frame[3] = None, None
-        elif isinstance(item, ParsedEnd):
-            if stack:
-                _close_frame(stack.pop(), len(flat))
-        elif isinstance(item, (ParsedJump, ParsedCall)):
-            flat.append(item)
-            kind = EdgeKind.JUMP if isinstance(item, ParsedJump) else EdgeKind.CALL
-            edges.append(
-                SceneEdge(
-                    scene_id, item.target, kind, None, item.line_number, condition=_active_cond()
-                )
-            )
-        elif isinstance(item, ParsedChoiceSet):
-            active = _active_cond()
-            resolved_opts: list[Any] = []
-            for opt in item.options:
-                opt_cond = (
-                    (f"{active} and ({opt.condition})" if opt.condition else active)
-                    if active
-                    else opt.condition
-                )
-                if opt.body:
-                    anon_counter += 1
-                    anon_id = anon_scene_id(scene_id, anon_counter, nodes)
-                    edges.append(
-                        SceneEdge(
-                            scene_id,
-                            anon_id,
-                            EdgeKind.CHOICE,
-                            opt.text,
-                            opt.line_number,
-                            condition=opt_cond,
+            if isinstance(item, IfBlockNode):
+                priors: list[str] = []
+                new_branches: list[IfBranch] = []
+                for branch in item.branches:
+                    parts = [f"not ({p})" for p in priors] + [branch.condition]
+                    branch_cond = (
+                        parts[0] if len(parts) == 1 else " and ".join(f"({p})" for p in parts)
+                    )
+                    new_body = _walk(branch.body, cond_levels + (branch_cond,))
+                    new_branches.append(replace(branch, body=new_body))
+                    priors.append(branch.condition)
+                new_else: tuple[ParsedItem, ...] = ()
+                if item.else_body:
+                    parts = [f"not ({p})" for p in priors]
+                    if parts:
+                        else_cond = (
+                            parts[0] if len(parts) == 1 else " and ".join(f"({p})" for p in parts)
                         )
+                        new_else = _walk(item.else_body, cond_levels + (else_cond,))
+                    else:
+                        new_else = _walk(item.else_body, cond_levels)
+                out.append(replace(item, branches=tuple(new_branches), else_body=new_else))
+            elif isinstance(item, (ParsedJump, ParsedCall)):
+                out.append(item)
+                kind = EdgeKind.JUMP if isinstance(item, ParsedJump) else EdgeKind.CALL
+                edges.append(
+                    SceneEdge(
+                        scene_id, item.target, kind, None, item.line_number, condition=active
                     )
-                    ab, asp, ahk = _process_scene_body(list(opt.body), anon_id, nodes, edges)
-                    nodes[anon_id] = SceneNode(
-                        anon_id,
-                        opt.text,
-                        opt.line_number,
-                        ab + (ParsedReturn(line_number=opt.line_number),),
-                        asp,
-                        ahk,
-                        True,
+                )
+            elif isinstance(item, ParsedChoiceSet):
+                resolved_opts: list[Any] = []
+                for opt in item.options:
+                    opt_cond = (
+                        (f"{active} and ({opt.condition})" if opt.condition else active)
+                        if active
+                        else opt.condition
                     )
-                    resolved_opts.append(replace(opt, target=anon_id))
-                else:
-                    if opt.target is not None:
+                    if opt.body:
+                        anon_counter += 1
+                        anon_id = anon_scene_id(scene_id, anon_counter, nodes)
                         edges.append(
                             SceneEdge(
                                 scene_id,
-                                opt.target,
+                                anon_id,
                                 EdgeKind.CHOICE,
                                 opt.text,
                                 opt.line_number,
                                 condition=opt_cond,
                             )
                         )
-                    resolved_opts.append(opt)
-            flat.append(replace(item, options=tuple(resolved_opts)))
-        else:
-            flat.append(item)
-            if isinstance(item, ParsedDialogue):
-                speakers.append(item.speaker)
-            elif isinstance(item, ParsedHook):
-                hooks.append(item.hook_name)
+                        ab, asp, ahk = _process_scene_body(opt.body, anon_id, nodes, edges)
+                        nodes[anon_id] = SceneNode(
+                            anon_id,
+                            opt.text,
+                            opt.line_number,
+                            ab + (ParsedReturn(line_number=opt.line_number),),
+                            asp,
+                            ahk,
+                            True,
+                        )
+                        resolved_opts.append(replace(opt, target=anon_id))
+                    else:
+                        if opt.target is not None:
+                            edges.append(
+                                SceneEdge(
+                                    scene_id,
+                                    opt.target,
+                                    EdgeKind.CHOICE,
+                                    opt.text,
+                                    opt.line_number,
+                                    condition=opt_cond,
+                                )
+                            )
+                        resolved_opts.append(opt)
+                out.append(replace(item, options=tuple(resolved_opts)))
+            else:
+                out.append(item)
+                if isinstance(item, ParsedDialogue):
+                    speakers.append(item.speaker)
+                elif isinstance(item, ParsedHook):
+                    hooks.append(item.hook_name)
+        return tuple(out)
 
-    while stack:
-        _close_frame(stack.pop(), len(flat))
-    return tuple(flat), tuple(dict.fromkeys(speakers)), tuple(dict.fromkeys(hooks))
+    lowered = _walk(body, ())
+    return lowered, tuple(dict.fromkeys(speakers)), tuple(dict.fromkeys(hooks))
 
 
 def to_graph(items: Sequence[ParsedItem] | Iterable[ParsedItem]) -> SceneGraph:

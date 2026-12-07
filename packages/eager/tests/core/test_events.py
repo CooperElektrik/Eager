@@ -16,6 +16,7 @@ from eager.core.events import (
     UnhandledHookError,
     normalize_keysym,
 )
+from eager.core.hooks import HookArgs
 
 
 def test_choice_option_dict_roundtrip() -> None:
@@ -35,14 +36,14 @@ def test_choice_option_dict_roundtrip() -> None:
 def test_dispatcher_events_and_hooks() -> None:
     dispatcher = EventDispatcher()
     received: list[str] = []
-    hook_calls: list[str] = []
+    hook_calls: list[HookArgs] = []
 
     @dispatcher.on_event(DialogueEvent)
     def on_diag(evt: DialogueEvent) -> None:
         received.append(f"{evt.speaker}: {evt.text}")
 
     @dispatcher.on_hook("play_sfx")
-    def on_sfx(args: str) -> None:
+    def on_sfx(args: HookArgs) -> None:
         hook_calls.append(args)
 
     dispatcher.dispatch(
@@ -50,7 +51,26 @@ def test_dispatcher_events_and_hooks() -> None:
     )
     dispatcher.dispatch(HookEvent(hook_name="play_sfx", args="bell.wav", line_number=1))
     assert received == ["Alice: Hello world"]
-    assert hook_calls == ["bell.wav"]
+    assert len(hook_calls) == 1
+    assert isinstance(hook_calls[0], HookArgs)
+    assert hook_calls[0].positional == ("bell.wav",)
+    assert hook_calls[0].raw == "bell.wav"
+
+
+def test_dispatcher_reuses_pre_parsed_hook_args() -> None:
+    dispatcher = EventDispatcher()
+    seen: list[HookArgs] = []
+    pre_parsed = HookArgs(positional=("custom",), raw="custom")
+
+    @dispatcher.on_hook("custom")
+    def on_custom(args: HookArgs) -> None:
+        seen.append(args)
+
+    dispatcher.dispatch(
+        HookEvent(hook_name="custom", args="ignored_raw", line_number=1, parsed_args=pre_parsed)
+    )
+    assert len(seen) == 1
+    assert seen[0] is pre_parsed
 
 
 def test_dispatcher_unhandled_hook_warning_and_strict(caplog: pytest.LogCaptureFixture) -> None:

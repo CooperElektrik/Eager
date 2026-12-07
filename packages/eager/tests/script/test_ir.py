@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import eager.script
+import eager.script.ast as script_ast
 from eager.script import (
+    CondJump,
     EmitDialogue,
     IfBlockNode,
+    LocalJump,
     build_ast_tree,
     parse,
     parse_graph,
@@ -53,3 +57,43 @@ def test_scene_graph_ir_and_scene_for_line() -> None:
     ev2 = vm.step()  # DialogueEvent
     assert ev1 is not None and ev2 is not None
     assert ev2.type == "dialogue"
+
+
+def test_parsed_cond_and_local_jump_removed_from_ast() -> None:
+    assert not hasattr(script_ast, "ParsedCondJump")
+    assert not hasattr(script_ast, "ParsedLocalJump")
+    assert not hasattr(eager.script, "ParsedCondJump")
+    assert not hasattr(eager.script, "ParsedLocalJump")
+
+
+def test_compile_scene_ir_lowers_nested_if_blocks_and_executes() -> None:
+    script = """\
+@default a = False
+@default b = True
+
+## Start --- start
+@if a
+    Narrator: Branch A
+@elif b
+    @if a
+        Narrator: Nested A
+    @else
+        Narrator: Nested Else
+    @end
+@else
+    Narrator: Branch Else
+@end
+Narrator: After
+"""
+    graph = parse_graph(script)
+    start = graph.nodes["start"]
+    assert any(isinstance(node, IfBlockNode) for node in start.body)
+    assert any(isinstance(instr, CondJump) for instr in start.instructions)
+    assert any(isinstance(instr, LocalJump) for instr in start.instructions)
+
+    vm = StoryVM(graph)
+    vm.step()  # SceneEnterEvent
+    ev1 = vm.step()
+    ev2 = vm.step()
+    assert ev1 is not None and getattr(ev1, "text", None) == "Nested Else"
+    assert ev2 is not None and getattr(ev2, "text", None) == "After"

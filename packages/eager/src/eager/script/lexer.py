@@ -5,9 +5,52 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from eager.script.tokens import strip_inline_comment
+__all__ = ["LexToken", "ScreenplayLexer", "TokenKind", "lex", "strip_inline_comment"]
 
-__all__ = ["LexToken", "ScreenplayLexer", "TokenKind", "lex"]
+
+def _has_closing_quote(text: str, start_idx: int, quote_char: str) -> bool:
+    idx = start_idx + 1
+    while idx < len(text):
+        if text[idx] == quote_char and text[idx - 1] != "\\":
+            return True
+        idx += 1
+    return False
+
+
+def strip_inline_comment(raw_line: str) -> tuple[str, int | None]:
+    """Split a raw source line into ``(content_line, comment_start_col)``."""
+    if "#" not in raw_line:
+        return raw_line, None
+    stripped = raw_line.lstrip(" \t")
+    if stripped.startswith("#") and not stripped.startswith("##"):
+        return "", len(raw_line) - len(stripped)
+
+    in_quote: str | None = None
+    line_len = len(raw_line)
+    for idx, ch in enumerate(raw_line):
+        if ch in ('"', "'") and (idx == 0 or raw_line[idx - 1] != "\\"):
+            if in_quote == ch:
+                in_quote = None
+            elif in_quote is None:
+                if (
+                    ch == "'"
+                    and 0 < idx < line_len - 1
+                    and raw_line[idx - 1].isalnum()
+                    and raw_line[idx + 1].isalnum()
+                ):
+                    continue
+                if _has_closing_quote(raw_line, idx, ch):
+                    in_quote = ch
+        elif (
+            ch == "#"
+            and in_quote is None
+            and idx > 0
+            and raw_line[idx - 1] in (" ", "\t")
+            and (idx < 2 or raw_line[idx - 2] != "\\")
+            and (idx + 1 == line_len or raw_line[idx + 1] in (" ", "\t"))
+        ):
+            return raw_line[:idx].rstrip(), idx
+    return raw_line, None
 
 
 class TokenKind(str, Enum):

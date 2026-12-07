@@ -678,9 +678,9 @@ alice: Hello there!
     graph = eager.script.parse_graph(script)
     session = GameSession(graph, save_dir=tmp_path)
 
-    # Check character was registered on director
-    assert "alice" in session.director.characters
-    cfg = session.director.characters["alice"]
+    # Check character was registered on stage_ctrl
+    assert "alice" in session.stage_ctrl.characters
+    cfg = session.stage_ctrl.characters["alice"]
     assert (
         cfg.get("asset_prefix") if isinstance(cfg, dict) else cfg.asset_prefix
     ) == "alice_uniform"
@@ -1377,3 +1377,41 @@ detective: All evidence points to a conclusion.
     # Verify persistent store now contains BOTH unlocked endings!
     assert session2.persistent.get("true_detective_ending") is True
     assert session2.persistent.get("cold_case_ending") is True
+
+
+def test_session_exposes_controllers_and_delegates_dialogue_state(tmp_path: Path) -> None:
+    from eager.stage.controllers import AudioController, DialogueController, StageController
+
+    story = """
+## Start --- start
+Alice: First line.
+- Second part.
+? Opt (end)
+
+## End --- end
+Narrator: Done.
+"""
+    session = GameSession(eager.script.parse_graph(story), save_dir=tmp_path)
+    assert isinstance(session.stage_ctrl, StageController)
+    assert isinstance(session.audio_ctrl, AudioController)
+    assert isinstance(session.dialogue, DialogueController)
+    assert session.stage_ctrl is session.director.stage_ctrl
+    assert session.audio_ctrl is session.director.audio_ctrl
+    assert session.dialogue is session.director.dialogue_ctrl
+
+    session.preferences.text_speed = 10.0
+    session.advance()
+    assert session.ui_state is session.dialogue.ui_state
+    assert session.backlog is session.dialogue.backlog
+    assert session.pacer.text_reveal is session.dialogue.text_reveal
+    assert session.ui_state.text == "First line."
+    assert session.ui_state.visible_chars == 0
+
+    session.advance()
+    assert session.ui_state.text == "First line. Second part."
+    assert session.ui_state.visible_chars == len("First line.")
+    assert session.pacer.text_reveal is session.dialogue.text_reveal
+
+    session.advance()
+    assert session.active_choice_prompt is session.dialogue.active_choice_prompt
+    assert session.active_choice_prompt is not None

@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import logging
 import re
-import shlex
 import sys
 from collections.abc import Iterator
 from dataclasses import replace
-from typing import Any
 
+from eager.core.hooks import parse_hook_invocation
 from eager.script.ast import (
     ParsedAppend,
     ParsedCall,
@@ -34,47 +33,35 @@ from eager.script.ast import (
     ParsedReturn,
     ParsedSet,
     ParseError,
+    build_ast_tree,
 )
-from eager.script.expr import ExprError, compile_expr
 from eager.script.lexer import LexToken, TokenKind, lex
 from eager.script.tokens import (
-    _TOKEN_PATTERN,
+    CHARACTER_PATTERN,
+    CHOICE_INLINE_PATTERN,
+    CHOICE_PATTERN,
+    DEFAULT_PATTERN,
+    ELIF_PATTERN,
+    ELSE_PATTERN,
+    END_PATTERN,
+    IF_PATTERN,
+    INCLUDE_PATTERN,
+    INPUT_PATTERN,
+    SET_PATTERN,
+    SPEAKER_PATTERN,
     ParseResult,
     TokenSpan,
-    emit_expression_spans,
-    emit_hook_spans,
-    emit_inline_text_spans,
+    collect_tokens,
+    parse_input_options,
+    slugify,
+    split_choice_meta,
+    split_inline_choice,
+    split_kv_tokens,
 )
 
 logger = logging.getLogger(__name__)
 
-CHOICE_PATTERN = re.compile(r"^\?\s+(.+?)\s*\(([^()]+)\)(?:\s+if\s+(.+))?\s*$")
-CHOICE_INLINE_PATTERN = re.compile(r"^\?\s+(.+?)(?:\s+if\s+(.+))?\s*$")
-SPEAKER_PATTERN = re.compile(
-    r"^([A-Za-z_][A-Za-z0-9_\s\.\-\'\"]*?)(?:\s*\(([^)]+)\))?:(?:\s+(.*)|\s*)$"
-)
-SET_PATTERN = re.compile(r"^\$\s*([A-Za-z_][A-Za-z0-9_\.]*)\s*(\+=|-=|\*=|/=|%=|=)\s*(.+)$")
-DEFAULT_PATTERN = re.compile(r"^@default\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$")
-INPUT_PATTERN = re.compile(r'^@input\s+([A-Za-z_][A-Za-z0-9_]*)\s+"([^"]*)"(.*)$')
-_CHOICE_META_RE = re.compile(r"\s+\[([^\]]+)\]\s*$")
-CHARACTER_PATTERN = re.compile(
-    r"^@character\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+(?:\"([^\"]*)\"|'([^']*)')?(.*))?$"
-)
-IF_PATTERN = re.compile(r"^@if\s+(.+)$")
-ELIF_PATTERN = re.compile(r"^@elif\s+(.+)$")
-ELSE_PATTERN = re.compile(r"^@else\s*$")
-END_PATTERN = re.compile(r"^@end\s*$")
-INCLUDE_PATTERN = re.compile(r"^@include\s+(?:\"([^\"]+)\"|'([^']+)')\s*$")
-
 _UNESCAPE_PATTERN = re.compile(r"\\([#:?\->\/~\\<@\$])")
-_SLUG_NON_WORD = re.compile(r"[^\w\s-]")
-_SLUG_DASH_SPACE = re.compile(r"[-\s]+")
-_EXPR_SYNTAX_HINT = re.compile(r"[=<>!+\-*/%()\[\].:&|^~\"'0-9]")
-
-
-def slugify(text: str) -> str:
-    """Convert display name into a snake_case identifier."""
-    return _SLUG_DASH_SPACE.sub("_", _SLUG_NON_WORD.sub("", text).strip().lower())
 
 
 def _unescape(text: str) -> str:
@@ -103,37 +90,14 @@ def _parse_label(line: str, line_number: int, start_col: int = 0, end_col: int =
     return ParsedLabel(slug, rest, line_number, start_col, end_col)
 
 
-def _split_inline_choice(line: str) -> tuple[str, str | None, int, int, int, int] | None:
-    full = re.match(r"^\?\s+(.+?)\s*$", line)
-    if not full:
-        return None
-    if cond_match := re.match(r"^\?\s+(.+)\s+if\s+(.+?)\s*$", line):
-        cond = cond_match.group(2).strip()
-        try:
-            compile_expr(cond)
-            is_cond = True
-        except ExprError:
-            is_cond = bool(_EXPR_SYNTAX_HINT.search(cond))
-        if is_cond:
-            return (
-                cond_match.group(1),
-                cond,
-                cond_match.start(1),
-                cond_match.end(1),
-                cond_match.start(2),
-                cond_match.end(2),
-            )
-    return (full.group(1), None, full.start(1), full.end(1), 0, 0)
-
-
 def _parse_choice_meta(
     line: str, line_number: int, start_col: int, end_col: int
 ) -> tuple[str, float | None, int]:
-    meta_match = _CHOICE_META_RE.search(line)
-    if not meta_match:
-        return line, None, 0
-    core_line, timeout, default_index = line[: meta_match.start()], None, 0
-    for token in meta_match.group(1).split():
+    core_line, meta_str = split_choice_meta(line)
+    if meta_str is None:
+        return core_line, None, 0
+    timeout, default_index = None, 0
+    for token in meta_str.split():
         if "=" not in token:
             continue
         k, _, v = token.partition("=")
@@ -165,7 +129,7 @@ def _parse_choice(
         raw_target: str | None = match.group(2).strip()
         condition = match.group(3).strip() if match.group(3) else None
     else:
-        inline_parts = _split_inline_choice(core_line)
+        inline_parts = split_inline_choice(core_line)
         if inline_parts is None:
             raise ParseError(
                 "Invalid choice syntax. Expected '? Text (target_label)' or '? Text' with an indented block",
@@ -217,444 +181,113 @@ def _parse_dialogue(
     )
 
 
+def _parse_directive(line: str, idx: int, start_col: int, end_col: int) -> ParsedItem:
+    directive = line.split(None, 1)[0]
+    if directive == "@default":
+        if not (m := DEFAULT_PATTERN.match(line)):
+            raise ParseError(
+                "Invalid @default syntax. Expected '@default name = expr'", idx, start_col, end_col
+            )
+        return ParsedDefault(m.group(1).strip(), m.group(2).strip(), idx, start_col, end_col)
+    if directive == "@character":
+        if not (m := CHARACTER_PATTERN.match(line)):
+            raise ParseError(
+                "Invalid @character definition. Expected '@character id \"Name\" key=value ...'",
+                idx,
+                start_col,
+                end_col,
+            )
+        cid, nd, ns, rest = m.groups()
+        cid_c, disp = cid.strip(), (nd or ns or cid).strip()
+        return ParsedCharacter(
+            cid_c, disp, tuple(split_kv_tokens(rest)), idx, start_col, end_col
+        )
+    if directive == "@input":
+        if not (m := INPUT_PATTERN.match(line)):
+            raise ParseError(
+                'Invalid @input syntax. Expected \'@input var_name "Prompt" [default="..."] [max_length=32]\'',
+                idx,
+                start_col,
+                end_col,
+            )
+        vn, prompt_text, rest = m.groups()
+        default_val, max_len = parse_input_options(rest)
+        return ParsedInput(vn.strip(), prompt_text, default_val, max_len, idx, start_col, end_col)
+    if directive in ("@if", "@elif"):
+        pat, cls = (IF_PATTERN, ParsedIf) if directive == "@if" else (ELIF_PATTERN, ParsedElif)
+        if not (m := pat.match(line)) or not m.group(1).strip():
+            raise ParseError(f"Empty {directive} expression", idx, start_col, end_col)
+        return cls(expr_src=m.group(1).strip(), line_number=idx, start_col=start_col, end_col=end_col)
+    if directive in ("@else", "@end"):
+        pat, cls = (ELSE_PATTERN, ParsedElse) if directive == "@else" else (END_PATTERN, ParsedEnd)
+        if not pat.match(line):
+            raise ParseError(
+                f"Invalid {directive} syntax. Expected '{directive}'", idx, start_col, end_col
+            )
+        return cls(line_number=idx, start_col=start_col, end_col=end_col)
+    if directive == "@include":
+        if not (m := INCLUDE_PATTERN.match(line)):
+            raise ParseError(
+                "Invalid @include syntax. Expected '@include \"filename.es\"'",
+                idx,
+                start_col,
+                end_col,
+            )
+        ip = m.group(1) if m.group(1) is not None else m.group(2)
+        return ParsedInclude(ip.strip(), idx, start_col, end_col)
+    raise ParseError(f"Unknown directive '{directive}'", idx, start_col, end_col)
+
+
+def _parse_prefixed(line: str, idx: int, start_col: int = 0, end_col: int = 0) -> ParsedItem | None:
+    if line.startswith("##"):
+        return _parse_label(line, idx, start_col=start_col, end_col=end_col)
+    if line.startswith(">>"):
+        target = line[2:].strip()
+        if not target:
+            raise ParseError("Empty call target", idx, start_col, end_col)
+        return ParsedCall(target=sys.intern(target), line_number=idx, start_col=start_col, end_col=end_col)
+    if line.startswith("<<"):
+        return ParsedReturn(idx, start_col, end_col)
+    if line.startswith(">"):
+        target = line[1:].strip()
+        if not target:
+            raise ParseError("Empty jump target", idx, start_col, end_col)
+        return ParsedJump(target=sys.intern(target), line_number=idx, start_col=start_col, end_col=end_col)
+    if line.startswith("~"):
+        hook = line[1:].strip()
+        if not hook:
+            raise ParseError("Empty hook name", idx, start_col, end_col)
+        cmd, parsed_args = parse_hook_invocation(hook)
+        return ParsedHook(hook, idx, start_col, end_col, command=cmd, parsed_args=parsed_args)
+    if line.startswith("-"):
+        return ParsedAppend(
+            text=_unescape(line[1:].strip()), line_number=idx, start_col=start_col, end_col=end_col
+        )
+    if line.startswith("/"):
+        return ParsedFreshBox(
+            text=_unescape(line[1:].strip()), line_number=idx, start_col=start_col, end_col=end_col
+        )
+    if line.startswith("$"):
+        if not (m := SET_PATTERN.match(line)):
+            raise ParseError(
+                "Invalid variable syntax. Expected '$ target = expr' or '$ target += expr'",
+                idx,
+                start_col,
+                end_col,
+            )
+        return ParsedSet(
+            m.group(1).strip(), m.group(2).strip(), m.group(3).strip(), idx, start_col, end_col
+        )
+    if line.startswith("@"):
+        return _parse_directive(line, idx, start_col, end_col)
+    return None
+
+
 class ScreenplayParser:
     """Parses Eager-Script screenplay text into a sequence of parsed AST items."""
 
-    def __init__(self, *, recovery: bool = False, collect_tokens: bool = False) -> None:
-        self.recovery, self._collect_tokens = recovery, collect_tokens
-        self.tokens: list[TokenSpan] = []
-        self._narration_buffer: list[str] = []
-        self._narration_line = self._narration_start_col = self._narration_end_col = 0
-        self._choice_buffer: list[ParsedChoiceOption] = []
-        self._choice_bodies: list[list[ParsedItem]] = []
-
-    def _flush_narration(self) -> list[ParsedItem]:
-        if not self._narration_buffer:
-            return []
-        combined = (
-            self._narration_buffer[0]
-            if len(self._narration_buffer) == 1
-            else " ".join(self._narration_buffer)
-        )
-        self._narration_buffer.clear()
-        return [
-            ParsedNarration(
-                _unescape(combined),
-                self._narration_line,
-                self._narration_start_col,
-                self._narration_end_col,
-            )
-        ]
-
-    def _flush_choices(self) -> list[ParsedItem]:
-        if not self._choice_buffer:
-            return []
-        first_line, first_start, last_end = (
-            self._choice_buffer[0].line_number,
-            self._choice_buffer[0].start_col,
-            self._choice_buffer[-1].end_col,
-        )
-        options: list[ParsedChoiceOption] = []
-        try:
-            for opt, body in zip(self._choice_buffer, self._choice_bodies):
-                if opt.target is None and not body:
-                    raise ParseError(
-                        f"Invalid choice syntax: option '{opt.text}' needs a '(target)' or an indented block",
-                        opt.line_number,
-                        opt.start_col,
-                        opt.end_col,
-                    )
-                options.append(replace(opt, body=tuple(body)) if body else opt)
-        finally:
-            self._choice_buffer.clear()
-            self._choice_bodies.clear()
-        timeout, default_index = next(
-            ((o.timeout, o.default_index) for o in options if o.timeout is not None), (None, 0)
-        )
-        return [
-            ParsedChoiceSet(
-                tuple(options), first_line, timeout, default_index, first_start, last_end
-            )
-        ]
-
-    def _flush_all(self) -> list[ParsedItem]:
-        return self._flush_narration() + self._flush_choices()
-
-    def _tok(
-        self, kind: str, line_0: int, s: int, e: int, val: str, meta: dict[str, Any] | None = None
-    ) -> None:
-        if self._collect_tokens:
-            self.tokens.append(
-                TokenSpan(kind, line_0, s, line_0, e, val, meta if meta is not None else {})
-            )
-
-    def _emit_label_tokens(self, clean: str, line_0: int, start_col: int) -> None:
-        self._tok("label_header", line_0, start_col, start_col + 2, "##")
-        rest = clean[2:].strip()
-        if not rest:
-            return
-        if "---" in rest:
-            disp, _, label_id = rest.partition("---")
-            disp_clean, id_clean = disp.strip(), label_id.strip()
-            if not disp_clean or not id_clean:
-                return
-            d_s = start_col + clean.find(disp_clean, 2)
-            self._tok(
-                "label_title",
-                line_0,
-                d_s,
-                d_s + len(disp_clean),
-                disp_clean,
-                {"scene_id": id_clean},
-            )
-            sep_s = start_col + clean.find("---", d_s - start_col + len(disp_clean))
-            self._tok("label_sep", line_0, sep_s, sep_s + 3, "---")
-            id_s = start_col + clean.find(id_clean, sep_s - start_col + 3)
-            self._tok(
-                "label_id",
-                line_0,
-                id_s,
-                id_s + len(id_clean),
-                id_clean,
-                {"display_name": disp_clean, "implicit": False},
-            )
-            return
-        if slug := slugify(rest):
-            d_s = start_col + clean.find(rest, 2)
-            self._tok(
-                "label_title",
-                line_0,
-                d_s,
-                d_s + len(rest),
-                rest,
-                {"scene_id": slug, "implicit": True},
-            )
-            self._tok(
-                "label_id",
-                line_0,
-                d_s,
-                d_s + len(rest),
-                slug,
-                {"display_name": rest, "implicit": True},
-            )
-
-    def _build_choice(
-        self, clean: str, idx: int, start_col: int = 0, end_col: int = 0
-    ) -> ParsedChoiceOption:
-        if self._collect_tokens:
-            line_0 = idx - 1
-            self._tok("choice_bullet", line_0, start_col, start_col + 1, "?")
-            if m := CHOICE_PATTERN.match(clean):
-                raw_opt, t_s = m.group(1).strip(), start_col + m.start(1)
-                self._tok("choice_text", line_0, t_s, start_col + m.end(1), raw_opt)
-                emit_inline_text_spans(self.tokens, line_0, raw_opt, t_s)
-                self._tok(
-                    "choice_target",
-                    line_0,
-                    start_col + m.start(2),
-                    start_col + m.end(2),
-                    m.group(2).strip(),
-                )
-                if m.group(3):
-                    cond, c_s = m.group(3).strip(), start_col + m.start(3)
-                    self._tok("choice_condition", line_0, c_s, start_col + m.end(3), cond)
-                    emit_expression_spans(self.tokens, line_0, cond, c_s)
-            elif (ip := _split_inline_choice(clean)) and ip[0].strip():
-                raw_opt, t_s = ip[0].strip(), start_col + ip[2]
-                self._tok("choice_text", line_0, t_s, start_col + ip[3], raw_opt)
-                emit_inline_text_spans(self.tokens, line_0, raw_opt, t_s)
-                if ip[1]:
-                    c_s = start_col + ip[4]
-                    self._tok("choice_condition", line_0, c_s, start_col + ip[5], ip[1])
-                    emit_expression_spans(self.tokens, line_0, ip[1], c_s)
-        return _parse_choice(clean, idx, start_col=start_col, end_col=end_col)
-
-    def _parse_target_directive(
-        self,
-        line: str,
-        idx: int,
-        start_col: int,
-        end_col: int,
-        prefix: str,
-        kw_kind: str,
-        target_kind: str,
-        err_msg: str,
-        cls: type[ParsedJump | ParsedCall],
-    ) -> ParsedJump | ParsedCall:
-        line_0 = idx - 1
-        self._tok(kw_kind, line_0, start_col, start_col + len(prefix), prefix)
-        target = line[len(prefix) :].strip()
-        if not target:
-            raise ParseError(err_msg, idx, start_col, end_col)
-        t_s = start_col + line.find(target, len(prefix))
-        self._tok(target_kind, line_0, t_s, t_s + len(target), target)
-        return cls(target=sys.intern(target), line_number=idx, start_col=start_col, end_col=end_col)
-
-    def _parse_text_marker(
-        self,
-        line: str,
-        idx: int,
-        start_col: int,
-        end_col: int,
-        marker: str,
-        marker_kind: str,
-        cls: type[ParsedAppend | ParsedFreshBox],
-    ) -> ParsedAppend | ParsedFreshBox:
-        line_0 = idx - 1
-        self._tok(marker_kind, line_0, start_col, start_col + 1, marker)
-        text_part = line[1:].strip()
-        if self._collect_tokens and text_part:
-            t_s = start_col + line.find(text_part, 1)
-            self._tok("dialogue_text", line_0, t_s, t_s + len(text_part), text_part)
-            emit_inline_text_spans(self.tokens, line_0, text_part, t_s)
-        return cls(text=_unescape(text_part), line_number=idx, start_col=start_col, end_col=end_col)
-
-    def _parse_prefixed(
-        self, line: str, idx: int, start_col: int = 0, end_col: int = 0
-    ) -> ParsedItem | None:
-        line_0, collect = idx - 1, self._collect_tokens
-        if line.startswith("##"):
-            if collect:
-                self._emit_label_tokens(line, line_0, start_col)
-            return _parse_label(line, idx, start_col=start_col, end_col=end_col)
-        if line.startswith(">>"):
-            return self._parse_target_directive(
-                line,
-                idx,
-                start_col,
-                end_col,
-                ">>",
-                "call_keyword",
-                "call_target",
-                "Empty call target",
-                ParsedCall,
-            )
-        if line.startswith("<<"):
-            self._tok("return_keyword", line_0, start_col, start_col + 2, "<<")
-            return ParsedReturn(idx, start_col, end_col)
-        if line.startswith(">"):
-            return self._parse_target_directive(
-                line,
-                idx,
-                start_col,
-                end_col,
-                ">",
-                "jump_keyword",
-                "jump_target",
-                "Empty jump target",
-                ParsedJump,
-            )
-        if line.startswith("~"):
-            self._tok("hook_marker", line_0, start_col, start_col + 1, "~")
-            hook = line[1:].strip()
-            if not hook:
-                raise ParseError("Empty hook name", idx, start_col, end_col)
-            if collect:
-                emit_hook_spans(self.tokens, line_0, line, line.find(hook, 1))
-                if start_col:
-                    self._shift_recent_tokens_after(line_0, start_col)
-            from eager.core.hooks import parse_hook_invocation
-
-            cmd, parsed_args = parse_hook_invocation(hook)
-            return ParsedHook(hook, idx, start_col, end_col, command=cmd, parsed_args=parsed_args)
-        if line.startswith("-"):
-            return self._parse_text_marker(
-                line, idx, start_col, end_col, "-", "append_marker", ParsedAppend
-            )
-        if line.startswith("/"):
-            return self._parse_text_marker(
-                line, idx, start_col, end_col, "/", "fresh_box_marker", ParsedFreshBox
-            )
-        if line.startswith("$"):
-            self._tok("variable_set_marker", line_0, start_col, start_col + 1, "$")
-            if not (m := SET_PATTERN.match(line)):
-                raise ParseError(
-                    "Invalid variable syntax. Expected '$ target = expr' or '$ target += expr'",
-                    idx,
-                    start_col,
-                    end_col,
-                )
-            t_c, op_c, e_c = m.group(1).strip(), m.group(2).strip(), m.group(3).strip()
-            if collect:
-                self._tok(
-                    "variable",
-                    line_0,
-                    start_col + m.start(1),
-                    start_col + m.end(1),
-                    t_c,
-                    {"role": "mutation"},
-                )
-                self._tok("set_op", line_0, start_col + m.start(2), start_col + m.end(2), op_c)
-                e_s = start_col + m.start(3)
-                self._tok("expr", line_0, e_s, start_col + m.end(3), e_c)
-                emit_expression_spans(self.tokens, line_0, e_c, e_s)
-            return ParsedSet(t_c, op_c, e_c, idx, start_col, end_col)
-        if line.startswith("@"):
-            directive = line.split(None, 1)[0]
-            if directive == "@default":
-                if not (m := DEFAULT_PATTERN.match(line)):
-                    raise ParseError(
-                        "Invalid @default syntax. Expected '@default name = expr'",
-                        idx,
-                        start_col,
-                        end_col,
-                    )
-                vn, ec = m.group(1).strip(), m.group(2).strip()
-                if collect:
-                    self._tok("directive", line_0, start_col, start_col + 8, "@default")
-                    self._tok(
-                        "variable",
-                        line_0,
-                        start_col + m.start(1),
-                        start_col + m.end(1),
-                        vn,
-                        {"role": "def", "is_definition": True, "default_value": ec},
-                    )
-                    e_s = start_col + m.start(2)
-                    self._tok("expr", line_0, e_s, start_col + m.end(2), ec)
-                    emit_expression_spans(self.tokens, line_0, ec, e_s)
-                return ParsedDefault(vn, ec, idx, start_col, end_col)
-            if directive == "@character":
-                if not (m := CHARACTER_PATTERN.match(line)):
-                    raise ParseError(
-                        "Invalid @character definition. Expected '@character id \"Name\" key=value ...'",
-                        idx,
-                        start_col,
-                        end_col,
-                    )
-                cid, nd, ns, rest = m.groups()
-                cid_c, disp = cid.strip(), (nd or ns or cid).strip()
-                if collect:
-                    self._tok("directive", line_0, start_col, start_col + 10, "@character")
-                    self._tok(
-                        "character_id",
-                        line_0,
-                        start_col + m.start(1),
-                        start_col + m.end(1),
-                        cid_c,
-                        {"name": nd or ns or "", "raw_attrs": rest or ""},
-                    )
-                    ng = 2 if nd is not None else (3 if ns is not None else None)
-                    if ng is not None:
-                        self._tok(
-                            "character_name",
-                            line_0,
-                            start_col + m.start(ng),
-                            start_col + m.end(ng),
-                            m.group(ng).strip(),
-                            {"character_id": cid_c.lower()},
-                        )
-                    if rest:
-                        ao = start_col + m.start(4)
-                        for tm in _TOKEN_PATTERN.finditer(rest):
-                            tv = tm.group(1) or tm.group(2) or tm.group(3)
-                            if "=" in tv:
-                                k, _, v = tv.partition("=")
-                                if v.startswith("#"):
-                                    vo = ao + tm.start() + len(k) + 1
-                                    self._tok("color_literal", line_0, vo, vo + len(v), v)
-                attrs: list[tuple[str, str]] = []
-                if rest:
-                    try:
-                        toks = shlex.split(rest)
-                    except ValueError:
-                        toks = rest.split()
-                    for tok in toks:
-                        if "=" in tok:
-                            k, v = tok.split("=", 1)
-                            attrs.append((k.strip(), v.strip().strip("\"'")))
-                return ParsedCharacter(cid_c, disp, tuple(attrs), idx, start_col, end_col)
-            if directive == "@input":
-                if not (m := INPUT_PATTERN.match(line)):
-                    raise ParseError(
-                        'Invalid @input syntax. Expected \'@input var_name "Prompt" [default="..."] [max_length=32]\'',
-                        idx,
-                        start_col,
-                        end_col,
-                    )
-                vn, prompt_text, rest = m.groups()
-                default_val, max_len = "", 32
-                if rest and rest.strip():
-                    try:
-                        toks = shlex.split(rest)
-                    except ValueError:
-                        toks = rest.split()
-                    for tok in toks:
-                        if "=" in tok:
-                            k, _, v = tok.partition("=")
-                            key, val = k.strip().lower(), v.strip().strip("\"'")
-                            if key == "default":
-                                default_val = val
-                            elif key == "max_length":
-                                try:
-                                    max_len = max(1, int(val))
-                                except ValueError:
-                                    pass
-                self._tok("directive", line_0, start_col, start_col + 6, "@input")
-                self._tok(
-                    "variable",
-                    line_0,
-                    start_col + m.start(1),
-                    start_col + m.end(1),
-                    vn.strip(),
-                    {"role": "def", "is_definition": True, "default_value": repr(default_val)},
-                )
-                return ParsedInput(
-                    vn.strip(), prompt_text, default_val, max_len, idx, start_col, end_col
-                )
-            if directive in ("@if", "@elif"):
-                pat, cls = (
-                    (IF_PATTERN, ParsedIf) if directive == "@if" else (ELIF_PATTERN, ParsedElif)
-                )
-                if not (m := pat.match(line)) or not m.group(1).strip():
-                    raise ParseError(f"Empty {directive} expression", idx, start_col, end_col)
-                ec = m.group(1).strip()
-                self._tok("directive", line_0, start_col, start_col + len(directive), directive)
-                if collect:
-                    e_s = start_col + m.start(1)
-                    self._tok("expr", line_0, e_s, start_col + m.end(1), ec)
-                    emit_expression_spans(self.tokens, line_0, ec, e_s)
-                return cls(expr_src=ec, line_number=idx, start_col=start_col, end_col=end_col)
-            if directive in ("@else", "@end"):
-                pat, cls = (
-                    (ELSE_PATTERN, ParsedElse) if directive == "@else" else (END_PATTERN, ParsedEnd)
-                )
-                if not pat.match(line):
-                    raise ParseError(
-                        f"Invalid {directive} syntax. Expected '{directive}'",
-                        idx,
-                        start_col,
-                        end_col,
-                    )
-                self._tok("directive", line_0, start_col, start_col + len(directive), directive)
-                return cls(line_number=idx, start_col=start_col, end_col=end_col)
-            if directive == "@include":
-                if not (m := INCLUDE_PATTERN.match(line)):
-                    raise ParseError(
-                        "Invalid @include syntax. Expected '@include \"filename.es\"'",
-                        idx,
-                        start_col,
-                        end_col,
-                    )
-                pg = 1 if m.group(1) is not None else 2
-                ip = m.group(pg)
-                self._tok("directive", line_0, start_col, start_col + 8, "@include")
-                self._tok(
-                    "include_path", line_0, start_col + m.start(pg), start_col + m.end(pg), ip
-                )
-                return ParsedInclude(ip.strip(), idx, start_col, end_col)
-            self._tok("directive", line_0, start_col, start_col + len(line), line)
-            raise ParseError(f"Unknown directive '{line.split()[0]}'", idx, start_col, end_col)
-        return None
-
-    def _shift_recent_tokens_after(self, line_0: int, col_offset: int) -> None:
-        for i in range(len(self.tokens) - 1, -1, -1):
-            tok = self.tokens[i]
-            if tok.start_line != line_0 or tok.kind == "hook_marker":
-                break
-            self.tokens[i] = replace(
-                tok, start_col=tok.start_col + col_offset, end_col=tok.end_col + col_offset
-            )
+    def __init__(self, *, recovery: bool = False) -> None:
+        self.recovery = recovery
 
     def _parse_stream(
         self, tokens: list[LexToken], pos: int, *, is_inline: bool
@@ -666,7 +299,6 @@ class ScreenplayParser:
         choice_bodies: list[list[ParsedItem]] = []
 
         def _flush_narration() -> None:
-            nonlocal nar_line, nar_start, nar_end
             if nar_buf:
                 items.append(
                     ParsedNarration(
@@ -706,6 +338,7 @@ class ScreenplayParser:
             _flush_narration()
             _flush_choices()
 
+        indent_depth = 0
         n = len(tokens)
         while pos < n:
             tok = tokens[pos]
@@ -713,12 +346,17 @@ class ScreenplayParser:
                 _flush_all()
                 break
             if tok.kind == TokenKind.DEDENT:
-                _flush_all()
                 pos += 1
+                if indent_depth > 0:
+                    indent_depth -= 1
+                    continue
+                _flush_all()
                 if is_inline:
                     break
                 continue
             if tok.kind == TokenKind.INDENT:
+                if is_inline:
+                    indent_depth += 1
                 pos += 1
                 continue
             if tok.kind == TokenKind.BLANK:
@@ -726,27 +364,10 @@ class ScreenplayParser:
                 pos += 1
                 continue
             if tok.kind == TokenKind.COMMENT:
-                if tok.comment is not None:
-                    self._tok(
-                        "comment",
-                        tok.line_number - 1,
-                        tok.comment_col or tok.start_col,
-                        tok.end_col,
-                        tok.comment,
-                    )
                 if not choice_buf:
                     _flush_all()
                 pos += 1
                 continue
-
-            if tok.comment is not None and tok.comment_col is not None:
-                self._tok(
-                    "comment",
-                    tok.line_number - 1,
-                    tok.comment_col,
-                    tok.raw_len,
-                    tok.comment,
-                )
 
             clean, idx, start_col, end_col = tok.text, tok.line_number, tok.start_col, tok.end_col
             c0 = clean[0]
@@ -769,7 +390,7 @@ class ScreenplayParser:
             try:
                 if c0 == "?":
                     _flush_narration()
-                    opt = self._build_choice(clean, idx, start_col=start_col, end_col=end_col)
+                    opt = _parse_choice(clean, idx, start_col=start_col, end_col=end_col)
                     pos += 1
                     look = pos
                     had_blank = False
@@ -785,18 +406,7 @@ class ScreenplayParser:
                                 opt.start_col,
                                 opt.end_col,
                             )
-                        while pos < look:
-                            t_mid = tokens[pos]
-                            if t_mid.kind == TokenKind.COMMENT and t_mid.comment is not None:
-                                self._tok(
-                                    "comment",
-                                    t_mid.line_number - 1,
-                                    t_mid.comment_col or t_mid.start_col,
-                                    t_mid.end_col,
-                                    t_mid.comment,
-                                )
-                            pos += 1
-                        pos += 1  # consume INDENT
+                        pos = look + 1  # consume intervening blanks/comments and INDENT
                         body_raw, pos = self._parse_stream(tokens, pos, is_inline=True)
                         valid_body: list[ParsedItem] = []
                         inline_errors: list[ParsedError] = []
@@ -848,11 +458,7 @@ class ScreenplayParser:
 
                 if (
                     c0 in "#><~-/$@"
-                    and (
-                        item := self._parse_prefixed(
-                            clean, idx, start_col=start_col, end_col=end_col
-                        )
-                    )
+                    and (item := _parse_prefixed(clean, idx, start_col=start_col, end_col=end_col))
                     is not None
                 ):
                     _flush_narration()
@@ -863,25 +469,6 @@ class ScreenplayParser:
                 if ":" in clean and (m := SPEAKER_PATTERN.match(clean)):
                     speaker, emotion, raw_text = m.groups()
                     _flush_narration()
-                    if self._collect_tokens:
-                        line_0 = idx - 1
-                        s_s, s_e = start_col + m.start(1), start_col + m.end(1)
-                        self._tok("speaker", line_0, s_s, s_e, speaker)
-                        after_sp = s_e
-                        if emotion:
-                            e_s, e_e = start_col + m.start(2), start_col + m.end(2)
-                            self._tok(
-                                "emotion", line_0, e_s, e_e, emotion, {"character": speaker.lower()}
-                            )
-                            after_sp = e_e
-                        if (colon_idx := tok.content_line.find(":", after_sp)) != -1:
-                            self._tok("colon", line_0, colon_idx, colon_idx + 1, ":")
-                            if raw_text:
-                                t_s = start_col + m.start(3)
-                                self._tok(
-                                    "dialogue_text", line_0, t_s, t_s + len(raw_text), raw_text
-                                )
-                                emit_inline_text_spans(self.tokens, line_0, raw_text, t_s)
                     items.append(
                         _parse_dialogue(
                             speaker.strip(),
@@ -895,9 +482,6 @@ class ScreenplayParser:
                     pos += 1
                     continue
 
-                if self._collect_tokens:
-                    self._tok("dialogue_text", idx - 1, start_col, start_col + len(clean), clean)
-                    emit_inline_text_spans(self.tokens, idx - 1, clean, start_col)
                 if not nar_buf:
                     nar_line, nar_start = idx, start_col
                 nar_end = end_col
@@ -932,16 +516,18 @@ class ScreenplayParser:
             )
         return items, pos
 
-    def _parse(self, text: str) -> Iterator[ParsedItem]:
-        self.tokens.clear()
-        items, _ = self._parse_stream(lex(text), 0, is_inline=False)
-        return iter(items)
-
     def parse(self, text: str) -> list[ParsedItem]:
-        return list(self._parse(text))
+        items, _ = self._parse_stream(lex(text), 0, is_inline=False)
+        return list(build_ast_tree(items))
 
     def parse_iter(self, text: str) -> Iterator[ParsedItem]:
-        return self._parse(text)
+        return iter(self.parse(text))
+
+    def parse_with_tokens(self, text: str) -> ParseResult:
+        tokens = lex(text)
+        items, _ = self._parse_stream(tokens, 0, is_inline=False)
+        ast_items = list(build_ast_tree(items))
+        return ParseResult(items=ast_items, spans=collect_tokens(text, ast_items, lex_tokens=tokens))
 
 
 def parse(text: str, *, recovery: bool = False) -> list[ParsedItem]:
@@ -953,8 +539,7 @@ def parse_iter(text: str, *, recovery: bool = False) -> Iterator[ParsedItem]:
 
 
 def parse_with_tokens(text: str, *, recovery: bool = False) -> ParseResult:
-    parser = ScreenplayParser(recovery=recovery, collect_tokens=True)
-    return ParseResult(items=parser.parse(text), spans=list(parser.tokens))
+    return ScreenplayParser(recovery=recovery).parse_with_tokens(text)
 
 
 __all__ = [
