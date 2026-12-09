@@ -112,7 +112,7 @@ def stage_debian_tree(app_dir: Path, staging_dir: Path, *, debian_root: Path = D
     # 1. Stage PyInstaller app output directly into /opt/eager/
     opt_eager = staging_dir / "opt" / "eager"
     opt_eager.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(app_dir, opt_eager)
+    shutil.copytree(app_dir, opt_eager, symlinks=True)
 
     # 2. Stage /usr/bin/eager wrapper (never place _internal in /usr/bin)
     usr_bin = staging_dir / "usr" / "bin"
@@ -185,19 +185,22 @@ def build_deb(
         )
         return None
 
-    staging = output_dir / "staging"
-    stage_debian_tree(app_dir, staging)
-
+    staging = output_dir.parent / f".{output_dir.name}-deb-staging"
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     deb_file = output_dir.with_suffix(".deb")
     if deb_file.exists():
         deb_file.unlink()
 
-    cmd = [dpkg_deb, "--build", "--root-owner-group", str(staging), str(deb_file)]
-    print("$ " + " ".join(cmd))
-    rc = subprocess.call(cmd)
-    if rc != 0:
-        raise SystemExit(f"dpkg-deb failed with exit code {rc}")
+    try:
+        stage_debian_tree(app_dir, staging)
+        cmd = [dpkg_deb, "--build", "--root-owner-group", str(staging), str(deb_file)]
+        print("$ " + " ".join(cmd))
+        rc = subprocess.call(cmd)
+        if rc != 0:
+            raise SystemExit(f"dpkg-deb failed with exit code {rc}")
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
 
     if run_lintian:
         lintian = shutil.which("lintian")

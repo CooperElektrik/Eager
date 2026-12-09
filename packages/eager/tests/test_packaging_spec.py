@@ -171,9 +171,9 @@ def test_eager_spec_onedir_default_optimization_and_pruning(
     assert recorded["collect_kwargs"] is not None
     assert recorded["collect_kwargs"]["upx"] is False
 
-    # Linux DROP_BINARIES strips libstdc++/libgcc_s/libdrm/libtiff/liblcms2 while keeping libGL
+    # Linux DROP_BINARIES strips libstdc++/libgcc_s/libdrm while keeping libGL and Pillow DT_NEEDED libs
     remaining_bins = {entry[0] for entry in ns["a"].binaries}
-    assert remaining_bins == {"libGL.so.1"}
+    assert remaining_bins == {"libGL.so.1", "libtiff.so.6", "liblcms2.so.2"}
 
 
 def test_eager_spec_onefile_mode(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -303,3 +303,6 @@ def test_windows_inno_setup_and_debian_packaging(tmp_path: Path) -> None:
     if shutil.which("dpkg-deb") is not None:
         deb_path = stage_deb.build_deb(fake_app, tmp_path / "deb_pkg")
         assert deb_path is not None and deb_path.is_file()
+        # Verify app_dir == output_dir (as called by build_export.py) does not recurse
+        deb_same = stage_deb.build_deb(fake_app, fake_app)
+        assert deb_same is not None and deb_same.is_file()

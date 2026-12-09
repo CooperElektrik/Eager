@@ -180,8 +180,6 @@ DROP_BINARIES: tuple[str, ...] = (
     "libstdc++.so",
     "libgcc_s.so",
     "libdrm.so",
-    "libtiff",
-    "liblcms2",
 )
 
 # ---------------------------------------------------------------------------
@@ -224,16 +222,12 @@ a = Analysis(
 )
 
 if sys.platform.startswith("linux"):
-    a.binaries = type(a.binaries)(
-        [
-            entry
-            for entry in a.binaries
-            if not any(
-                os.path.basename(entry[0]).startswith(prefix)
-                for prefix in DROP_BINARIES
-            )
-        ]
-    )
+    def _keep_binary(entry: tuple[Any, ...]) -> bool:
+        return not any(os.path.basename(entry[0]).startswith(prefix) for prefix in DROP_BINARIES)
+
+    a.binaries = type(a.binaries)([entry for entry in a.binaries if _keep_binary(entry)])
+    if hasattr(a, "symlinks"):
+        a.symlinks = type(a.symlinks)([entry for entry in a.symlinks if _keep_binary(entry)])
 
 pyz = PYZ(a.pure)
 

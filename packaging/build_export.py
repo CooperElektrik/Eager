@@ -332,15 +332,20 @@ def build_pyinstaller(
         exe_path = bundle_dir / exe_name
         if not bundle_dir.is_dir() or not exe_path.exists():
             raise SystemExit(f"expected PyInstaller onedir output at {bundle_dir}, not found")
-        shutil.copytree(bundle_dir, output, dirs_exist_ok=True)
+        shutil.copytree(bundle_dir, output, dirs_exist_ok=True, symlinks=True)
 
     if not sys.platform.startswith("win"):
         (output / exe_name).chmod(0o755)
 
     # Copy data files alongside the executable so the runtime can access them.
     template_src = REPO_ROOT / "packages" / "eager" / "src" / "eager" / "template"
-    if template_src.exists() and not (output / "eager" / "template").exists():
-        shutil.copytree(template_src, output / "eager" / "template")
+    template_dst = (
+        output / "_internal" / "eager" / "template"
+        if not onefile
+        else output / "template"
+    )
+    if template_src.exists() and not template_dst.exists():
+        shutil.copytree(template_src, template_dst)
 
     if project_dir is not None:
         proj = project_dir.resolve()
