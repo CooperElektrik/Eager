@@ -1,0 +1,6 @@
+# PyInstaller standalone onedir bundle is intentionally staged under /opt/eager
+eager: dir-or-file-in-opt opt/eager/*
+eager: embedded-library opt/eager/*
+eager: unstripped-binary-or-object opt/eager/*
+eager: statically-linked-binary opt/eager/*
+eager: binary-without-manpage usr/bin/eager

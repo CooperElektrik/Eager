@@ -3,18 +3,22 @@
 
 Usage::
 
-    python packaging/build_export.py                    # build for current platform
+    python packaging/build_export.py                    # build onedir for current platform
+    python packaging/build_export.py --onefile          # build single-file executable
     python packaging/build_export.py --platform windows --output dist/windows
     python packaging/build_export.py --platform debian  --output dist/debian
 
 This script:
 
-1. Runs PyInstaller against ``packaging/eager.spec`` (one-file mode).
+1. Runs PyInstaller against ``packaging/eager.spec`` (default: ``onedir`` mode
+   with ``_internal/``; pass ``--onefile`` for a single-file executable).
 2. Post-processes the output into a platform-specific layout:
-   - Copies the standalone executable into the output folder.
-   - Copies data files (assets, locales, demo story) alongside it.
+   - Copies the executable and ``_internal/`` bundle into the output folder.
+   - Copies data files (assets, locales, scripts/project) alongside it.
+   - Stages bundled fonts first (before any system font fallback).
+   - Pre-compiles ``.es`` screenplays into serialized IR caches (``.es.ir.json``).
 3. (Optional) Packages an Inno Setup installer on Windows.
-4. (Optional) Packages a .deb on Debian/Ubuntu.
+4. (Optional) Packages an FHS-compliant ``.deb`` on Debian/Ubuntu.
 
 PyInstaller must be installed in the active environment (it is intentionally
 not a project dependency — see AGENTS.md).
@@ -23,18 +27,31 @@ not a project dependency — see AGENTS.md).
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import hashlib
+import json
+import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SPEC_FILE = REPO_ROOT / "packaging" / "eager.spec"
+FONT_EXTENSIONS = (".ttf", ".otf", ".ttc", ".woff", ".woff2")
 
 
-def _run(cmd: list[str], *, cwd: Path | None = None) -> int:
+def _ensure_eager_on_sys_path() -> None:
+    src_dir = str(REPO_ROOT / "packages" / "eager" / "src")
+    if src_dir not in sys.path:
+        sys.path.insert(0, src_dir)
+
+
+def _run(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None) -> int:
     print("$ " + " ".join(cmd))
-    return subprocess.call(cmd, cwd=str(cwd) if cwd else None)
+    return subprocess.call(cmd, cwd=str(cwd) if cwd else None, env=env)
 
 
 def _ensure_pyinstaller() -> None:
@@ -53,12 +70,218 @@ def _ensure_pyinstaller() -> None:
         raise SystemExit(1)
 
 
+def _system_font_dirs() -> list[Path]:
+    """Return OS-specific system font fallback directories."""
+    if sys.platform.startswith("win"):
+        windir = Path(os.environ.get("WINDIR", r"C:\Windows"))
+        return [windir / "Fonts"]
+    if sys.platform == "darwin":
+        return [
+            Path.home() / "Library" / "Fonts",
+            Path("/Library/Fonts"),
+            Path("/System/Library/Fonts"),
+        ]
+    return [
+        Path.home() / ".local" / "share" / "fonts",
+        Path("/usr/local/share/fonts"),
+        Path("/usr/share/fonts"),
+    ]
+
+
+def resolve_font_paths(
+    bundled_dirs: Sequence[Path],
+    *,
+    font_names: Sequence[str] = (),
+    include_system_fallback: bool = True,
+) -> list[Path]:
+    """Resolve font files with bundled directories strictly prioritized over system fonts.
+
+    Any font file discovered in *bundled_dirs* shadows a font of the same
+    filename (case-insensitive) in later bundled directories or system fallback
+    directories.  When *font_names* is empty, all bundled fonts are returned;
+    system fallback directories are searched only for explicit *font_names* not
+    already satisfied by *bundled_dirs*.
+    """
+    seen_names: set[str] = set()
+    resolved: list[Path] = []
+    wanted = {name.lower() for name in font_names}
+
+    for folder in bundled_dirs:
+        if not folder.is_dir():
+            continue
+        for cand in sorted(folder.rglob("*")):
+            if not cand.is_file() or cand.suffix.lower() not in FONT_EXTENSIONS:
+                continue
+            key = cand.name.lower()
+            stem_key = cand.stem.lower()
+            if wanted and key not in wanted and stem_key not in wanted:
+                continue
+            if key not in seen_names:
+                seen_names.add(key)
+                resolved.append(cand)
+
+    if include_system_fallback and wanted:
+        missing = {
+            w for w in wanted if w not in seen_names and all(p.stem.lower() != w for p in resolved)
+        }
+        if missing:
+            for sys_dir in _system_font_dirs():
+                if not sys_dir.is_dir():
+                    continue
+                for cand in sorted(sys_dir.rglob("*")):
+                    if not cand.is_file() or cand.suffix.lower() not in FONT_EXTENSIONS:
+                        continue
+                    key = cand.name.lower()
+                    stem_key = cand.stem.lower()
+                    if (key in missing or stem_key in missing) and key not in seen_names:
+                        seen_names.add(key)
+                        resolved.append(cand)
+
+    return resolved
+
+
+def stage_bundled_fonts(
+    output: Path,
+    *,
+    project_dir: Path | None = None,
+    script: Path | None = None,
+    extra_font_dirs: Sequence[Path] = (),
+) -> list[Path]:
+    """Copy bundled-first fonts into ``output/assets/fonts`` and return staged paths."""
+    template_dir = REPO_ROOT / "packages" / "eager" / "src" / "eager" / "template"
+    bundled_dirs: list[Path] = []
+    if project_dir is not None:
+        proj = project_dir.resolve()
+        bundled_dirs.extend([proj / "fonts", proj / "assets" / "fonts", proj / "assets"])
+    elif script is not None:
+        scr = script.resolve()
+        bundled_dirs.extend(
+            [scr.parent / "fonts", scr.parent / "assets" / "fonts", scr.parent / "assets"]
+        )
+    else:
+        examples_dir = REPO_ROOT / "examples"
+        bundled_dirs.extend([examples_dir / "fonts", examples_dir / "assets" / "fonts"])
+
+    bundled_dirs.extend(Path(d).resolve() for d in extra_font_dirs)
+    bundled_dirs.extend([template_dir / "fonts", template_dir / "assets" / "fonts"])
+
+    discovered = resolve_font_paths(bundled_dirs, include_system_fallback=False)
+    if not discovered:
+        return []
+
+    target_fonts_dir = output / "assets" / "fonts"
+    target_fonts_dir.mkdir(parents=True, exist_ok=True)
+    staged: list[Path] = []
+    for src in discovered:
+        dst = target_fonts_dir / src.name
+        if not dst.exists():
+            shutil.copy2(src, dst)
+        staged.append(dst)
+    return staged
+
+
+def _json_default(obj: Any) -> Any:
+    if hasattr(obj, "value"):
+        return obj.value
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        return dataclasses.asdict(obj)
+    if isinstance(obj, Path):
+        return obj.as_posix()
+    return str(obj)
+
+
+def compile_script_ir_cache(es_path: Path, *, out_path: Path | None = None) -> Path:
+    """Parse, lower, and serialize a screenplay's VM IR to ``<script>.es.ir.json``."""
+    _ensure_eager_on_sys_path()
+    from eager.script.graph import to_graph
+    from eager.script.includes import parse_file
+
+    resolved = es_path.resolve()
+    raw_bytes = resolved.read_bytes()
+    source_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+
+    items = parse_file(resolved)
+    graph = to_graph(items)
+
+    payload: dict[str, Any] = {
+        "format_version": 1,
+        "source": resolved.name,
+        "source_sha256": source_sha256,
+        "entry": graph.entry,
+        "characters": graph.characters,
+        "nodes": {
+            nid: {
+                "id": node.id,
+                "display_name": node.display_name,
+                "line_number": node.line_number,
+                "is_anonymous": node.is_anonymous,
+                "speakers": list(node.speakers),
+                "hooks": list(node.hooks),
+                "instructions": [
+                    {"op": type(instr).__name__, **dataclasses.asdict(instr)}
+                    for instr in node.instructions
+                ],
+            }
+            for nid, node in graph.nodes.items()
+        },
+        "edges": [
+            {
+                "source": edge.source,
+                "target": edge.target,
+                "kind": edge.kind.value if hasattr(edge.kind, "value") else str(edge.kind),
+                "label": edge.label,
+                "line_number": edge.line_number,
+                "condition": edge.condition,
+            }
+            for edge in graph.edges
+        ],
+    }
+
+    target = out_path or resolved.with_name(f"{resolved.name}.ir.json")
+    target.write_text(
+        json.dumps(payload, indent=2, sort_keys=True, default=_json_default) + "\n",
+        encoding="utf-8",
+    )
+    return target
+
+
+def precompile_scripts(export_dir: Path) -> list[Path]:
+    """Pre-compile exported ``.es`` entry scripts into ``.es.ir.json`` caches."""
+    _ensure_eager_on_sys_path()
+    from eager.script.ast import resolve_project_entry
+
+    compiled: list[Path] = []
+    template_root = (export_dir / "eager" / "template").resolve()
+    internal_root = (export_dir / "_internal").resolve()
+
+    candidates: list[Path] = []
+    if (export_dir / "game.toml").is_file():
+        entry_path, _ = resolve_project_entry(export_dir)
+        candidates.append(entry_path.resolve())
+
+    for es_file in sorted(export_dir.rglob("*.es")):
+        resolved = es_file.resolve()
+        if resolved.is_relative_to(template_root) or resolved.is_relative_to(internal_root):
+            continue
+        if resolved not in candidates:
+            candidates.append(resolved)
+
+    for es_path in candidates:
+        if es_path.is_file():
+            compiled.append(compile_script_ir_cache(es_path))
+
+    return compiled
+
+
 def build_pyinstaller(
     platform: str,
     output: Path,
     *,
     project_dir: Path | None = None,
     script: Path | None = None,
+    onefile: bool = False,
+    precompile_ir: bool = True,
+    font_dirs: Sequence[Path] = (),
 ) -> Path:
     """Run PyInstaller and return the path to the built app directory."""
     _ensure_pyinstaller()
@@ -70,6 +293,9 @@ def build_pyinstaller(
     for d in (dist_dir, build_dir):
         if d.exists():
             shutil.rmtree(d)
+
+    env = os.environ.copy()
+    env["EAGER_PYINSTALLER_MODE"] = "onefile" if onefile else "onedir"
 
     cmd = [
         sys.executable,
@@ -84,17 +310,11 @@ def build_pyinstaller(
         str(build_dir),
     ]
 
-    rc = _run(cmd)
+    rc = _run(cmd, env=env)
     if rc != 0:
         raise SystemExit(f"PyInstaller failed with exit code {rc}")
 
-    # PyInstaller one-file output is a single executable in dist/eager
-    exe_path = dist_dir / "eager"
-    if sys.platform.startswith("win"):
-        exe_path = dist_dir / "eager.exe"
-
-    if not exe_path.exists():
-        raise SystemExit(f"expected PyInstaller output at {exe_path}, not found")
+    exe_name = "eager.exe" if sys.platform.startswith("win") else "eager"
 
     # Create the platform-specific output folder.
     if output.exists():
@@ -102,22 +322,32 @@ def build_pyinstaller(
     output.parent.mkdir(parents=True, exist_ok=True)
     output.mkdir(parents=True, exist_ok=True)
 
-    # Copy the executable.
-    shutil.copy2(exe_path, output / exe_path.name)
+    if onefile:
+        exe_path = dist_dir / exe_name
+        if not exe_path.exists():
+            raise SystemExit(f"expected PyInstaller output at {exe_path}, not found")
+        shutil.copy2(exe_path, output / exe_name)
+    else:
+        bundle_dir = dist_dir / "eager"
+        exe_path = bundle_dir / exe_name
+        if not bundle_dir.is_dir() or not exe_path.exists():
+            raise SystemExit(f"expected PyInstaller onedir output at {bundle_dir}, not found")
+        shutil.copytree(bundle_dir, output, dirs_exist_ok=True)
+
     if not sys.platform.startswith("win"):
-        (output / exe_path.name).chmod(0o755)
+        (output / exe_name).chmod(0o755)
 
     # Copy data files alongside the executable so the runtime can access them.
     template_src = REPO_ROOT / "packages" / "eager" / "src" / "eager" / "template"
-    if template_src.exists():
+    if template_src.exists() and not (output / "eager" / "template").exists():
         shutil.copytree(template_src, output / "eager" / "template")
 
     if project_dir is not None:
         proj = project_dir.resolve()
-        for item_name in ("game.toml", "assets", "locales", "scripts"):
+        for item_name in ("game.toml", "assets", "locales", "scripts", "fonts"):
             src_item = proj / item_name
             if src_item.is_dir():
-                shutil.copytree(src_item, output / item_name)
+                shutil.copytree(src_item, output / item_name, dirs_exist_ok=True)
             elif src_item.is_file():
                 shutil.copy2(src_item, output / item_name)
         for es_file in proj.glob("*.es"):
@@ -126,10 +356,10 @@ def build_pyinstaller(
         scr = script.resolve()
         if scr.exists():
             shutil.copy2(scr, output / scr.name)
-        for folder_name in ("assets", "locales"):
+        for folder_name in ("assets", "locales", "fonts"):
             src_folder = scr.parent / folder_name
             if src_folder.is_dir():
-                shutil.copytree(src_folder, output / folder_name)
+                shutil.copytree(src_folder, output / folder_name, dirs_exist_ok=True)
     else:
         examples_dir = REPO_ROOT / "examples"
         assets_src = examples_dir / "assets"
@@ -137,11 +367,26 @@ def build_pyinstaller(
         demo_story_src = examples_dir / "demo_story.es"
 
         if assets_src.exists():
-            shutil.copytree(assets_src, output / "examples" / "assets")
+            shutil.copytree(assets_src, output / "examples" / "assets", dirs_exist_ok=True)
         if locales_src.exists():
-            shutil.copytree(locales_src, output / "examples" / "locales")
+            shutil.copytree(locales_src, output / "examples" / "locales", dirs_exist_ok=True)
         if demo_story_src.exists():
+            (output / "examples").mkdir(parents=True, exist_ok=True)
             shutil.copy2(demo_story_src, output / "examples" / "demo_story.es")
+
+    staged_fonts = stage_bundled_fonts(
+        output,
+        project_dir=project_dir,
+        script=script,
+        extra_font_dirs=font_dirs,
+    )
+    if staged_fonts:
+        print(f"Staged {len(staged_fonts)} bundled font(s) into {output / 'assets' / 'fonts'}")
+
+    if precompile_ir:
+        compiled_ir = precompile_scripts(output)
+        if compiled_ir:
+            print(f"Pre-compiled {len(compiled_ir)} screenplay IR cache file(s)")
 
     print(f"\nBuilt {platform} export at: {output}")
     return output
@@ -179,58 +424,13 @@ def package_windows(app_dir: Path, output: Path) -> None:
 
 
 def package_debian(app_dir: Path, output: Path) -> None:
-    """Wrap the Linux app dir into a .deb package."""
+    """Wrap the Linux app dir into an FHS-compliant .deb package."""
     debian_dir = REPO_ROOT / "packaging" / "debian"
-    control = debian_dir / "DEBIAN" / "control"
-    if not control.exists():
-        print(
-            f"warning: debian control file not found at {control}; skipping .deb",
-            file=sys.stderr,
-        )
-        return
+    if str(debian_dir) not in sys.path:
+        sys.path.insert(0, str(debian_dir))
+    from stage_deb import build_deb
 
-    dpkg_deb = shutil.which("dpkg-deb")
-    if dpkg_deb is None:
-        print(
-            "warning: 'dpkg-deb' not found on PATH; skipping .deb packaging",
-            file=sys.stderr,
-        )
-        return
-
-    staging = output / "staging"
-    if staging.exists():
-        shutil.rmtree(staging)
-
-    # /opt/eager/<app contents>
-    opt_eager = staging / "opt" / "eager"
-    opt_eager.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(app_dir, opt_eager / "eager")
-
-    # /usr/bin/eager wrapper script
-    usr_bin = staging / "usr" / "bin"
-    usr_bin.mkdir(parents=True, exist_ok=True)
-    wrapper = usr_bin / "eager"
-    wrapper.write_text(
-        '#!/bin/sh\nexec /opt/eager/eager/eager "$@"\n',
-        encoding="utf-8",
-    )
-    wrapper.chmod(0o755)
-
-    # DEBIAN/control
-    deb_control = staging / "DEBIAN"
-    deb_control.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(control, deb_control / "control")
-
-    output.parent.mkdir(parents=True, exist_ok=True)
-    deb_file = output.with_suffix(".deb")
-    if deb_file.exists():
-        deb_file.unlink()
-
-    rc = _run([dpkg_deb, "--build", str(staging), str(deb_file)])
-    if rc != 0:
-        raise SystemExit(f"dpkg-deb failed with exit code {rc}")
-
-    print(f"\nDebian package at: {deb_file}")
+    build_deb(app_dir, output)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -261,6 +461,23 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Path to a standalone .es script file to bundle.",
     )
+    parser.add_argument(
+        "--onefile",
+        action="store_true",
+        help="Build a single-file executable instead of the default onedir (_internal) bundle.",
+    )
+    parser.add_argument(
+        "--no-precompile-ir",
+        action="store_true",
+        help="Skip pre-compiling .es screenplays to .es.ir.json IR caches.",
+    )
+    parser.add_argument(
+        "--font-dir",
+        type=Path,
+        action="append",
+        default=[],
+        help="Additional bundled font directory to prioritize ahead of system fonts.",
+    )
     args = parser.parse_args(argv)
 
     # Detect platform
@@ -284,6 +501,9 @@ def main(argv: list[str] | None = None) -> int:
         output,
         project_dir=args.project_dir,
         script=args.script,
+        onefile=args.onefile,
+        precompile_ir=not args.no_precompile_ir,
+        font_dirs=args.font_dir,
     )
 
     if platform == "windows":

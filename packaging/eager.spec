@@ -1,13 +1,13 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec for building standalone Eager exports.
 
-Builds a one-file executable.  Run from the repo root::
+Defaults to ``onedir`` mode (``dist/eager/`` with ``_internal/``).  Set
+``EAGER_PYINSTALLER_MODE=onefile`` (or pass ``--onefile`` to
+``packaging/build_export.py``) to build a single-file executable instead.
 
-    pyinstaller packaging/eager.spec --noconfirm
+Run from the repo root::
 
-Output lands in ``dist/eager`` (a single executable) on each platform.
-Data files (assets, locales, demo story) are NOT embedded — they are
-copied alongside the executable by ``packaging/build_export.py``.
+    uv run --package eager pyinstaller packaging/eager.spec --noconfirm
 """
 
 from __future__ import annotations
@@ -15,12 +15,17 @@ from __future__ import annotations
 import os
 import sys
 
+from PyInstaller.building.api import COLLECT, EXE, PYZ  # type: ignore[import]
 from PyInstaller.building.build_main import Analysis  # type: ignore[import]
-from PyInstaller.building.api import PYZ, EXE  # type: ignore[import]
+from PyInstaller.utils.hooks import collect_submodules  # type: ignore[import]
 
 # ---------------------------------------------------------------------------
-# Paths
+# Build mode & Paths
 # ---------------------------------------------------------------------------
+
+BUILD_MODE = os.environ.get("EAGER_PYINSTALLER_MODE", "onedir").strip().lower()
+if BUILD_MODE not in ("onedir", "onefile"):
+    raise ValueError(f"Unsupported EAGER_PYINSTALLER_MODE: {BUILD_MODE!r}")
 
 REPO_ROOT = os.path.abspath(os.getcwd())
 
@@ -41,13 +46,16 @@ TEMPLATE_DIR = os.path.join(
 # ---------------------------------------------------------------------------
 # Hidden imports
 #
-# Several backends and players are resolved lazily via ``__getattr__`` in
-# ``eager.ui``, ``eager.backends.renderers``, and ``eager.backends.audio``.
-# PyInstaller's dependency scanner cannot see those, so we declare them explicitly.
+# Several backends and players are resolved lazily via PEP 562 ``__getattr__``
+# in ``eager.ui``, ``eager.backends.renderers``, and ``eager.backends.audio``.
+# PyInstaller's static analyzer cannot see those, so we declare all Eager
+# modules explicitly alongside targeted ``collect_submodules`` hooks.
 # ---------------------------------------------------------------------------
 
-hiddenimports: list[str] = [
+EAGER_HIDDEN_IMPORTS: list[str] = [
+    "eager",
     # Core
+    "eager.core",
     "eager.core.assets",
     "eager.core.audio",
     "eager.core.events",
@@ -59,44 +67,125 @@ hiddenimports: list[str] = [
     "eager.core.text",
     "eager.core.types",
     # Script
+    "eager.script",
     "eager.script.assets",
     "eager.script.ast",
     "eager.script.expr",
     "eager.script.graph",
     "eager.script.includes",
+    "eager.script.ir",
+    "eager.script.lexer",
     "eager.script.parser",
     "eager.script.tokens",
     "eager.script.validator",
     # VM
+    "eager.vm",
     "eager.vm.runtime",
+    "eager.vm.store",
     # Stage
+    "eager.stage",
     "eager.stage.compositor",
+    "eager.stage.controllers",
     "eager.stage.director",
     # UI (pyglet_player is lazy-loaded via __getattr__)
+    "eager.ui",
     "eager.ui.components",
+    "eager.ui.layout",
     "eager.ui.pyglet_player",
     "eager.ui.screens",
-    "eager.ui.screens.builtin",
-    "eager.ui.screens.screen",
-    "eager.ui.screens.widgets",
+    "eager.ui.theme",
     # Session & CLI
     "eager.session",
     "eager.session.input_router",
     "eager.session.pacing",
+    "eager.session.saves",
     "eager.cli",
+    "eager.cli.__main__",
     # Backends (lazy-loaded via __getattr__)
+    "eager.backends",
     "eager.backends.types",
+    "eager.backends.audio",
+    "eager.backends.audio.pyglet",
+    "eager.backends.renderers",
     "eager.backends.renderers.null",
     "eager.backends.renderers.pyglet",
-    "eager.backends.audio.pyglet",
-    # Optional third-party backends
-    "PIL",
-    "pyglet",
 ]
 
+BACKEND_HIDDEN_IMPORTS: list[str] = [
+    "pyglet",
+    *collect_submodules("pyglet.window"),
+    *collect_submodules("pyglet.gl"),
+    *collect_submodules("pyglet.font"),
+    *collect_submodules("pyglet.image.codecs"),
+    "PIL",
+    "PIL.Image",
+    "PIL.PngImagePlugin",
+    "PIL.JpegImagePlugin",
+    "PIL.WebPImagePlugin",
+]
+
+hiddenimports: list[str] = list(
+    dict.fromkeys(
+        [
+            *EAGER_HIDDEN_IMPORTS,
+            *collect_submodules("eager"),
+            *BACKEND_HIDDEN_IMPORTS,
+        ]
+    )
+)
+
 # ---------------------------------------------------------------------------
-# Data files (embedded in the one-file executable; also copied to disk
-# by build_export.py so the runtime can access them as real files)
+# Excludes & Binary Pruning
+# ---------------------------------------------------------------------------
+
+excludes: list[str] = [
+    # GUI / packaging tools never used by Eager
+    "tkinter",
+    "_tkinter",
+    "tcl",
+    "tk",
+    # Test / debug / build stdlib modules
+    "unittest",
+    "doctest",
+    "pdb",
+    "bdb",
+    "pydoc",
+    "test",
+    "lib2to3",
+    "ensurepip",
+    "venv",
+    "pip",
+    "setuptools",
+    "wheel",
+    "pkg_resources",
+    "distutils",
+    "pytest",
+    # Unused Pillow plugins & GUI bridges
+    "PIL.ImageTk",
+    "PIL.ImageQt",
+    "PIL.TiffImagePlugin",
+    "PIL.TiffTags",
+    "PIL.EpsImagePlugin",
+    "PIL.PdfImagePlugin",
+    "PIL.PdfParser",
+    "PIL.PsdImagePlugin",
+    "PIL.GifImagePlugin",
+    # Unused Pyglet media backends & bundled extlibs
+    "pyglet.media.codecs.ffmpeg",
+    "pyglet.media.codecs.gstreamer",
+    "pyglet.extlibs",
+]
+
+DROP_BINARIES: tuple[str, ...] = (
+    "libstdc++.so",
+    "libgcc_s.so",
+    "libdrm.so",
+    "libtiff",
+    "liblcms2",
+)
+
+# ---------------------------------------------------------------------------
+# Data files
 # ---------------------------------------------------------------------------
 
 datas: list[tuple[str, str]] = []
@@ -126,35 +215,75 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=excludes,
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=None,
     noarchive=False,
+    optimize=1,
 )
+
+if sys.platform.startswith("linux"):
+    a.binaries = type(a.binaries)(
+        [
+            entry
+            for entry in a.binaries
+            if not any(
+                os.path.basename(entry[0]).startswith(prefix)
+                for prefix in DROP_BINARIES
+            )
+        ]
+    )
 
 pyz = PYZ(a.pure)
 
-exe = EXE(
-    pyz,
-    a.scripts,
-    a.binaries,
-    a.zipfiles,
-    a.datas,
-    name="eager",
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=False,
-    upx=True,
-    upx_exclude=[],
-    runtime_tmpdir=None,
-    console=True,
-    disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
-    # One-file mode (default): everything is bundled into a single executable.
-    # exclude_binaries=False (default) appends the PKG archive to the EXE.
-    # append_pkg=True (default) keeps the default one-file behaviour.
-)
+if BUILD_MODE == "onefile":
+    exe = EXE(
+        pyz,
+        a.scripts,
+        a.binaries,
+        a.zipfiles,
+        a.datas,
+        name="eager",
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        upx_exclude=[],
+        runtime_tmpdir=None,
+        console=True,
+        disable_windowed_traceback=False,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
+    )
+else:
+    exe = EXE(
+        pyz,
+        a.scripts,
+        [],
+        exclude_binaries=True,
+        name="eager",
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        console=True,
+        disable_windowed_traceback=False,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
+        contents_directory="_internal",
+    )
+    coll = COLLECT(
+        exe,
+        a.binaries,
+        a.zipfiles,
+        a.datas,
+        strip=False,
+        upx=False,
+        upx_exclude=[],
+        name="eager",
+    )

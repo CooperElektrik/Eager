@@ -13,8 +13,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
       - name: Install dependencies
-        run: uv sync --frozen
+        run: |
+          uv sync --locked --all-packages
+          git diff --exit-code uv.lock
       - name: Ruff check
         run: uv run ruff check packages/
       - name: Import contracts
@@ -39,8 +44,13 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
       - name: Install dependencies
-        run: uv sync --frozen
+        run: |
+          uv sync --locked --all-packages
+          git diff --exit-code uv.lock
       - name: Install virtual display
         run: |
           sudo apt-get update
@@ -50,3 +60,32 @@ jobs:
           # Runners have no GPU; force Mesa's software rasterizer for the Xvfb GLX context.
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: xvfb-run -a -s "-screen 0 1920x1080x24" uv run pytest packages/ -q --tb=short
+
+  headless:
+    name: Headless (No [gui] extra)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+      - name: Install headless dependencies (without [gui] extra)
+        run: |
+          uv sync --locked --no-dev --all-packages
+          git diff --exit-code uv.lock
+          uv pip install pytest basedpyright
+      - name: Verify optional GUI dependencies are absent
+        run: |
+          .venv/bin/python -c "import importlib.util; assert importlib.util.find_spec('pyglet') is None; assert importlib.util.find_spec('PIL') is None"
+      - name: Run headless test suite
+        run: |
+          # Exclude the 3 CLI mock tests that import eager.ui.pyglet_player without importorskip("pyglet").
+          .venv/bin/pytest packages/ -q --tb=short -k "not (test_cmd_run_passes_config or test_cli_run_scale_mode_cover_and_crop or test_cli_run_passes_asset_dir_to_pyglet_player)"
+      - name: Type check headless (basedpyright)
+        run: |
+          (cd packages/eager && ../../.venv/bin/basedpyright)
+          (cd packages/eager-script-lsp && ../../.venv/bin/basedpyright)

@@ -59,14 +59,17 @@ root_packages = [
 [[tool.importlinter.contracts]]
 name = "Eager layered architecture"
 type = "layers"
+containers = ["eager"]
+exhaustive = true
+exhaustive_ignores = ["backends", "template"]
 layers = [
-    "eager.cli",
-    "eager.session",
-    "eager.ui",
-    "eager.stage",
-    "eager.vm",
-    "eager.script",
-    "eager.core",
+    "cli",
+    "session",
+    "ui",
+    "stage",
+    "vm",
+    "script",
+    "core",
 ]
 
 [[tool.importlinter.contracts]]

@@ -3,8 +3,9 @@ Version: 0.9.0
 Section: games
 Priority: optional
 Architecture: amd64
-Depends: libgl1, libglx0, libjpeg62, zlib1g, libfreetype6, libwebp7
-Maintainer: Cooper <cooper@example.com>
+Depends: libgl1, libglx0, libjpeg62-turbo | libjpeg62 | libjpeg8, zlib1g, libfreetype6, libwebp7
+Recommends: shared-mime-info, desktop-file-utils
+Maintainer: CooperElektrik <cooperelektrik@users.noreply.github.com>
 Description: Eager visual novel engine
  Eager is a headless narrative runtime and graphics compositor for
  visual novels built with the Eager-Script screenplay DSL.

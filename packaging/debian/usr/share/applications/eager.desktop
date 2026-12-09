@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Eager
+GenericName=Visual Novel Engine
+Comment=Run Eager-Script visual novels and interactive narratives
+Exec=/usr/bin/eager run %f
+Icon=eager
+Terminal=false
+Categories=Game;AdventureGame;
+MimeType=text/x-eager-script;
+Keywords=visual-novel;screenplay;eager;narrative;
+StartupNotify=true
