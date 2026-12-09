@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import collections
 import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from eager.core.events import ChoiceOption
@@ -77,9 +77,13 @@ class StorySnapshot:
     preamble_index: int = 0
     preamble_done: bool = False
     version: int = 1
+    deleted_defaults: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
-        return dc_to_dict(self)
+        d = dc_to_dict(self)
+        if not self.deleted_defaults:
+            d.pop("deleted_defaults", None)
+        return d
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> StorySnapshot:
@@ -97,6 +101,7 @@ class StorySnapshot:
             rng_state=fast_clone(data.get("rng_state")),
             preamble_index=data.get("preamble_index", 0),
             preamble_done=data.get("preamble_done", True),
+            deleted_defaults=tuple(str(k) for k in data.get("deleted_defaults", ())),
         )
 
 
@@ -110,6 +115,10 @@ class Checkpoint:
     backlog_len: int
     ui: dict[str, Any]
     backlog: list[dict[str, Any]] | None = None
+    rollback_guard: str | None = None
+    roll_forward_index: int | None = None
+    backlog_cursor: int | None = None
+    backlog_edit_depth: int = 0
 
     def to_dict(self) -> dict[str, object]:
         d: dict[str, object] = {
@@ -121,6 +130,14 @@ class Checkpoint:
         }
         if self.backlog is not None:
             d["backlog"] = fast_clone(self.backlog)
+        if self.rollback_guard is not None:
+            d["rollback_guard"] = self.rollback_guard
+        if self.roll_forward_index is not None:
+            d["roll_forward_index"] = self.roll_forward_index
+        if self.backlog_cursor is not None:
+            d["backlog_cursor"] = self.backlog_cursor
+        if self.backlog_edit_depth:
+            d["backlog_edit_depth"] = self.backlog_edit_depth
         return d
 
     @classmethod
@@ -128,6 +145,10 @@ class Checkpoint:
         if not isinstance(data, dict):
             raise TypeError(f"Checkpoint data must be a dict, got {type(data).__name__}")
         bl = data.get("backlog_len", 0)
+        rg = data.get("rollback_guard")
+        rfi = data.get("roll_forward_index")
+        bc = data.get("backlog_cursor")
+        bed = data.get("backlog_edit_depth", 0)
         return cls(
             story=s if isinstance(s := data.get("story"), dict) else {},
             visual=v if isinstance(v := data.get("visual"), dict) else {},
@@ -135,14 +156,23 @@ class Checkpoint:
             backlog_len=int(0 if bl is None else bl),
             ui=u if isinstance(u := data.get("ui"), dict) else {},
             backlog=b if isinstance(b := data.get("backlog"), list) else None,
+            rollback_guard=str(rg) if rg in ("block", "fix") else None,
+            roll_forward_index=int(rfi)
+            if isinstance(rfi, int) and not isinstance(rfi, bool)
+            else None,
+            backlog_cursor=int(bc) if isinstance(bc, int) and not isinstance(bc, bool) else None,
+            backlog_edit_depth=int(0 if bed is None else bed),
         )
 
 
 class CheckpointHistory:
     """Bounded history stack for interactive story checkpoints."""
 
-    def __init__(self, max_history: int = 100) -> None:
+    __slots__ = ("_history", "_redo", "max_history", "max_saved_history")
+
+    def __init__(self, max_history: int = 100, max_saved_history: int = 20) -> None:
         self.max_history = max_history
+        self.max_saved_history = max(0, max_saved_history)
         self._history: collections.deque[Checkpoint] = collections.deque(maxlen=max_history)
         self._redo: list[Checkpoint] = []
 
@@ -159,11 +189,16 @@ class CheckpointHistory:
 
     @property
     def can_rollback(self) -> bool:
-        return len(self._history) > 1
+        return len(self._history) > 1 and self._history[-1].rollback_guard != "block"
 
     @property
     def can_roll_forward(self) -> bool:
         return bool(self._redo)
+
+    @property
+    def has_fix_guard_in_redo(self) -> bool:
+        """True if any checkpoint ahead in the redo stack carries a ``fix`` rollback guard."""
+        return any(cp.rollback_guard == "fix" for cp in self._redo)
 
     @property
     def depth(self) -> int:
@@ -175,6 +210,18 @@ class CheckpointHistory:
 
     def get_latest(self) -> Checkpoint | None:
         return self._history[-1] if self._history else None
+
+    def record_choice(self, option_index: int) -> None:
+        """Record the selected choice index on the active choice checkpoint."""
+        if self._history:
+            self._history[-1] = replace(self._history[-1], roll_forward_index=option_index)
+
+    def can_rollback_steps(self, steps: int) -> bool:
+        """Return True if *steps* consecutive rollbacks can proceed without hitting a block guard."""
+        if steps <= 0 or len(self._history) <= steps:
+            return False
+        n = len(self._history)
+        return all(self._history[n - i].rollback_guard != "block" for i in range(1, steps + 1))
 
     def step_back(self) -> Checkpoint | None:
         """Pop the current checkpoint onto the redo stack and return the previous one."""
@@ -190,6 +237,21 @@ class CheckpointHistory:
         cp = self._redo.pop()
         self._history.append(cp)
         return cp
+
+    def export_saved_history(
+        self, limit: int | None = None, *, exclude_latest: bool = True
+    ) -> list[Checkpoint]:
+        """Return bounded compact checkpoints (without redundant backlog copies) for saving."""
+        cap = self.max_saved_history if limit is None else max(0, limit)
+        if cap == 0 or not self._history:
+            return []
+        items = list(self._history)
+        if exclude_latest:
+            items = items[:-1]
+        if not items:
+            return []
+        selected = items[-cap:]
+        return [replace(cp, backlog=None) if cp.backlog is not None else cp for cp in selected]
 
     def find_index_for_backlog_len(self, target_len: int) -> int | None:
         """Return the latest history index whose backlog_len matches *target_len*."""
@@ -222,37 +284,104 @@ class BacklogEntry:
 
 
 class Backlog:
-    """Bounded chronological collection of dialogue and narration lines."""
+    """Shared chronological backlog buffer supporting zero-copy rollback slicing."""
 
-    def __init__(self, max_entries: int = 200) -> None:
-        self.max_entries = max_entries
-        self.entries: list[BacklogEntry] = []
+    __slots__ = ("_buffer", "_cursor", "_edit_cursor", "_edit_stack", "_rollback_slack", "max_entries")
+
+    def __init__(self, max_entries: int = 200, *, rollback_slack: int = 500) -> None:
+        self.max_entries = max(1, max_entries)
+        self._rollback_slack = max(0, rollback_slack)
+        self._buffer: list[BacklogEntry] = []
+        self._cursor: int = 0
+        self._edit_stack: list[tuple[int, BacklogEntry, BacklogEntry]] = []
+        self._edit_cursor: int = 0
+
+    @property
+    def entries(self) -> list[BacklogEntry]:
+        start = max(0, self._cursor - self.max_entries)
+        return self._buffer[start : self._cursor]
+
+    @entries.setter
+    def entries(self, value: list[BacklogEntry]) -> None:
+        self._buffer = list(value)
+        self._cursor = len(self._buffer)
+        self._edit_stack.clear()
+        self._edit_cursor = 0
+
+    @property
+    def cursor(self) -> int:
+        return self._cursor
+
+    @property
+    def edit_depth(self) -> int:
+        return self._edit_cursor
 
     def add(
         self, speaker: str | None, text: str, voice: str | None = None, emotion: str | None = None
     ) -> None:
         if not (clean_text := text.strip()):
             return
-        self.entries.append(
+        if self._cursor < len(self._buffer):
+            del self._buffer[self._cursor :]
+        if self._edit_cursor < len(self._edit_stack):
+            del self._edit_stack[self._edit_cursor :]
+        self._buffer.append(
             BacklogEntry(speaker=speaker, text=clean_text, voice=voice, emotion=emotion)
         )
-        if len(self.entries) > self.max_entries:
-            self.entries.pop(0)
+        self._cursor = len(self._buffer)
+        cap = self.max_entries + self._rollback_slack
+        if len(self._buffer) > cap:
+            drop = len(self._buffer) - cap
+            del self._buffer[:drop]
+            self._cursor = max(0, self._cursor - drop)
+            self._edit_stack = [
+                (idx - drop, old_e, new_e)
+                for idx, old_e, new_e in self._edit_stack
+                if idx >= drop
+            ]
+            self._edit_cursor = len(self._edit_stack)
 
     def append_to_last(self, text: str) -> None:
-        if not self.entries:
+        if self._cursor <= 0:
             self.add(None, text)
             return
-        last = self.entries[-1]
-        self.entries[-1] = BacklogEntry(
+        if self._cursor < len(self._buffer):
+            del self._buffer[self._cursor :]
+        if self._edit_cursor < len(self._edit_stack):
+            del self._edit_stack[self._edit_cursor :]
+        idx = self._cursor - 1
+        last = self._buffer[idx]
+        updated = BacklogEntry(
             last.speaker, f"{last.text} {text.strip()}".strip(), last.voice, last.emotion
         )
+        self._buffer[idx] = updated
+        self._edit_stack.append((idx, last, updated))
+        self._edit_cursor = len(self._edit_stack)
+
+    def restore_slice(self, target_cursor: int, *, edit_depth: int | None = None) -> None:
+        """Restore the active view slice to *target_cursor* without discarding redo entries."""
+        if edit_depth is not None:
+            target_edit = max(0, min(edit_depth, len(self._edit_stack)))
+            while self._edit_cursor > target_edit:
+                self._edit_cursor -= 1
+                idx, old_e, _new_e = self._edit_stack[self._edit_cursor]
+                if 0 <= idx < len(self._buffer):
+                    self._buffer[idx] = old_e
+            while self._edit_cursor < target_edit:
+                idx, _old_e, new_e = self._edit_stack[self._edit_cursor]
+                if 0 <= idx < len(self._buffer):
+                    self._buffer[idx] = new_e
+                self._edit_cursor += 1
+        self._cursor = max(0, min(target_cursor, len(self._buffer)))
 
     def clear(self) -> None:
-        self.entries.clear()
+        self._buffer.clear()
+        self._cursor = 0
+        self._edit_stack.clear()
+        self._edit_cursor = 0
 
     def __len__(self) -> int:
-        return len(self.entries)
+        return min(self._cursor, self.max_entries)
 
     def to_list(self) -> list[dict[str, Any]]:
         return [e.to_dict() for e in self.entries]
@@ -260,11 +389,12 @@ class Backlog:
     @classmethod
     def from_list(cls, data: list[dict[str, Any]], max_entries: int = 200) -> Backlog:
         b = cls(max_entries=max_entries)
-        b.entries = [BacklogEntry.from_dict(d) for d in data]
+        b._buffer = [BacklogEntry.from_dict(d) for d in data]
+        b._cursor = len(b._buffer)
         return b
 
 
-@dataclass
+@dataclass(slots=True)
 class UIState:
     """Current state of narrative UI elements (dialogue box, choices, completion status)."""
 

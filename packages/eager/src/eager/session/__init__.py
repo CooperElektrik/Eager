@@ -6,6 +6,7 @@ import datetime
 import logging
 import re
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, cast
 
@@ -111,6 +112,7 @@ class GameSession:
         virtual_width: int = 1920,
         virtual_height: int = 1080,
         rollback_limit: int = 100,
+        saved_rollback_limit: int = 20,
         config: Any = None,
         save_dir: str | Path | None = None,
         stage: StageDirector | Any | None = None,
@@ -253,7 +255,12 @@ class GameSession:
         self.director.bind(self.dispatcher)
         register_scene_backgrounds(self.stage_ctrl, config)
         register_graph_characters(self.stage_ctrl, self.graph)
-        self.checkpoints = CheckpointHistory(max_history=rollback_limit)
+        self.checkpoints = CheckpointHistory(
+            max_history=rollback_limit,
+            max_saved_history=saved_rollback_limit,
+        )
+        if hasattr(self.director, "on_preload") and getattr(self.director, "on_preload", None) is None:
+            self.director.on_preload = self._preload_visual_asset
         self.keymap = Keymap()
         self.overlay: UIOverlay | Any = (
             ui if ui is not None else create_default_ui(width=1280, height=720)
@@ -344,12 +351,34 @@ class GameSession:
             if vm_dirty:
                 self.vm._persistent_dirty = False
 
+    def _preload_visual_asset(self, asset_id: str) -> None:
+        r = self.renderer or self._last_renderer
+        if r is None:
+            return
+        if hasattr(r, "preload"):
+            r.preload(asset_id)
+        elif (resolver := getattr(r, "asset_resolver", None)) is not None and hasattr(
+            resolver, "get_texture"
+        ):
+            resolver.get_texture(asset_id)
+
+    def register_after_load(self, hook: Callable[..., Any]) -> Callable[..., Any]:
+        """Register an ``after_load`` migration hook invoked after loading a save slot."""
+        return self.saves.register_after_load(hook)
+
     def request_quit(self) -> bool:
         """Autosave if enabled and invoke the host quit callback."""
         self._flush_persistent()
         if getattr(self.preferences, "autosave_enabled", True) and self.has_started:
             cp = self.checkpoints.get_latest() or self._capture_checkpoint()
-            self.save_manager.autosave(cp, playtime_seconds=self._playtime)
+            disk_cp = (
+                replace(cp, backlog=self.dialogue.backlog.to_list()) if cp.backlog is None else cp
+            )
+            self.save_manager.autosave(
+                disk_cp,
+                history=self.checkpoints.export_saved_history(exclude_latest=True),
+                playtime_seconds=self._playtime,
+            )
         if self._on_quit is None:
             return False
         self._on_quit()
@@ -580,12 +609,24 @@ class GameSession:
 
                 cp = self._capture_checkpoint()
                 self.checkpoints.push(cp)
+                if hasattr(self.director, "predict"):
+                    self.director.predict(
+                        self.graph,
+                        self.vm.current_scene_id,
+                        self.vm.beat_index,
+                        checkpoints=self.checkpoints,
+                    )
                 if (
                     (entered_new_scene or isinstance(event, StoryEndEvent))
                     and getattr(self.preferences, "autosave_enabled", True)
                     and not self.pacer.skip_mode
                 ):
-                    self.save_manager.autosave(cp, playtime_seconds=self._playtime)
+                    disk_cp = replace(cp, backlog=self.dialogue.backlog.to_list())
+                    self.save_manager.autosave(
+                        disk_cp,
+                        history=self.checkpoints.export_saved_history(exclude_latest=True),
+                        playtime_seconds=self._playtime,
+                    )
                 return event
 
         if self.vm.is_ended:
@@ -595,7 +636,12 @@ class GameSession:
             cp = self._capture_checkpoint()
             self.checkpoints.push(cp)
             if getattr(self.preferences, "autosave_enabled", True) and not self.pacer.skip_mode:
-                self.save_manager.autosave(cp, playtime_seconds=self._playtime)
+                disk_cp = replace(cp, backlog=self.dialogue.backlog.to_list())
+                self.save_manager.autosave(
+                    disk_cp,
+                    history=self.checkpoints.export_saved_history(exclude_latest=True),
+                    playtime_seconds=self._playtime,
+                )
 
         return None
 
@@ -605,14 +651,28 @@ class GameSession:
         if prompt is None:
             return None
 
+        chosen_index: int | None = None
         if isinstance(choice, int):
-            if 0 <= choice < len(prompt.options) and not prompt.options[choice].enabled:
+            if not (0 <= choice < len(prompt.options)) or not prompt.options[choice].enabled:
                 return None
+            chosen_index = choice
         else:
             for opt in prompt.options:
-                if (opt.target == choice or opt.text == choice) and not opt.enabled:
-                    return None
+                if opt.target == choice or opt.text == choice:
+                    if not opt.enabled:
+                        return None
+                    chosen_index = opt.index
+                    break
 
+        if prompt.locked:
+            if prompt.roll_forward_index is None or chosen_index != prompt.roll_forward_index:
+                return None
+            if self.can_roll_forward:
+                self.roll_forward()
+                return self._last_event
+
+        if chosen_index is not None:
+            self.checkpoints.record_choice(chosen_index)
         self.vm.choose(choice)
         self._reset_transient_state()
         return self.advance()
@@ -763,6 +823,10 @@ class GameSession:
                     backlog_len=latest.backlog_len,
                     ui=latest.ui,
                     backlog=latest.backlog,
+                    rollback_guard=latest.rollback_guard,
+                    roll_forward_index=latest.roll_forward_index,
+                    backlog_cursor=latest.backlog_cursor,
+                    backlog_edit_depth=latest.backlog_edit_depth,
                 )
                 self._restore_checkpoint(cp)
             else:

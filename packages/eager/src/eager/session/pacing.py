@@ -112,7 +112,11 @@ class PlaybackPacer:
     def update_timers(self, safe_dt: float, session: GameSession) -> None:
         """Advance choice timeouts, typewriter reveal, skip mode, and auto-forward timers."""
         dlg = session.dialogue
-        if dlg.active_choice_prompt is not None and self._choice_timeout_remaining is not None:
+        if (
+            dlg.active_choice_prompt is not None
+            and self._choice_timeout_remaining is not None
+            and not getattr(dlg.active_choice_prompt, "locked", False)
+        ):
             self._choice_timeout_remaining -= safe_dt
             if self._choice_timeout_remaining <= 0.0:
                 opts = dlg.active_choice_prompt.options

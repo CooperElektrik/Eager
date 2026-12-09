@@ -115,6 +115,22 @@ def get_default_save_dir(game_name: str = "default") -> Path:
     return save_dir
 
 
+def _fsync_dir(dir_path: Path) -> None:
+    """Flush directory metadata to disk on POSIX filesystems."""
+    if os.name != "posix":
+        return
+    try:
+        fd = os.open(dir_path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 def atomic_write_json(file_path: Path, data: object) -> None:
     """Write JSON data atomically using a temporary file in the same directory."""
     temp_path: Path | None = None
@@ -125,8 +141,12 @@ def atomic_write_json(file_path: Path, data: object) -> None:
             text = json.dumps(data, indent=2)
         except (TypeError, ValueError) as err:
             raise StorageError(f"Failed to serialize data to JSON for {file_path}: {err}") from err
-        temp_path.write_text(text, encoding="utf-8")
+        with temp_path.open("w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
         temp_path.replace(file_path)
+        _fsync_dir(file_path.parent)
         logger.debug("Atomically wrote JSON to %s", file_path)
     except OSError as err:
         if not isinstance(err, StorageError):

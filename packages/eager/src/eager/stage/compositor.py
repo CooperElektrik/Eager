@@ -743,7 +743,7 @@ class StageCompositor:
         self.camera_zoom = 1.0
 
 
-@dataclass
+@dataclass(slots=True)
 class ElementState:
     """Mutable visual state of an individual element on the stage."""
 
@@ -786,7 +786,7 @@ class ElementState:
         )
 
 
-@dataclass
+@dataclass(slots=True)
 class StageElement:
     """An identified element hosted within a stage layer."""
 
@@ -836,7 +836,7 @@ class StageElement:
         return cls(element_id=data["element_id"], state=ElementState.from_dict(data["state"]))
 
 
-@dataclass
+@dataclass(slots=True)
 class Layer:
     """A visual container representing a stage layer with its own z-order and elements."""
 

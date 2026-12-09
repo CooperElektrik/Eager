@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -59,7 +60,10 @@ class AudioBackend(Protocol):
     def shutdown(self) -> None: ...
 
 
-@dataclass
+_TRANSIENT_AUDIO_CHANNELS: frozenset[str] = frozenset({"sound", "voice"})
+
+
+@dataclass(slots=True)
 class ChannelState:
     """State tracking for a single audio mixer channel."""
 
@@ -72,6 +76,9 @@ class ChannelState:
     loop_start: float | None = None
     loop_end: float | None = None
     serial: int = 0
+    change_id: int = 0
+    change_timestamp: float = 0.0
+    restorable: bool = True
     fade_timer: float = 0.0
     fade_duration: float = 0.0
     fade_start_vol: float = 0.0
@@ -107,9 +114,23 @@ class ChannelState:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, object]) -> ChannelState:
+        name = str(data["name"])
         sv, asset = data.get("serial", 0), data.get("current_asset")
+        serial_val = int(sv) if isinstance(sv, (int, str)) and not isinstance(sv, bool) else 0
+        cid_raw = data.get("change_id")
+        change_id = (
+            int(cid_raw)
+            if isinstance(cid_raw, (int, str)) and not isinstance(cid_raw, bool)
+            else serial_val
+        )
+        rest_raw = data.get("restorable")
+        restorable = (
+            bool(rest_raw)
+            if rest_raw is not None
+            else (name not in _TRANSIENT_AUDIO_CHANNELS)
+        )
         return cls(
-            name=str(data["name"]),
+            name=name,
             current_asset=str(asset) if asset is not None else None,
             volume=_as_float(data.get("volume", 1.0), 1.0),
             loop=bool(data.get("loop", False)),
@@ -117,7 +138,10 @@ class ChannelState:
             is_paused=bool(data.get("is_paused", False)),
             loop_start=_opt_float(data.get("loop_start")),
             loop_end=_opt_float(data.get("loop_end")),
-            serial=int(sv) if isinstance(sv, (int, str)) else 0,
+            serial=serial_val,
+            change_id=change_id,
+            change_timestamp=_as_float(data.get("change_timestamp", 0.0)),
+            restorable=restorable,
             fade_timer=_as_float(data.get("fade_timer", 0.0)),
             fade_duration=_as_float(data.get("fade_duration", 0.0)),
             fade_start_vol=_as_float(data.get("fade_start_vol", 0.0)),
@@ -184,6 +208,7 @@ class AudioMixer:
     """Manages audio playback across music, sound, voice, and ambient channels."""
 
     STANDARD_CHANNELS: tuple[str, ...] = ("music", "sound", "voice", "ambient")
+    TRANSIENT_CHANNELS: ClassVar[frozenset[str]] = _TRANSIENT_AUDIO_CHANNELS
     CHANNEL_ALIASES: ClassVar[dict[str, str]] = AUDIO_CHANNEL_ALIASES
 
     @classmethod
@@ -199,7 +224,11 @@ class AudioMixer:
         if backend is None:
             logger.debug("AudioMixer initialized with NullAudioBackend (headless mode)")
         self.channels: dict[str, ChannelState] = {
-            n: ChannelState(name=n, loop=(n in ("music", "ambient")))
+            n: ChannelState(
+                name=n,
+                loop=(n in ("music", "ambient")),
+                restorable=(n not in self.TRANSIENT_CHANNELS),
+            )
             for n in self.STANDARD_CHANNELS
         }
         self.master_volume, self.channel_volumes, self._serial_counter = (
@@ -259,10 +288,13 @@ class AudioMixer:
         volume: float | None = None,
         loop_start: float | None = None,
         loop_end: float | None = None,
+        restorable: bool | None = None,
     ) -> str:
         channel = self.normalize_channel(channel)
         if channel not in self.channels:
-            self.channels[channel] = ChannelState(name=channel)
+            self.channels[channel] = ChannelState(
+                name=channel, restorable=(channel not in self.TRANSIENT_CHANNELS)
+            )
             _ = self.channel_volumes.setdefault(channel, 1.0)
         if channel == "music" and "music_xfade" in self.channels:
             xf = self.channels["music_xfade"]
@@ -272,7 +304,14 @@ class AudioMixer:
         is_loop = loop if loop is not None else (channel in ("music", "ambient"))
         target_vol = max(0.0, min(1.0, 1.0 if volume is None else volume))
         self._serial_counter += 1
-        chan.serial, chan.current_asset, chan.loop = self._serial_counter, asset_path, is_loop
+        chan.serial = self._serial_counter
+        chan.change_id = self._serial_counter
+        chan.change_timestamp = time.monotonic()
+        if restorable is not None:
+            chan.restorable = bool(restorable)
+        else:
+            chan.restorable = channel not in self.TRANSIENT_CHANNELS
+        chan.current_asset, chan.loop = asset_path, is_loop
         chan.volume = 0.0 if fade_in > 0.0 else target_vol
         chan.loop_start, chan.loop_end, chan.is_playing, chan.is_paused = (
             loop_start,
@@ -423,16 +462,20 @@ class AudioMixer:
         self.backend.shutdown()
 
     def save_state(self) -> AudioMixerSaveState:
-        """Save mixer state for checkpoints and saves, settling active fades."""
+        """Save mixer state for checkpoints and saves, settling active fades and skipping transient SFX."""
         return {
             "master_volume": self.master_volume,
             "channel_volumes": dict(self.channel_volumes),
-            "channels": {name: chan.settled().to_dict() for name, chan in self.channels.items()},
+            "channels": {
+                name: chan.settled().to_dict()
+                for name, chan in self.channels.items()
+                if chan.restorable
+            },
             "serial_counter": self._serial_counter,
         }
 
     def load_state(self, state: Mapping[str, Any]) -> None:
-        """Restore mixer state from checkpoint."""
+        """Restore mixer state from checkpoint, keeping matching BGM loops uninterrupted."""
         if not state:
             return
         if isinstance(mv := state.get("master_volume", 1.0), (int, float, str)):
@@ -441,7 +484,7 @@ class AudioMixer:
             self.channel_volumes = {
                 str(k): float(v) for k, v in raw_cv.items() if isinstance(v, (int, float, str))
             }
-        if isinstance(sc := state.get("serial_counter", 0), (int, str)):
+        if isinstance(sc := state.get("serial_counter", 0), (int, str)) and not isinstance(sc, bool):
             self._serial_counter = max(self._serial_counter, int(sc))
         raw_ch = state.get("channels")
         raw_ch_dict: dict[str, Any] = (
@@ -452,17 +495,26 @@ class AudioMixer:
                 continue
             data = {str(k): v for k, v in data_obj.items()}
             chan, existing = ChannelState.from_dict(data), self.channels.get(name)
+            if not chan.restorable:
+                self.channels[name] = chan
+                self.stop(name)
+                continue
             is_same = (
                 existing is not None
                 and existing.is_playing
                 and chan.is_playing
+                and chan.loop
+                and existing.loop
                 and chan.current_asset is not None
                 and existing.current_asset == chan.current_asset
-                and existing.serial == chan.serial
-                and chan.serial > 0
+                and existing.change_id == chan.change_id
+                and chan.change_id > 0
                 and self.backend.is_playing(name)
             )
             was_paused = bool(data.get("is_paused", False))
+            saved_serial = chan.serial
+            saved_change_id = chan.change_id
+            saved_ts = chan.change_timestamp
             self.channels[name] = chan
             if is_same and existing is not None:
                 self.backend.set_volume(name, self._effective_volume(name))
@@ -478,9 +530,14 @@ class AudioMixer:
                     volume=chan.volume,
                     loop_start=chan.loop_start,
                     loop_end=chan.loop_end,
+                    restorable=chan.restorable,
                 )
-                if isinstance(so := data.get("serial", 0), (int, str)) and int(so) > 0:
-                    chan.serial = int(so)
+                if saved_serial > 0:
+                    chan.serial = saved_serial
+                if saved_change_id > 0:
+                    chan.change_id = saved_change_id
+                if saved_ts > 0.0:
+                    chan.change_timestamp = saved_ts
                 if was_paused:
                     self.pause(name)
             else:

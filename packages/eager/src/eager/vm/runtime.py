@@ -7,7 +7,8 @@ import operator
 import os
 import re
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
-from typing import TYPE_CHECKING, Any
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any, Literal
 
 from eager.core.events import (
     AppendEvent,
@@ -45,6 +46,7 @@ from eager.script import (
     RollbackGuard,
 )
 from eager.script.expr import BUILTIN_EXPR_FUNCTION_NAMES, ExprError, compile_expr
+from eager.vm.store import StoreDict
 
 _MASK32, _MASK64, _MULT64, _DEFAULT_SEQ = (
     0xFFFFFFFF,
@@ -166,7 +168,7 @@ class StoryVM:
         self._current_scene_id: str | None = None
         self._beat_index: int = 0
         self._call_stack: list[CallFrame] = []
-        self._variables: dict[str, Any] = dict(initial_variables) if initial_variables else {}
+        self._variables: StoreDict = StoreDict(initial_variables)
         self._computed_vars: dict[str, Callable[[], Any]] = {}
         if computed_vars:
             for cname, cgetter in computed_vars.items():
@@ -187,6 +189,7 @@ class StoryVM:
         self.translate_fn: Callable[[str], str] | None = None
         self._next_transition_target: str | None = None
         self._preamble_index: int = 0
+        self._pending_rollback_guard: Literal["block", "fix"] | None = None
 
         self.apply_graph_defaults()
         if initial_state is not None:
@@ -239,7 +242,7 @@ class StoryVM:
         return self._pending_text_input
 
     @property
-    def variables(self) -> dict[str, Any]:
+    def variables(self) -> StoreDict:
         return self._variables
 
     @property
@@ -252,8 +255,15 @@ class StoryVM:
 
     def apply_graph_defaults(self) -> None:
         for d in self._graph.defaults or ():
-            if isinstance(d, ParsedDefault) and d.name not in self._variables:
-                self.set_variable(d.name, self._evaluate_expr(d.expr_src))
+            if isinstance(d, ParsedDefault):
+                if d.name in self._computed_vars:
+                    raise StoryRuntimeError(
+                        f"Cannot assign to read-only computed variable '{d.name}'"
+                    )
+                if d.name == "persistent":
+                    continue
+                if d.name not in self._variables and d.name not in self._variables._deleted_defaults:
+                    self._variables.set_default(d.name, self._evaluate_expr(d.expr_src))
 
     def _is_seen(self, scene_id: str) -> bool:
         if isinstance(self._persistent, MutableMapping):
@@ -431,6 +441,23 @@ class StoryVM:
             item.source_line,
         )
 
+    def consume_rollback_guard(self) -> Literal["block", "fix"] | None:
+        """Return and clear any pending rollback guard encountered since the last checkpoint."""
+        guard = self._pending_rollback_guard
+        self._pending_rollback_guard = None
+        return guard
+
+    def set_pending_choice_rollback_state(
+        self, *, locked: bool, roll_forward_index: int | None
+    ) -> None:
+        """Attach rollback lock and roll-forward index metadata to the active choice prompt."""
+        if self._pending_choice is not None:
+            self._pending_choice = replace(
+                self._pending_choice,
+                locked=locked,
+                roll_forward_index=roll_forward_index,
+            )
+
     def save(self) -> StorySnapshot:
         pending_beat = (
             self._beat_index - 1
@@ -438,11 +465,7 @@ class StoryVM:
             and self._beat_index > 0
             else None
         )
-        vars_to_save = {
-            k: fast_clone(v)
-            for k, v in self._variables.items()
-            if k != "persistent" and not k.startswith("persistent.")
-        }
+        vars_to_save, deleted_defaults = self._variables.export_mutable()
         return StorySnapshot(
             current_scene=self._current_scene_id,
             beat_index=self._beat_index,
@@ -456,41 +479,154 @@ class StoryVM:
             rng_state=self._rng.getstate(),
             preamble_index=self._preamble_index,
             preamble_done=self._preamble_done,
+            deleted_defaults=deleted_defaults,
         )
 
-    def load(self, snapshot: StorySnapshot) -> None:
-        if snapshot.current_scene and snapshot.current_scene not in self._graph.nodes:
-            raise StoryRuntimeError(
-                f"Cannot restore snapshot: scene '{snapshot.current_scene}' not in SceneGraph."
-            )
-        self._current_scene_id, self._beat_index = snapshot.current_scene, snapshot.beat_index
-        self._call_stack = list(snapshot.call_stack)
-        self._variables = {
-            k: fast_clone(v)
-            for k, v in snapshot.variables.items()
-            if k != "persistent" and not k.startswith("persistent.")
-        }
-        self._visited_scenes = set(snapshot.visited_scenes)
+    def _find_beat_for_ui_text(
+        self, instructions: Sequence[Any], hint_beat: int, ui_text: str | None
+    ) -> int | None:
+        if not ui_text:
+            return None
+        matches: list[int] = []
+        for idx, instr in enumerate(instructions):
+            if isinstance(instr, (EmitDialogue, EmitNarration, EmitAppend, EmitFreshBox)):
+                raw_txt = instr.text
+                if raw_txt == ui_text or self._interpolate(raw_txt) == ui_text:
+                    matches.append(idx + 1)
+        if not matches:
+            return None
+        return min(matches, key=lambda b: abs(b - hint_beat))
+
+    def _recover_call_stack(self, stack: Sequence[CallFrame]) -> list[CallFrame]:
+        recovered: list[CallFrame] = []
+        for frame in stack:
+            sid = frame.scene_id
+            if sid not in self._graph.nodes and "__anon_" in sid:
+                base = sid.split("__anon_", 1)[0]
+                if base in self._graph.nodes:
+                    recovered.append(CallFrame(base, 0, frame.kind))
+                continue
+            if (node := self._graph.nodes.get(sid)) is not None:
+                clamped = max(0, min(frame.beat_index, len(node.instructions)))
+                recovered.append(CallFrame(sid, clamped, frame.kind))
+        return recovered
+
+    def _resolve_scene_recovery(
+        self,
+        snapshot: StorySnapshot,
+        *,
+        scene_name: str | None = None,
+        ui_text: str | None = None,
+    ) -> tuple[str | None, int, list[CallFrame], bool]:
+        """Resolve scene and beat index, falling back to named labels if scripts shifted."""
+        stack = self._recover_call_stack(snapshot.call_stack)
+        if snapshot.current_scene is None:
+            return None, snapshot.beat_index, stack, False
+
+        if (node := self._graph.nodes.get(snapshot.current_scene)) is not None:
+            beat = snapshot.beat_index
+            n_instr = len(node.instructions)
+            if beat < 0 or beat > n_instr:
+                matched = self._find_beat_for_ui_text(node.instructions, beat, ui_text)
+                beat = matched if matched is not None else max(0, min(beat, n_instr))
+            elif ui_text and beat > 0 and snapshot.pending_choice_beat is None:
+                prev_instr = node.instructions[beat - 1]
+                prev_matches = isinstance(
+                    prev_instr, (EmitDialogue, EmitNarration, EmitAppend, EmitFreshBox)
+                ) and (
+                    prev_instr.text == ui_text or self._interpolate(prev_instr.text) == ui_text
+                )
+                if not prev_matches:
+                    matched = self._find_beat_for_ui_text(node.instructions, beat, ui_text)
+                    if matched is not None:
+                        beat = matched
+            return snapshot.current_scene, beat, stack, False
+
+        # Named-label recovery fallback for missing/shifted scenes
+        if "__anon_" in snapshot.current_scene:
+            for i in range(len(stack) - 1, -1, -1):
+                if (cand_node := self._graph.nodes.get(stack[i].scene_id)) is not None and not cand_node.is_anonymous:
+                    fb_beat = stack[i].beat_index
+                    return stack[i].scene_id, fb_beat, stack[:i], True
+            base = snapshot.current_scene.split("__anon_", 1)[0]
+            if base in self._graph.nodes:
+                return base, 0, stack, True
+
+        if scene_name:
+            clean = scene_name.strip().casefold()
+            for nid, cand in self._graph.nodes.items():
+                if not cand.is_anonymous and cand.display_name.strip().casefold() == clean:
+                    matched = self._find_beat_for_ui_text(cand.instructions, snapshot.beat_index, ui_text)
+                    return nid, (matched if matched is not None else 0), stack, True
+
+        for visited_id in reversed(snapshot.visited_scenes):
+            if (cand := self._graph.nodes.get(visited_id)) is not None and not cand.is_anonymous:
+                return visited_id, 0, stack, True
+
+        raise StoryRuntimeError(
+            f"Cannot restore snapshot: scene '{snapshot.current_scene}' not in SceneGraph."
+        )
+
+    def load(
+        self,
+        snapshot: StorySnapshot,
+        *,
+        scene_name: str | None = None,
+        ui_text: str | None = None,
+    ) -> None:
+        target_scene, target_beat, recovered_stack, recovered = self._resolve_scene_recovery(
+            snapshot, scene_name=scene_name, ui_text=ui_text
+        )
+        self._current_scene_id = target_scene
+        self._beat_index = target_beat
+        self._call_stack = recovered_stack
+        self._visited_scenes = {sid for sid in snapshot.visited_scenes if sid in self._graph.nodes}
+        if target_scene is not None:
+            self._visited_scenes.add(target_scene)
         if snapshot.rng_state is not None:
             try:
                 self._rng.setstate(snapshot.rng_state)
             except (TypeError, ValueError) as exc:
                 logger.warning("Failed to restore PRNG state: %s", exc)
+
+        # Overlay saved mutable state, then apply post-init defaults (with restored RNG/visited)
+        self._variables.reset_for_load()
+        for k, v in snapshot.variables.items():
+            if k != "persistent" and not k.startswith("persistent."):
+                self._variables[k] = fast_clone(v)
+        for k in snapshot.deleted_defaults:
+            self._variables._deleted_defaults.add(k)
         self.apply_graph_defaults()
+        for k in snapshot.deleted_defaults:
+            self._variables.pop(k, None)
         self._pending_choice = self._pending_text_input = None
-        self._next_transition_target, self._just_entered_scene = (
-            snapshot.next_transition_target,
-            snapshot.just_entered_scene,
+        self._pending_rollback_guard = None
+        self._next_transition_target = (
+            snapshot.next_transition_target
+            if snapshot.next_transition_target in self._graph.nodes
+            else None
         )
+        self._just_entered_scene = snapshot.just_entered_scene
         self._preamble_index, self._preamble_done, self._is_ended = (
             snapshot.preamble_index,
             snapshot.preamble_done,
             snapshot.is_ended,
         )
-        if snapshot.pending_choice_beat is not None and self._current_scene_id is not None:
+        if not recovered and snapshot.pending_choice_beat is not None and self._current_scene_id is not None:
             scene = self._graph.nodes.get(self._current_scene_id)
-            if scene and 0 <= snapshot.pending_choice_beat < len(scene.instructions):
-                instr = scene.instructions[snapshot.pending_choice_beat]
+            if scene and scene.instructions:
+                pb = snapshot.pending_choice_beat
+                instr = scene.instructions[pb] if 0 <= pb < len(scene.instructions) else None
+                if not isinstance(instr, (PromptChoice, PromptInput)):
+                    prompt_indices = [
+                        i
+                        for i, ins in enumerate(scene.instructions)
+                        if isinstance(ins, (PromptChoice, PromptInput))
+                    ]
+                    if prompt_indices:
+                        pb = min(prompt_indices, key=lambda idx: abs(idx - pb))
+                        instr = scene.instructions[pb]
+                        self._beat_index = pb + 1
                 if isinstance(instr, PromptChoice):
                     self._pending_choice = self._build_choice_prompt(instr)
                 elif isinstance(instr, PromptInput):
@@ -547,6 +683,15 @@ class StoryVM:
                 raise StoryRuntimeError(f"Cannot select disabled choice '{choice}'")
         if opt.target is None:
             raise StoryRuntimeError(f"Choice '{choice}' has no valid target scene.")
+        if (
+            self._pending_choice.locked
+            and self._pending_choice.roll_forward_index is not None
+            and opt.index != self._pending_choice.roll_forward_index
+        ):
+            raise StoryRuntimeError(
+                f"Cannot change locked choice to index {opt.index} after rollback "
+                f"(locked at index {self._pending_choice.roll_forward_index})."
+            )
         self._pending_choice = None
         target_node = self._graph.nodes.get(opt.target)
         if (
@@ -678,6 +823,8 @@ class StoryVM:
                 self._beat_index = instr.target_index
                 continue
             if isinstance(instr, RollbackGuard):
+                if self._pending_rollback_guard != "block":
+                    self._pending_rollback_guard = instr.mode
                 self._beat_index += 1
                 continue
             self._beat_index += 1
