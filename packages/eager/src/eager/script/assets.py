@@ -16,7 +16,7 @@ from eager.core.assets import (
     normalize_audio_channel,
     resolve_candidate_paths,
 )
-from eager.core.hooks import HOOK_SCHEMA, parse_hook_invocation
+from eager.core.hooks import HOOK_SCHEMA, has_interpolation, parse_hook_invocation
 from eager.core.types import resolve_character_id
 from eager.script.ast import (
     IfBlockNode,
@@ -153,7 +153,7 @@ def extract_asset_references(
             if spec.asset_kind in ("background", "image"):
                 if len(pos) > spec.asset_arg_index:
                     ident = pos[spec.asset_arg_index].strip()
-                    if ident and ident.lower() != "none":
+                    if ident and ident.lower() != "none" and not has_interpolation(ident):
                         kind = (
                             AssetKind.BACKGROUND
                             if spec.asset_kind == "background"
@@ -166,7 +166,7 @@ def extract_asset_references(
                 if not pos or (hook_name == "expr" and len(pos) < 2):
                     continue
                 raw_cid = pos[0].strip()
-                if not raw_cid or raw_cid.lower() == "none":
+                if not raw_cid or raw_cid.lower() == "none" or has_interpolation(raw_cid):
                     continue
                 cid = resolve_character_id(raw_cid, character_configs) or raw_cid.lower()
                 expr_raw = (
@@ -178,6 +178,8 @@ def extract_asset_references(
                         or character_configs.get(cid, {}).get("default_expression", "default")
                     )
                 )
+                if has_interpolation(expr_raw):
+                    continue
                 expr = expr_raw.strip().lower() or "default"
                 references.append(
                     AssetReference(
@@ -205,7 +207,13 @@ def extract_asset_references(
                 elif chan_kw and track_kw:
                     chan = normalize_audio_channel(chan_kw)
                     track = track_kw.strip()
-                if chan and track and track.lower() != "none":
+                if (
+                    chan
+                    and track
+                    and track.lower() != "none"
+                    and not has_interpolation(chan)
+                    and not has_interpolation(track)
+                ):
                     references.append(
                         AssetReference(
                             AssetKind.VOICE if chan == "voice" else AssetKind.AUDIO,
@@ -218,7 +226,7 @@ def extract_asset_references(
         elif isinstance(item, ParsedDialogue):
             speaker = item.speaker.strip()
             speaker_lower = resolve_character_id(speaker, character_configs) or speaker.lower()
-            if item.emotion and speaker.lower() not in ("narrator", ""):
+            if item.emotion and speaker.lower() not in ("narrator", "") and not has_interpolation(item.emotion):
                 expr = item.emotion.strip().lower()
                 references.append(
                     AssetReference(
@@ -230,7 +238,7 @@ def extract_asset_references(
                         expression=expr,
                     )
                 )
-            if item.voice:
+            if item.voice and not has_interpolation(item.voice):
                 references.append(
                     AssetReference(
                         AssetKind.VOICE,

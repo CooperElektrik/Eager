@@ -9,7 +9,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from typing import Literal, cast
 
-from eager.core.hooks import parse_hook_invocation
+from eager.core.hooks import HookArgs, parse_hook_invocation
 from eager.script.ast import (
     ParsedAppend,
     ParsedCall,
@@ -65,6 +65,76 @@ from eager.script.tokens import (
 logger = logging.getLogger(__name__)
 
 _UNESCAPE_PATTERN = re.compile(r"\\([#:?\->\/~\\<@\$])")
+_TOP_ANCHOR_PREFIXES = (
+    "##",
+    "?",
+    "@if",
+    "@elif",
+    "@else",
+    "@end",
+    "@character",
+    "@default",
+    "@input",
+    "@include",
+    "@rollback",
+)
+_PARTIAL_SET_RE = re.compile(
+    r"^\$\s*([A-Za-z_][A-Za-z0-9_\.]*)(?:\s*(\+=|-=|\*=|/=|%=|=))?"
+)
+_PARTIAL_DEFAULT_RE = re.compile(r"^@default\s+([A-Za-z_][A-Za-z0-9_]*)")
+_PARTIAL_INCLUDE_RE = re.compile(r'^@include\s+["\']([^"\']*)')
+_PARTIAL_SPEAKER_EMPTY_EMOTION_RE = re.compile(
+    r"^([A-Za-z_][A-Za-z0-9_\s\.\-\'\"]*?)\s*\(\s*\):(?:\s+(.*)|\s*)$"
+)
+
+
+def _synchronize(
+    tokens: list[LexToken], pos: int, *, is_inline: bool, indent_depth: int = 0
+) -> int:
+    """Advance *pos* to the next unambiguous structural anchor without consuming it."""
+    n = len(tokens)
+    while pos < n:
+        tok = tokens[pos]
+        if tok.kind == TokenKind.EOF:
+            break
+        if is_inline:
+            if tok.kind == TokenKind.DEDENT and indent_depth == 0:
+                break
+            if tok.kind == TokenKind.LINE and tok.indent == 0 and tok.text.startswith("##"):
+                break
+        elif tok.kind == TokenKind.LINE and tok.indent == 0 and tok.text.startswith(_TOP_ANCHOR_PREFIXES):
+            break
+        pos += 1
+    return pos
+
+
+def _parse_prefixed_partial(
+    line: str, idx: int, start_col: int = 0, end_col: int = 0
+) -> ParsedItem | None:
+    """Build a guarded partial AST node for incomplete prefixed statements in recovery mode."""
+    if line.startswith("##"):
+        return None
+    if line.startswith(">>"):
+        return ParsedCall(target="", line_number=idx, start_col=start_col, end_col=end_col)
+    if line.startswith(">"):
+        return ParsedJump(target="", line_number=idx, start_col=start_col, end_col=end_col)
+    if line.startswith("~"):
+        return ParsedHook("", idx, start_col, end_col, command="", parsed_args=HookArgs())
+    if line.startswith("$"):
+        if m := _PARTIAL_SET_RE.match(line):
+            return ParsedSet(m.group(1), m.group(2) or "=", "", idx, start_col, end_col)
+        return None
+    if line.startswith("@"):
+        directive = line.split(None, 1)[0]
+        if directive == "@if":
+            return ParsedIf(expr_src="", line_number=idx, start_col=start_col, end_col=end_col)
+        if directive == "@elif":
+            return ParsedElif(expr_src="", line_number=idx, start_col=start_col, end_col=end_col)
+        if directive == "@default" and (m := _PARTIAL_DEFAULT_RE.match(line)):
+            return ParsedDefault(m.group(1), "", idx, start_col, end_col)
+        if directive == "@include" and (m := _PARTIAL_INCLUDE_RE.match(line)):
+            return ParsedInclude(m.group(1).strip(), idx, start_col, end_col)
+    return None
 
 
 def _unescape(text: str) -> str:
@@ -357,6 +427,30 @@ class ScreenplayParser:
             if tok.kind == TokenKind.EOF:
                 _flush_all()
                 break
+            if tok.kind == TokenKind.ERROR:
+                if not self.recovery:
+                    raise ParseError(tok.text, tok.line_number, tok.start_col, tok.end_col)
+                _flush_all()
+                items.append(
+                    ParsedError(
+                        tok.text,
+                        tok.line_number,
+                        tok.content_line.strip() or tok.text,
+                        tok.start_col,
+                        tok.end_col,
+                    )
+                )
+                pos += 1
+                if (
+                    pos < n
+                    and tokens[pos].kind == TokenKind.LINE
+                    and tokens[pos].line_number == tok.line_number
+                ):
+                    pos += 1
+                pos = _synchronize(
+                    tokens, pos, is_inline=is_inline, indent_depth=indent_depth
+                )
+                continue
             if tok.kind == TokenKind.DEDENT:
                 pos += 1
                 if indent_depth > 0:
@@ -402,7 +496,27 @@ class ScreenplayParser:
             try:
                 if c0 == "?":
                     _flush_narration()
-                    opt = _parse_choice(clean, idx, start_col=start_col, end_col=end_col)
+                    try:
+                        opt = _parse_choice(clean, idx, start_col=start_col, end_col=end_col)
+                    except ParseError as pe:
+                        if not self.recovery:
+                            raise
+                        items.append(
+                            ParsedError(
+                                str(pe),
+                                pe.line_number,
+                                clean,
+                                getattr(pe, "start_col", start_col),
+                                getattr(pe, "end_col", end_col),
+                            )
+                        )
+                        opt = ParsedChoiceOption(
+                            "",
+                            None,
+                            idx,
+                            start_col=start_col,
+                            end_col=end_col,
+                        )
                     pos += 1
                     look = pos
                     had_blank = False
@@ -456,27 +570,58 @@ class ScreenplayParser:
                             _flush_choices()
                     else:
                         if opt.target is None:
-                            raise ParseError(
-                                f"Invalid choice syntax: option '{opt.text}' needs a '(target)' or an indented block",
-                                opt.line_number,
-                                opt.start_col,
-                                opt.end_col,
-                            )
+                            if not self.recovery:
+                                raise ParseError(
+                                    f"Invalid choice syntax: option '{opt.text}' needs a '(target)' or an indented block",
+                                    opt.line_number,
+                                    opt.start_col,
+                                    opt.end_col,
+                                )
+                            if opt.text:
+                                items.append(
+                                    ParsedError(
+                                        f"Invalid choice syntax: option '{opt.text}' needs a '(target)' or an indented block",
+                                        opt.line_number,
+                                        clean,
+                                        opt.start_col,
+                                        opt.end_col,
+                                    )
+                                )
                         choice_buf.append(opt)
                         choice_bodies.append([])
                         if had_blank:
                             _flush_choices()
                     continue
 
-                if (
-                    c0 in "#><~-/$@"
-                    and (item := _parse_prefixed(clean, idx, start_col=start_col, end_col=end_col))
-                    is not None
-                ):
-                    _flush_narration()
-                    items.append(item)
-                    pos += 1
-                    continue
+                if c0 in "#><~-/$@":
+                    try:
+                        item = _parse_prefixed(clean, idx, start_col=start_col, end_col=end_col)
+                    except ParseError as pe:
+                        if not self.recovery:
+                            raise
+                        items.append(
+                            ParsedError(
+                                str(pe),
+                                pe.line_number,
+                                clean,
+                                getattr(pe, "start_col", start_col),
+                                getattr(pe, "end_col", end_col),
+                            )
+                        )
+                        if (
+                            partial := _parse_prefixed_partial(
+                                clean, idx, start_col=start_col, end_col=end_col
+                            )
+                        ) is not None:
+                            _flush_narration()
+                            items.append(partial)
+                        pos += 1
+                        continue
+                    if item is not None:
+                        _flush_narration()
+                        items.append(item)
+                        pos += 1
+                        continue
 
                 if ":" in clean and (m := SPEAKER_PATTERN.match(clean)):
                     speaker, emotion, raw_text = m.groups()
@@ -486,6 +631,26 @@ class ScreenplayParser:
                             speaker.strip(),
                             (raw_text or "").strip(),
                             emotion,
+                            idx,
+                            start_col=start_col,
+                            end_col=end_col,
+                        )
+                    )
+                    pos += 1
+                    continue
+
+                if (
+                    self.recovery
+                    and ":" in clean
+                    and (m_empty := _PARTIAL_SPEAKER_EMPTY_EMOTION_RE.match(clean))
+                ):
+                    speaker_raw, raw_text = m_empty.groups()
+                    _flush_narration()
+                    items.append(
+                        _parse_dialogue(
+                            speaker_raw.strip(),
+                            (raw_text or "").strip(),
+                            None,
                             idx,
                             start_col=start_col,
                             end_col=end_col,

@@ -48,7 +48,6 @@ from eager_script_lsp.workspace import (
     ScriptDocument,
     TokenSpan,
     WorkspaceIndex,
-    normalize_uri,
     path_to_uri,
     resolve_include_path,
     resolve_span_asset,
@@ -105,12 +104,37 @@ def _resolve_symbol_at(
         return (tok, "var", workspace.get_variable(tok.value))
     if tok.kind == "hook_name":
         return (tok, "hook", tok.value)
+    if tok.kind == "directive":
+        return (tok, "directive", tok.value)
+    if tok.kind == "keyword" and tok.value in ("block", "fix"):
+        return (tok, "rollback_mode", tok.value)
     if tok.kind == "include_path":
         return (tok, "include", resolve_include_path(doc.uri, tok.value, workspace.root_path))
     return (tok, "other", None)
 
 
 # ── Hover ─────────────────────────────────────────────────────────────────────
+
+DIRECTIVE_DOCS: dict[str, str] = {
+    "@default": "**Directive: `@default <var> = <expr>`**\n\nDeclare an initial default story variable in the preamble.",
+    "@character": "**Directive: `@character <id> \"<Name>\" [key=value ...]`**\n\nRegister character display metadata and sprite defaults in the preamble.",
+    "@input": "**Directive: `@input <var> \"<Prompt>\" [default=...] [max_length=N]`**\n\nPrompt the player for text input into a variable.",
+    "@if": "**Directive: `@if <condition>`**\n\nBegin a conditional screenplay branch block.",
+    "@elif": "**Directive: `@elif <condition>`**\n\nConditional else-if branch inside an `@if` block.",
+    "@else": "**Directive: `@else`**\n\nFallback branch inside an `@if` block.",
+    "@end": "**Directive: `@end`**\n\nClose the enclosing `@if` block.",
+    "@include": "**Directive: `@include \"<path.es>\"`**\n\nInclude and inline another `.es` screenplay file.",
+    "@rollback": (
+        "**Directive: `@rollback <block|fix>`**\n\n"
+        "Control player rollback behavior at this point in a scene:\n"
+        "- `@rollback block`: Prevent rolling back past this guard.\n"
+        "- `@rollback fix`: Commit state and disallow rolling back past this checkpoint."
+    ),
+}
+ROLLBACK_MODE_DOCS: dict[str, str] = {
+    "block": "**Rollback Mode: `block`**\n\nBlocks the player from rolling back past this `@rollback block` boundary.",
+    "fix": "**Rollback Mode: `fix`**\n\nFixes/commits story state at this `@rollback fix` checkpoint, preventing rollback past it.",
+}
 
 HOOK_DOCS: dict[str, str] = {
     name: f"**Engine Hook: `~ {name}`**\n\n{summary}."
@@ -181,6 +205,10 @@ def compute_hover(
                 f"**Custom Hook: `~ {tok.value}`**\n\n{workspace.config.custom_hooks[tok.value] or 'Custom hook declared in `game.toml`.'}",
                 tok.range,
             )
+    if kind == "directive" and (doc_text := DIRECTIVE_DOCS.get(tok.value)):
+        return _md_hover(doc_text, tok.range)
+    if kind == "rollback_mode" and (doc_text := ROLLBACK_MODE_DOCS.get(tok.value)):
+        return _md_hover(doc_text, tok.range)
     if tok.value in FUNCTION_DOCS:
         return _md_hover(FUNCTION_DOCS[tok.value], tok.range)
     if (disk_path := resolve_span_asset(tok, workspace)) is not None:
@@ -252,15 +280,10 @@ def compute_references(
             sym.id if sym is not None else resolve_character_id(raw, workspace.characters)
         ) or raw.lower()
         return [
-            _loc(uri, s.range)
-            for uri, d in workspace.documents.items()
-            for s in d.spans
-            if (
-                s.kind == "speaker"
-                and (resolve_character_id(s.value, workspace.characters) or s.value.lower()) == cid
+            _loc(u, r)
+            for u, r in workspace.iter_character_reference_locations(
+                cid, include_declaration=include_declaration
             )
-            or (s.kind == "character_id" and include_declaration and s.value.lower() == cid)
-            or (s.kind == "hook_arg" and (s.metadata.get("character") or "").lower() == cid)
         ]
     if kind == "var" and sym is not None:
         locs = [_loc(u, r) for u, r in sym.mutations + sym.reads]
@@ -479,10 +502,7 @@ def compute_diagnostics(
                 )
             )
         for warn in val_result.warnings:
-            if warn.code == "W_UNRETURNED_CALL" and any(
-                any(s.kind == "return_keyword" for s in d.spans)
-                for d in workspace.documents.values()
-            ):
+            if warn.code == "W_UNRETURNED_CALL" and workspace.has_any_return():
                 continue
             if (
                 warn.code == "W_UNUSED_LABEL"
@@ -511,19 +531,16 @@ def compute_diagnostics(
                     [DiagnosticTag.Unnecessary] if is_unreach else None,
                 )
             )
-    norm_doc_uri = normalize_uri(doc.uri)
     for name, span in doc.scene_spans.items():
-        for other_uri, other_doc in workspace.documents.items():
-            if normalize_uri(other_uri) != norm_doc_uri and name in other_doc.scene_spans:
-                diagnostics.append(
-                    _diag(
-                        span.range,
-                        f"Duplicate scene label '{name}' already defined in '{other_uri}'",
-                        DiagnosticSeverity.Error,
-                        "eager-validator",
-                    )
+        if (other_uri := workspace.find_duplicate_scene(name, exclude_uri=doc.uri)) is not None:
+            diagnostics.append(
+                _diag(
+                    span.range,
+                    f"Duplicate scene label '{name}' already defined in '{other_uri}'",
+                    DiagnosticSeverity.Error,
+                    "eager-validator",
                 )
-                break
+            )
     if check_disk_assets and workspace.asset_dir.is_dir() and (doc.scene_graph or doc.ast_items):
         extra_chars = {
             cid: {"name": sym.name, "attrs": dict(sym.attrs)}
@@ -574,6 +591,7 @@ DIRECTIVES = [
     ("else", "@else", "Else branch block"),
     ("end", "@end", "End conditional block"),
     ("include", '@include "${1:path.es}"', "Include another .es screenplay file"),
+    ("rollback", "@rollback ${1|block,fix|}", "Control player rollback behavior (block or fix)"),
 ]
 INLINE_TAGS = [
     ("{p=...}", "{p=${1:0.5}}", "Pause typewriter effect"),
@@ -905,6 +923,16 @@ def compute_completions(
             )
         if re.match(r"^@character\s*$", stripped):
             return CompletionList(is_incomplete=False, items=[])
+        if m_rb := re.match(r"^@rollback\s+([a-zA-Z_]*)$", stripped):
+            typed_rb = m_rb.group(1).lower()
+            rb_items = [
+                _ci("block", CompletionItemKind.Keyword, "Block rolling back past this point"),
+                _ci("fix", CompletionItemKind.Keyword, "Commit state and fix rollback checkpoint"),
+            ]
+            return CompletionList(
+                is_incomplete=False,
+                items=[it for it in rb_items if not typed_rb or it.label.startswith(typed_rb)],
+            )
         return CompletionList(
             is_incomplete=False,
             items=[
@@ -1033,6 +1061,7 @@ KIND_TO_TOKEN_TYPE: dict[str, int] = {
     "hook_keyword": 5,
     "hook_arg": 6,
     "directive": 5,
+    "keyword": 5,
     "include_path": 6,
     "variable": 4,
     "set_op": 5,

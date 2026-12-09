@@ -456,6 +456,13 @@ def build_ast_tree(items: Sequence[ParsedItem]) -> tuple[ParsedItem, ...]:
         if not top[5]:
             top[1].append(IfBranch(top[2], tuple(top[4]), top[3]))
         if_item: ParsedIf = top[0]
+        if not is_closed and not if_item.expr_src:
+            target = _cur_target()
+            target.append(if_item)
+            for br in top[1]:
+                target.extend(br.body)
+            target.extend(top[6])
+            return
         _cur_target().append(
             IfBlockNode(
                 branches=tuple(top[1]),

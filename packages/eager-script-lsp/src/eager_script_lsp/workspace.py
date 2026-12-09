@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Iterator, MutableMapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -38,6 +38,7 @@ from pygls.uris import from_fs_path, to_fs_path
 __all__ = [
     "AssetIndex",
     "CharacterSymbol",
+    "DocumentSummary",
     "SceneSymbol",
     "ScriptDocument",
     "SymbolOccurrence",
@@ -344,10 +345,12 @@ class AssetIndex:
 
     def __init__(self) -> None:
         self.catalog = AssetCatalog()
+        self.asset_dir: Path | None = None
         self.backgrounds: list[str] = []
         self.images: list[str] = []
         self.audio: list[str] = []
         self.voice: list[str] = []
+        self.videos: list[str] = []
         self.characters: dict[str, set[str]] = defaultdict(set)
         self.raw_files: dict[str, Path] = {}
         self.file_paths: dict[str, Path] = {}
@@ -357,6 +360,7 @@ class AssetIndex:
         self.images.clear()
         self.audio.clear()
         self.voice.clear()
+        self.videos.clear()
         self.characters.clear()
         self.raw_files.clear()
         self.file_paths.clear()
@@ -364,15 +368,54 @@ class AssetIndex:
 
     def scan_assets(self, asset_dir: Path) -> None:
         self.clear()
+        self.asset_dir = asset_dir.resolve()
         self.catalog = AssetCatalog(asset_dir)
         inv = self.catalog.scan()
         self.backgrounds = list(inv.backgrounds)
         self.images = list(inv.images)
         self.audio = list(inv.audio)
         self.voice = list(inv.voice)
+        self.videos = list(inv.videos)
         self.raw_files = dict(inv.raw_files)
         self.file_paths = dict(inv.file_paths)
         self.characters = defaultdict(set, {k: set(v) for k, v in inv.characters.items()})
+
+    def invalidate_asset_files(self, paths: Iterable[Path]) -> set[str]:
+        """Selectively invalidate cached catalog and return affected asset identifier keys."""
+        keys: set[str] = set()
+        base = self.asset_dir or (self.catalog.asset_dir if self.catalog.asset_dir else None)
+        for p in paths:
+            resolved = p.resolve()
+            keys.add(resolved.stem.lower())
+            if base is not None and resolved.is_relative_to(base):
+                rel = resolved.relative_to(base)
+                rel_posix = rel.as_posix().lower()
+                rel_no_ext = rel.with_suffix("").as_posix().lower()
+                keys.add(rel_posix)
+                keys.add(rel_no_ext)
+                parts = rel.parts
+                if parts and parts[0].lower() in ("bg", "backgrounds", "images", "audio", "voice", "movies", "videos"):
+                    sub_no_ext = Path(*parts[1:]).with_suffix("").as_posix().lower() if len(parts) > 1 else ""
+                    if sub_no_ext:
+                        keys.add(sub_no_ext)
+                    if len(parts) > 2 and parts[0].lower() == "audio":
+                        keys.add(Path(*parts[2:]).with_suffix("").as_posix().lower())
+                if parts and parts[0].lower() == "characters":
+                    if len(parts) >= 3:
+                        cid = parts[1].lower()
+                        expr = Path(*parts[2:]).with_suffix("").as_posix().lower()
+                        keys.update((cid, expr, f"{cid}/{expr}"))
+                    elif len(parts) == 2:
+                        stem = Path(parts[1]).stem.lower()
+                        keys.add(stem)
+                        if "_" in stem:
+                            cid, expr = stem.split("_", 1)
+                            keys.update((cid, expr, f"{cid}/{expr}"))
+        if base is not None:
+            self.scan_assets(base)
+        else:
+            self.catalog.invalidate()
+        return keys
 
     def resolve_asset_path(
         self, kind: str | None, identifier: str, *, character: str = ""
@@ -385,24 +428,51 @@ class AssetIndex:
             return None
 
 
-@dataclass
-class _DocSymbols:
+@dataclass(slots=True)
+class DocumentSummary:
+    """Compact exported interface summary for closed/unmodified workspace files."""
+
+    uri: str
     labels: dict[str, SceneSymbol] = field(default_factory=dict)
     characters: dict[str, CharacterSymbol] = field(default_factory=dict)
     variables: dict[str, VariableSymbol] = field(default_factory=dict)
     references: dict[str, list[tuple[str, Range]]] = field(
         default_factory=lambda: defaultdict(list)
     )
+    char_refs: list[tuple[str, Range, bool]] = field(default_factory=list)
+    asset_refs: set[str] = field(default_factory=set)
+    include_targets: set[str] = field(default_factory=set)
+    scene_spans: dict[str, TokenSpan] = field(default_factory=dict)
+    has_return: bool = False
 
 
-def _extract_doc_symbols(uri: str, doc: ScriptDocument) -> _DocSymbols:
-    ds = _DocSymbols()
+def _asset_keys_for_occurrence(occ: SymbolOccurrence) -> set[str]:
+    val = occ.name.strip().lower()
+    if not val:
+        return set()
+    keys = {val}
+    if "/" in val:
+        keys.add(val.rsplit("/", 1)[-1])
+    if "." in val:
+        keys.add(val.rsplit(".", 1)[0])
+    if char := occ.metadata.get("character"):
+        cid = str(char).strip().lower()
+        if cid:
+            keys.add(cid)
+            keys.add(f"{cid}/{val}")
+    return keys
+
+
+def _extract_doc_summary(uri: str, doc: ScriptDocument) -> DocumentSummary:
+    ds = DocumentSummary(uri=uri, scene_spans=dict(doc.scene_spans))
     for item in doc.ast_items:
         if isinstance(item, ParsedCharacter):
             cid = item.id.lower()
             cs = ds.characters.setdefault(cid, CharacterSymbol(cid, item.name or cid))
             for k, v in item.attrs:
                 cs.attrs[k] = v
+                if k == "side_image" and v.strip():
+                    ds.asset_refs.add(v.strip().lower())
         elif isinstance(item, ParsedDefault):
             vs = ds.variables.setdefault(item.name, VariableSymbol(item.name))
             vs.default_val = item.expr_src
@@ -444,6 +514,7 @@ def _extract_doc_symbols(uri: str, doc: ScriptDocument) -> _DocSymbols:
                 cs.name = span.metadata["name"]
             for k, v in span.metadata.get("attrs", {}).items():
                 cs.attrs[k] = v
+            ds.char_refs.append((cid, span.range, True))
         elif span.kind == "speaker" or (span.kind == "hook_arg" and span.metadata.get("character")):
             cid = (span.metadata.get("character") or span.value).lower()
             cs = ds.characters.setdefault(cid, CharacterSymbol(cid, cid.title()))
@@ -451,6 +522,7 @@ def _extract_doc_symbols(uri: str, doc: ScriptDocument) -> _DocSymbols:
                 cs.dialogue_lines += 1
             if expr := span.metadata.get("expression"):
                 cs.expressions.add(expr)
+            ds.char_refs.append((cid, span.range, False))
         elif span.kind == "variable":
             vs = ds.variables.setdefault(span.value, VariableSymbol(span.value))
             role = span.metadata.get("role", "read")
@@ -467,6 +539,12 @@ def _extract_doc_symbols(uri: str, doc: ScriptDocument) -> _DocSymbols:
                 vs.mutations.append((uri, span.range))
             else:
                 vs.reads.append((uri, span.range))
+        elif span.kind == "return_keyword":
+            ds.has_return = True
+
+    for occ in doc.occurrences:
+        if occ.kind == "asset_ref":
+            ds.asset_refs.update(_asset_keys_for_occurrence(occ))
 
     if doc.scene_graph:
         for nid, node in doc.scene_graph.nodes.items():
@@ -478,14 +556,57 @@ def _extract_doc_symbols(uri: str, doc: ScriptDocument) -> _DocSymbols:
     return ds
 
 
+class _DocumentStoreView(MutableMapping[str, ScriptDocument]):
+    """Dict-like view over open buffers + lazily hydrated closed workspace files."""
+
+    def __init__(self, index: WorkspaceIndex) -> None:
+        self._index = index
+
+    def __getitem__(self, uri: str) -> ScriptDocument:
+        doc = self._index.get_document(uri)
+        if doc is None:
+            raise KeyError(uri)
+        return doc
+
+    def __setitem__(self, uri: str, doc: ScriptDocument) -> None:
+        norm = normalize_uri(uri)
+        self._index._register_open_document(norm, doc)
+
+    def __delitem__(self, uri: str) -> None:
+        norm = normalize_uri(uri)
+        if norm not in self._index._summaries and norm not in self._index._open_docs:
+            raise KeyError(uri)
+        self._index.remove_document(norm)
+
+    def __iter__(self) -> Iterator[str]:
+        seen: set[str] = set()
+        for u in list(self._index._summaries):
+            seen.add(u)
+            yield u
+        for u in list(self._index._open_docs):
+            if u not in seen:
+                yield u
+
+    def __len__(self) -> int:
+        return len(set(self._index._summaries) | set(self._index._open_docs))
+
+    def __contains__(self, uri: object) -> bool:
+        if not isinstance(uri, str):
+            return False
+        norm = normalize_uri(uri)
+        return norm in self._index._summaries or norm in self._index._open_docs
+
+
 class WorkspaceIndex:
     """Global index of scenes, characters, variables, and assets across all scripts."""
 
     def __init__(self, root_path: Path | None = None) -> None:
         self.root_path = root_path
         self.config: ProjectConfig = ProjectConfig()
-        self.documents: dict[str, ScriptDocument] = {}
-        self._doc_symbols: dict[str, _DocSymbols] = {}
+        self._open_docs: dict[str, ScriptDocument] = {}
+        self._summaries: dict[str, DocumentSummary] = {}
+        self._doc_symbols: dict[str, DocumentSummary] = self._summaries
+        self.documents: MutableMapping[str, ScriptDocument] = _DocumentStoreView(self)
         self.labels: dict[str, SceneSymbol] = {}
         self.characters: dict[str, CharacterSymbol] = {}
         self.variables: dict[str, VariableSymbol] = {}
@@ -494,6 +615,12 @@ class WorkspaceIndex:
         self._path_to_uri: dict[Path, str] = {}
         self._include_deps: dict[str, set[str]] = {}
         self._reverse_include_deps: dict[str, set[str]] = defaultdict(set)
+        self._doc_label_refs: dict[str, set[str]] = {}
+        self._reverse_label_refs: dict[str, set[str]] = defaultdict(set)
+        self._doc_var_refs: dict[str, set[str]] = {}
+        self._reverse_var_refs: dict[str, set[str]] = defaultdict(set)
+        self._doc_asset_refs: dict[str, set[str]] = {}
+        self._reverse_asset_refs: dict[str, set[str]] = defaultdict(set)
         self._resolved_doc_graphs: dict[str, SceneGraph] = {}
         self._doc_included_paths: dict[str, set[Path]] = {}
         self._doc_merge_errors: dict[str, list[str]] = {}
@@ -502,6 +629,16 @@ class WorkspaceIndex:
         self._merge_errors: list[str] = []
         self._merged_graph_dirty: bool = False
         self._refresh_config()
+
+    @property
+    def open_documents(self) -> dict[str, ScriptDocument]:
+        """Full parsed AST documents for actively open/edited editor buffers."""
+        return self._open_docs
+
+    @property
+    def summaries(self) -> dict[str, DocumentSummary]:
+        """Compact exported interface summaries for all indexed workspace files."""
+        return self._summaries
 
     @property
     def merged_graph(self) -> SceneGraph | None:
@@ -577,16 +714,21 @@ class WorkspaceIndex:
             if entry_file.is_relative_to(root_res) and entry_file in es_files:
                 es_files.remove(entry_file)
                 es_files.insert(0, entry_file)
+        scanned_docs: dict[str, ScriptDocument] = {}
         for es_file in es_files:
             try:
-                self.update_document(
-                    path_to_uri(es_file),
+                uri = path_to_uri(es_file)
+                doc = self.update_document(
+                    uri,
                     read_file(es_file) if read_file else es_file.read_text(encoding="utf-8"),
                     rebuild=False,
+                    is_open=False,
                 )
+                scanned_docs[normalize_uri(uri)] = doc
             except OSError:
                 pass
-        self._rebuild_index()
+        self.flush_graphs(doc_override=scanned_docs)
+        self._rebuild_symbols()
 
     def _extract_doc_include_uris(self, uri: str, doc: ScriptDocument) -> set[str]:
         doc_path = uri_to_path(uri).resolve()
@@ -609,7 +751,7 @@ class WorkspaceIndex:
             for dep in self._reverse_include_deps.get(cur, ()):
                 if dep not in visited:
                     queue.append(dep)
-        return {u for u in visited if u in self.documents}
+        return {u for u in visited if u in self._summaries or u in self._open_docs}
 
     def _update_include_edges(self, uri: str, doc: ScriptDocument) -> set[str]:
         for old_target in self._include_deps.pop(uri, ()):
@@ -620,62 +762,147 @@ class WorkspaceIndex:
             self._reverse_include_deps[target].add(uri)
         return self._collect_dependents(uri)
 
+    def _clear_reverse_refs(self, uri: str) -> None:
+        for lid in self._doc_label_refs.pop(uri, ()):
+            self._reverse_label_refs[lid].discard(uri)
+        for vid in self._doc_var_refs.pop(uri, ()):
+            self._reverse_var_refs[vid].discard(uri)
+        for aid in self._doc_asset_refs.pop(uri, ()):
+            self._reverse_asset_refs[aid].discard(uri)
+
+    def _update_reverse_refs(self, uri: str, summary: DocumentSummary) -> None:
+        self._clear_reverse_refs(uri)
+        lrefs = set(summary.labels.keys()) | set(summary.references.keys())
+        vrefs = set(summary.variables.keys())
+        arefs = set(summary.asset_refs)
+        self._doc_label_refs[uri] = lrefs
+        self._doc_var_refs[uri] = vrefs
+        self._doc_asset_refs[uri] = arefs
+        for lid in lrefs:
+            self._reverse_label_refs[lid].add(uri)
+        for vid in vrefs:
+            self._reverse_var_refs[vid].add(uri)
+        for aid in arefs:
+            self._reverse_asset_refs[aid].add(uri)
+
+    def _register_open_document(self, norm: str, doc: ScriptDocument) -> None:
+        self._open_docs[norm] = doc
+        summary = _extract_doc_summary(norm, doc)
+        summary.include_targets = self._extract_doc_include_uris(norm, doc)
+        self._summaries[norm] = summary
+        self._path_to_uri[uri_to_path(norm).resolve()] = norm
+        self._update_reverse_refs(norm, summary)
+
+    def dependent_uris_for_labels(self, labels: Iterable[str]) -> set[str]:
+        out: set[str] = set()
+        for lid in labels:
+            out.update(self._reverse_label_refs.get(lid, ()))
+        return out
+
+    def dependent_uris_for_variables(self, variables: Iterable[str]) -> set[str]:
+        out: set[str] = set()
+        for vid in variables:
+            out.update(self._reverse_var_refs.get(vid, ()))
+        return out
+
+    def dependent_uris_for_assets(self, asset_ids: Iterable[str]) -> set[str]:
+        out: set[str] = set()
+        for aid in asset_ids:
+            out.update(self._reverse_asset_refs.get(aid.lower(), ()))
+        return out
+
     def update_document(
-        self, uri: str, text: str, *, rebuild: bool = True, rebuild_graphs: bool = True
+        self,
+        uri: str,
+        text: str,
+        *,
+        rebuild: bool = True,
+        rebuild_graphs: bool = True,
+        is_open: bool = True,
     ) -> ScriptDocument:
         norm = normalize_uri(uri)
         if self._is_excluded_uri(norm):
-            return self.documents.get(norm, ScriptDocument(norm, text))
+            return self._open_docs.get(norm, ScriptDocument(norm, text))
         doc = ScriptDocument(norm, text)
-        self.documents[norm] = doc
-        self._doc_symbols[norm] = _extract_doc_symbols(norm, doc)
+        if is_open:
+            self._open_docs[norm] = doc
+        else:
+            self._open_docs.pop(norm, None)
+        summary = _extract_doc_summary(norm, doc)
+        summary.include_targets = self._extract_doc_include_uris(norm, doc)
+        self._summaries[norm] = summary
         self._path_to_uri[uri_to_path(norm).resolve()] = norm
+        self._update_reverse_refs(norm, summary)
         affected = self._update_include_edges(norm, doc)
         self._graph_dirty.update(affected)
         self._merged_graph_dirty = True
         if rebuild:
             if rebuild_graphs:
-                self.flush_graphs()
+                self.flush_graphs(doc_override={norm: doc} if not is_open else None)
             self._rebuild_symbols()
         return doc
+
+    def close_document(self, uri: str, disk_text: str | None = None) -> None:
+        """Demote an open document to a lean summary on close, or remove if deleted."""
+        norm = normalize_uri(uri)
+        self._open_docs.pop(norm, None)
+        if disk_text is not None:
+            self.update_document(norm, disk_text, rebuild=True, is_open=False)
+        else:
+            self.remove_document(norm)
 
     def remove_document(self, uri: str) -> None:
         norm = normalize_uri(uri)
         affected = self._collect_dependents(norm)
-        self.documents.pop(norm, None)
-        self._doc_symbols.pop(norm, None)
+        self._open_docs.pop(norm, None)
+        self._summaries.pop(norm, None)
         self._resolved_doc_graphs.pop(norm, None)
         self._doc_included_paths.pop(norm, None)
         self._doc_merge_errors.pop(norm, None)
         self._graph_dirty.discard(norm)
         self._path_to_uri.pop(uri_to_path(norm).resolve(), None)
+        self._clear_reverse_refs(norm)
         for old_target in self._include_deps.pop(norm, ()):
             self._reverse_include_deps[old_target].discard(norm)
         self._reverse_include_deps.pop(norm, None)
-        self._graph_dirty.update(u for u in affected if u != norm and u in self.documents)
+        self._graph_dirty.update(
+            u for u in affected if u != norm and (u in self._summaries or u in self._open_docs)
+        )
         self._merged_graph_dirty = True
         self.flush_graphs()
         self._rebuild_symbols()
 
     def get_document(self, uri: str) -> ScriptDocument | None:
-        return self.documents.get(normalize_uri(uri))
+        norm = normalize_uri(uri)
+        if (open_doc := self._open_docs.get(norm)) is not None:
+            return open_doc
+        if norm in self._summaries:
+            path = uri_to_path(norm)
+            if path.is_file():
+                try:
+                    return ScriptDocument(norm, path.read_text(encoding="utf-8"))
+                except (OSError, UnicodeDecodeError):
+                    return None
+        return None
 
-    def flush_graphs(self) -> None:
+    def flush_graphs(self, *, doc_override: dict[str, ScriptDocument] | None = None) -> None:
         if not self._graph_dirty and not self._merged_graph_dirty:
             return
         root_dir = self.root_path.resolve() if self.root_path is not None else None
+        overrides = doc_override or {}
 
         def _get_ast(path: Path) -> Sequence[ParsedItem]:
             resolved = path.resolve()
             if (u := self._path_to_uri.get(resolved)) is not None and (
-                d := self.documents.get(u)
+                d := overrides.get(u) or self._open_docs.get(u)
             ) is not None:
                 return d.ast_items
             return parse(resolved.read_text(encoding="utf-8"), recovery=True)
 
         for uri in list(self._graph_dirty):
             self._graph_dirty.discard(uri)
-            if (doc := self.documents.get(uri)) is None:
+            doc = overrides.get(uri) or self.get_document(uri)
+            if doc is None:
                 continue
             self._doc_merge_errors[uri] = []
             doc_inc: set[Path] = set()
@@ -701,8 +928,9 @@ class WorkspaceIndex:
             else:
                 self._resolved_doc_graphs.pop(uri, None)
 
+        all_uris = list(self._summaries)
         self._merge_errors = [
-            err for uri in self.documents for err in self._doc_merge_errors.get(uri, ())
+            err for uri in all_uris for err in self._doc_merge_errors.get(uri, ())
         ]
         included_paths: set[Path] = set()
         for inc_set in self._doc_included_paths.values():
@@ -710,7 +938,7 @@ class WorkspaceIndex:
 
         valid_graphs = [
             self._resolved_doc_graphs[uri]
-            for uri in self.documents
+            for uri in all_uris
             if uri_to_path(uri).resolve() not in included_paths
             and uri in self._resolved_doc_graphs
         ]
@@ -737,10 +965,7 @@ class WorkspaceIndex:
         self.variables.clear()
         self.references.clear()
 
-        for uri, doc in self.documents.items():
-            if (ds := self._doc_symbols.get(uri)) is None:
-                ds = _extract_doc_symbols(uri, doc)
-                self._doc_symbols[uri] = ds
+        for uri, ds in list(self._summaries.items()):
             for lid, lsym in ds.labels.items():
                 self.labels[lid] = SceneSymbol(
                     lsym.id,
@@ -771,8 +996,7 @@ class WorkspaceIndex:
                     vs.uri, vs.range = dvs.uri, dvs.range
                 vs.mutations.extend(dvs.mutations)
                 vs.reads.extend(dvs.reads)
-        for uri in self.documents:
-            ds = self._doc_symbols[uri]
+        for ds in list(self._summaries.values()):
             for cid, dcs in ds.characters.items():
                 if dcs.is_defined:
                     continue
@@ -797,6 +1021,104 @@ class WorkspaceIndex:
             for tgt in lsym.successors:
                 if dst := self.labels.get(tgt):
                     dst.predecessors.add(lid)
+
+    def has_any_return(self) -> bool:
+        return any(ds.has_return for ds in self._summaries.values())
+
+    def find_duplicate_scene(self, scene_id: str, *, exclude_uri: str) -> str | None:
+        norm_excl = normalize_uri(exclude_uri)
+        for other_uri, ds in self._summaries.items():
+            if other_uri != norm_excl and scene_id in ds.scene_spans:
+                return other_uri
+        return None
+
+    def iter_character_reference_locations(
+        self, cid: str, *, include_declaration: bool = True
+    ) -> list[tuple[str, Range]]:
+        from eager.core.types import resolve_character_id
+
+        locs: list[tuple[str, Range]] = []
+        for uri, ds in self._summaries.items():
+            for raw_cid, rng, is_decl in ds.char_refs:
+                if is_decl and not include_declaration:
+                    continue
+                resolved = raw_cid if is_decl else (resolve_character_id(raw_cid, self.characters) or raw_cid)
+                if resolved == cid:
+                    locs.append((uri, rng))
+        return locs
+
+    def invalidate_watched_files(self, changes: Sequence[Any]) -> set[str]:
+        """Selectively invalidate caches and return only dependent script URIs."""
+        affected: set[str] = set()
+        asset_paths: list[Path] = []
+        script_changed = False
+        config_changed = False
+        asset_root = self.asset_dir.resolve() if self.root_path is not None else None
+
+        for ev in changes:
+            ev_uri = getattr(ev, "uri", None)
+            if not ev_uri:
+                continue
+            ev_type = getattr(ev, "type", 2)
+            change_val = int(getattr(ev_type, "value", ev_type))
+            p = uri_to_path(ev_uri).resolve()
+
+            if p.name == "game.toml" and (
+                self.root_path is None or p == (self.root_path / "game.toml").resolve()
+            ):
+                config_changed = True
+                continue
+            if asset_root is not None and p.is_relative_to(asset_root):
+                asset_paths.append(p)
+                continue
+            if p.suffix.lower() != ".es":
+                continue
+
+            norm = normalize_uri(ev_uri)
+            if self._is_excluded_uri(norm):
+                continue
+
+            if change_val == 3:  # Deleted
+                old_summary = self._summaries.get(norm)
+                affected.update(self._collect_dependents(norm))
+                if old_summary is not None:
+                    affected.update(self.dependent_uris_for_labels(old_summary.labels.keys()))
+                    affected.update(self.dependent_uris_for_variables(old_summary.variables.keys()))
+                self.remove_document(norm)
+                affected.discard(norm)
+                script_changed = True
+            else:  # Created (1) or Changed (2)
+                if norm not in self._open_docs and p.is_file():
+                    try:
+                        text = p.read_text(encoding="utf-8")
+                        old_summary = self._summaries.get(norm)
+                        self.update_document(norm, text, rebuild=False, is_open=False)
+                        new_summary = self._summaries.get(norm)
+                        affected.update(self._collect_dependents(norm))
+                        labels = set(old_summary.labels if old_summary else ()) | set(
+                            new_summary.labels if new_summary else ()
+                        )
+                        vars_ = set(old_summary.variables if old_summary else ()) | set(
+                            new_summary.variables if new_summary else ()
+                        )
+                        affected.update(self.dependent_uris_for_labels(labels))
+                        affected.update(self.dependent_uris_for_variables(vars_))
+                        script_changed = True
+                    except (OSError, UnicodeDecodeError):
+                        pass
+                elif norm in self._open_docs:
+                    affected.update(self._collect_dependents(norm))
+
+        if config_changed:
+            if self.root_path and (toml := self.root_path / "game.toml").is_file():
+                self.config = ProjectConfig.load(toml)
+            affected.update(self._open_docs.keys())
+        if asset_paths:
+            asset_keys = self.asset_index.invalidate_asset_files(asset_paths)
+            affected.update(self.dependent_uris_for_assets(asset_keys))
+        if script_changed:
+            self._rebuild_index()
+        return affected
 
     def get_scene(self, scene_id: str) -> SceneSymbol | None:
         return self.labels.get(scene_id)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import shlex
+import re
 from dataclasses import dataclass, field
 from typing import TypeVar
 
@@ -16,10 +16,121 @@ __all__ = [
     "HookKwargSpec",
     "HookParamSpec",
     "HookSpec",
+    "extract_hook_interpolations",
+    "has_interpolation",
     "parse_hook_args",
     "parse_hook_invocation",
     "validate_hook_args",
 ]
+_VAR_INTERP_RE = re.compile(r"\[[A-Za-z_][A-Za-z0-9_.]*\]")
+
+
+def extract_hook_interpolations(raw: str) -> list[str]:
+    """Extract balanced ``{expr}`` interpolation substrings from a hook string."""
+    exprs: list[str] = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        if raw[i] == "{" and (i == 0 or raw[i - 1] != "\\"):
+            depth = 1
+            j = i + 1
+            quote: str | None = None
+            while j < n and depth > 0:
+                ch = raw[j]
+                if quote is not None:
+                    if ch == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if ch == quote:
+                        quote = None
+                elif ch in ('"', "'"):
+                    quote = ch
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        inner = raw[i + 1 : j].strip()
+                        if inner:
+                            exprs.append(inner)
+                        break
+                j += 1
+            i = j + 1
+            continue
+        i += 1
+    return exprs
+
+
+def has_interpolation(value: str) -> bool:
+    """Return True if *value* contains ``{expr}`` or ``[var]`` dynamic interpolation."""
+    return bool(extract_hook_interpolations(value) or _VAR_INTERP_RE.search(value))
+
+
+def _split_hook_tokens(raw_args: str) -> list[str]:
+    """Split hook arguments preserving quoted substrings and balanced ``{expr}`` blocks."""
+    tokens: list[str] = []
+    buf: list[str] = []
+    in_token = False
+    quote: str | None = None
+    brace_depth = 0
+    brace_quote: str | None = None
+    i = 0
+    n = len(raw_args)
+    while i < n:
+        ch = raw_args[i]
+        if quote is not None:
+            if ch == "\\" and i + 1 < n and raw_args[i + 1] in (quote, "\\"):
+                buf.append(raw_args[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            else:
+                buf.append(ch)
+            i += 1
+            continue
+        if brace_depth > 0:
+            buf.append(ch)
+            if brace_quote is not None:
+                if ch == "\\" and i + 1 < n:
+                    buf.append(raw_args[i + 1])
+                    i += 2
+                    continue
+                if ch == brace_quote:
+                    brace_quote = None
+            elif ch in ('"', "'"):
+                brace_quote = ch
+            elif ch == "{":
+                brace_depth += 1
+            elif ch == "}":
+                brace_depth -= 1
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            in_token = True
+            i += 1
+            continue
+        if ch == "{":
+            brace_depth = 1
+            brace_quote = None
+            in_token = True
+            buf.append(ch)
+            i += 1
+            continue
+        if ch.isspace():
+            if in_token:
+                tokens.append("".join(buf))
+                buf.clear()
+                in_token = False
+            i += 1
+            continue
+        in_token = True
+        buf.append(ch)
+        i += 1
+    if in_token:
+        tokens.append("".join(buf))
+    return tokens
 _T = TypeVar("_T", int, float)
 VALID_TRANSITIONS: frozenset[str] = frozenset(
     {
@@ -102,10 +213,7 @@ def parse_hook_args(raw_args: str, *, parse_contextual: bool = True) -> HookArgs
     """Parse a raw screenplay hook argument string into a structured HookArgs object."""
     if not raw_args or not raw_args.strip():
         return HookArgs(raw=raw_args)
-    try:
-        tokens = shlex.split(raw_args)
-    except ValueError:
-        tokens = raw_args.strip().split()
+    tokens = _split_hook_tokens(raw_args)
     positional: list[str] = []
     ctx: dict[str, str | None] = {"at": None, "with": None, "to": None}
     kwargs: dict[str, str] = {}
@@ -459,6 +567,8 @@ def validate_hook_args(hook_name: str, args: HookArgs) -> list[str]:
     for k, v in args.kwargs.items():
         if (kspec := spec.kwargs_spec.get(k)) is None:
             continue
+        if has_interpolation(v):
+            continue
         kind = kspec.kind
         if kind == "float":
             try:
@@ -490,6 +600,7 @@ def validate_hook_args(hook_name: str, args: HookArgs) -> list[str]:
     if (
         args.with_ is not None
         and "with" in spec.contextual
+        and not has_interpolation(args.with_)
         and args.with_.strip().lower() not in VALID_TRANSITIONS
     ):
         errors.append(f"Hook '{hook_name}': unknown transition '{args.with_}'")

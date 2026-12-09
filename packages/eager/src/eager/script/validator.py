@@ -58,7 +58,11 @@ def validate(
     warn_unknown_hooks: bool = False,
 ) -> ValidationResult:
     """Validate a parsed screenplay AST for broken links, duplicate labels, and issues."""
-    from eager.core.hooks import BUILTIN_HOOK_NAMES, validate_hook_args
+    from eager.core.hooks import (
+        BUILTIN_HOOK_NAMES,
+        extract_hook_interpolations,
+        validate_hook_args,
+    )
     from eager.script.ast import (
         EagerScriptError,
         IfBlockNode,
@@ -174,7 +178,8 @@ def validate(
                 branch_term = None if is_inline else term_info
                 for idx, branch in enumerate(item.branches):
                     ctx = "condition" if is_inline else ("@if" if idx == 0 else "@elif")
-                    _check_expr(branch.condition, branch.line_number, ctx)
+                    if branch.condition:
+                        _check_expr(branch.condition, branch.line_number, ctx)
                     _validate_block(branch.body, is_inline=is_inline, initial_term=branch_term)
                 for bad in item.malformed_clauses:
                     if isinstance(bad, ParsedElif):
@@ -187,6 +192,11 @@ def validate(
                         _err("Multiple @else clauses in single @if block", bad.line_number)
                 if item.else_body:
                     _validate_block(item.else_body, is_inline=is_inline, initial_term=branch_term)
+                continue
+
+            if isinstance(item, ParsedChoiceSet) and not any(
+                o.target is not None or o.body for o in item.options
+            ):
                 continue
 
             if (
@@ -208,12 +218,14 @@ def validate(
                 )
 
             if isinstance(item, ParsedJump):
-                references.append((item.target, item.line_number, "jump"))
+                if item.target:
+                    references.append((item.target, item.line_number, "jump"))
                 term_info = ("jump", item.line_number)
             elif isinstance(item, ParsedCall):
                 has_call = True
                 first_call_line = first_call_line or item.line_number
-                references.append((item.target, item.line_number, "call"))
+                if item.target:
+                    references.append((item.target, item.line_number, "call"))
             elif isinstance(item, ParsedReturn):
                 has_return = True
                 term_info = ("return ('<<')", item.line_number)
@@ -221,14 +233,26 @@ def validate(
                 cmd = item.command or (
                     item.hook_name.strip().split(None, 1)[0] if item.hook_name.strip() else ""
                 )
-                if warn_unknown_hooks and cmd and "[" not in cmd and cmd not in allowed_hooks:
+                if (
+                    warn_unknown_hooks
+                    and cmd
+                    and "[" not in cmd
+                    and "{" not in cmd
+                    and cmd not in allowed_hooks
+                ):
                     _warn(
                         f"Unknown hook '{cmd}' (declare custom hooks under [extensions] in game.toml)",
                         item.line_number,
                     )
-                if item.parsed_args is not None and "[" not in item.hook_name:
+                if item.parsed_args is not None:
                     for msg in validate_hook_args(cmd, item.parsed_args):
                         _warn(msg, item.line_number, code="W_INVALID_HOOK_ARG")
+                for inner_expr in extract_hook_interpolations(item.hook_name):
+                    _check_expr(
+                        inner_expr,
+                        item.line_number,
+                        f"hook '{cmd or 'dynamic'}' interpolation",
+                    )
             elif isinstance(item, ParsedChoiceSet):
                 for opt in item.options:
                     if opt.target is not None:
@@ -247,9 +271,11 @@ def validate(
             elif isinstance(item, ParsedSet):
                 if (target_err := _validate_set_target(item.target, item.line_number)) is not None:
                     errors.append(target_err)
-                _check_expr(item.expr_src, item.line_number, "set statement")
+                if item.expr_src:
+                    _check_expr(item.expr_src, item.line_number, "set statement")
             elif isinstance(item, ParsedDefault):
-                _check_expr(item.expr_src, item.line_number, "@default")
+                if item.expr_src:
+                    _check_expr(item.expr_src, item.line_number, "@default")
 
     _validate_block(items, is_inline=False)
     for target, line_num, ref_type in references:

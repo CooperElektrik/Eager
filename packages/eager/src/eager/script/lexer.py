@@ -61,6 +61,7 @@ class TokenKind(str, Enum):
     BLANK = "BLANK"
     COMMENT = "COMMENT"
     LINE = "LINE"
+    ERROR = "ERROR"
     EOF = "EOF"
 
 
@@ -78,6 +79,7 @@ class LexToken:
     comment: str | None = None
     comment_col: int | None = None
     raw_len: int = 0
+    error_code: str = ""
 
 
 class ScreenplayLexer:
@@ -136,6 +138,21 @@ class ScreenplayLexer:
                     indent_stack.pop()
                     tokens.append(
                         LexToken(TokenKind.DEDENT, idx, 0, start_col, "", indent_stack[-1])
+                    )
+                if indent != indent_stack[-1]:
+                    expected = indent_stack[-1]
+                    tokens.append(
+                        LexToken(
+                            TokenKind.ERROR,
+                            idx,
+                            0,
+                            end_col,
+                            f"E_UNALIGNED_DEDENT: Unaligned dedent to column {indent} (expected indent {expected})",
+                            indent,
+                            content_line=content_line,
+                            raw_len=raw_len,
+                            error_code="E_UNALIGNED_DEDENT",
+                        )
                     )
 
             tokens.append(

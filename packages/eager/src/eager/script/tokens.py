@@ -208,18 +208,119 @@ def emit_expression_spans(spans: list[TokenSpan], line_idx: int, expr_str: str, 
             _add(spans, "variable", line_idx, i_start, i_end, ident, {"role": "read"})
 
 
+def _tokenize_hook_with_spans(text: str, base_offset: int) -> list[tuple[str, int, int]]:
+    """Tokenize hook text preserving quotes and balanced ``{expr}`` blocks with offsets."""
+    results: list[tuple[str, int, int]] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        while i < n and text[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        start = i
+        if text[i] in ('"', "'"):
+            q = text[i]
+            i += 1
+            val_start = i
+            while i < n and (text[i] != q or text[i - 1] == "\\"):
+                i += 1
+            val = text[val_start:i]
+            if i < n and text[i] == q:
+                i += 1
+            results.append((val, base_offset + start, base_offset + i))
+            continue
+        brace_depth = 0
+        quote: str | None = None
+        while i < n:
+            ch = text[i]
+            if quote is not None:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = None
+            elif brace_depth > 0:
+                if ch in ('"', "'"):
+                    quote = ch
+                elif ch == "{":
+                    brace_depth += 1
+                elif ch == "}":
+                    brace_depth -= 1
+            elif ch == "{":
+                brace_depth = 1
+            elif ch in ('"', "'") and "=" in text[start:i]:
+                quote = ch
+            elif ch.isspace():
+                break
+            i += 1
+        results.append((text[start:i], base_offset + start, base_offset + i))
+    return results
+
+
+def _emit_hook_interpolations(
+    spans: list[TokenSpan], line_idx: int, content_line: str, hook_offset: int
+) -> None:
+    """Emit expression and variable spans for ``{expr}`` and ``[var]`` inside hook text."""
+    segment = content_line[hook_offset:]
+    i = 0
+    n = len(segment)
+    occupied: list[tuple[int, int]] = []
+    while i < n:
+        if segment[i] == "{" and (i == 0 or segment[i - 1] != "\\"):
+            depth = 1
+            j = i + 1
+            quote: str | None = None
+            while j < n and depth > 0:
+                ch = segment[j]
+                if quote is not None:
+                    if ch == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if ch == quote:
+                        quote = None
+                elif ch in ('"', "'"):
+                    quote = ch
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        inner = segment[i + 1 : j]
+                        if inner.strip():
+                            emit_expression_spans(spans, line_idx, inner, hook_offset + i + 1)
+                        occupied.append((i, j + 1))
+                        break
+                j += 1
+            i = j + 1
+            continue
+        i += 1
+
+    for m in _VAR_INTERPOLATION_PATTERN.finditer(segment):
+        ms, me = m.start(), m.end()
+        if any(os <= ms and me <= oe for os, oe in occupied):
+            continue
+        _add(
+            spans,
+            "variable",
+            line_idx,
+            hook_offset + m.start(1),
+            hook_offset + m.end(1),
+            m.group(1),
+            {"role": "read"},
+        )
+
+
 def emit_hook_spans(
     spans: list[TokenSpan], line_idx: int, content_line: str, hook_offset: int
 ) -> None:
     """Emit TokenSpans for a hook invocation and its positional/keyword arguments."""
-    raw = [
-        (m.group(1) or m.group(2) or m.group(3), hook_offset + m.start(), hook_offset + m.end())
-        for m in _TOKEN_PATTERN.finditer(content_line[hook_offset:])
-    ]
+    raw = _tokenize_hook_with_spans(content_line[hook_offset:], hook_offset)
     if not raw:
         return
     hook, h_s, h_e = raw[0]
-    _add(spans, "hook_name", line_idx, h_s, h_e, hook)
+    if "{" not in hook and "[" not in hook:
+        _add(spans, "hook_name", line_idx, h_s, h_e, hook)
     args = raw[1:]
     spec = HOOK_SCHEMA.get(hook.lower())
 
@@ -229,7 +330,7 @@ def emit_hook_spans(
         ("stop_", "pause_", "resume_", "volume_")
     ):
         for tok, t_s, t_e in args:
-            if "=" not in tok:
+            if "=" not in tok and "{" not in tok and "[" not in tok:
                 _add(spans, "hook_arg", line_idx, t_s, t_e, tok)
     elif spec is not None and spec.positional_params:
         pos_args = [
@@ -242,6 +343,8 @@ def emit_hook_spans(
             if idx >= len(pos_args):
                 break
             tok, t_s, t_e = pos_args[idx]
+            if "{" in tok or "[" in tok:
+                continue
             if pspec.kind == "character":
                 char_name = tok.lower()
                 _add(spans, "hook_arg", line_idx, t_s, t_e, tok, {"character": char_name})
@@ -271,6 +374,8 @@ def emit_hook_spans(
                 v,
             )
 
+    _emit_hook_interpolations(spans, line_idx, content_line, hook_offset)
+
 
 def _emit_audio_hook_spans(
     spans: list[TokenSpan], line_idx: int, hook: str, args: list[tuple[str, int, int]]
@@ -282,26 +387,28 @@ def _emit_audio_hook_spans(
         f_tok, f_s, f_e = args[0]
         is_chan = (not is_short) and f_tok in _AUDIO_CHANNELS
         if is_chan and len(args) > 1 and "=" not in args[1][0]:
-            _add(
-                spans,
-                "hook_arg",
-                line_idx,
-                args[1][1],
-                args[1][2],
-                args[1][0],
-                {"asset_kind": "audio", "channel": f_tok},
-            )
+            if "{" not in args[1][0] and "[" not in args[1][0]:
+                _add(
+                    spans,
+                    "hook_arg",
+                    line_idx,
+                    args[1][1],
+                    args[1][2],
+                    args[1][0],
+                    {"asset_kind": "audio", "channel": f_tok},
+                )
             emitted = True
         elif not is_chan and "=" not in f_tok:
-            _add(
-                spans,
-                "hook_arg",
-                line_idx,
-                f_s,
-                f_e,
-                f_tok,
-                {"asset_kind": "audio", "channel": chan_def},
-            )
+            if "{" not in f_tok and "[" not in f_tok:
+                _add(
+                    spans,
+                    "hook_arg",
+                    line_idx,
+                    f_s,
+                    f_e,
+                    f_tok,
+                    {"asset_kind": "audio", "channel": chan_def},
+                )
             emitted = True
     if not emitted:
         chan_val = next(
@@ -438,6 +545,16 @@ def _emit_text_marker_spans(
 def _emit_set_spans(spans: list[TokenSpan], line_0: int, clean: str, start_col: int) -> None:
     _add(spans, "variable_set_marker", line_0, start_col, start_col + 1, "$")
     if not (m := SET_PATTERN.match(clean)):
+        if pm := re.match(r"^\$\s*([A-Za-z_][A-Za-z0-9_\.]*)", clean):
+            _add(
+                spans,
+                "variable",
+                line_0,
+                start_col + pm.start(1),
+                start_col + pm.end(1),
+                pm.group(1),
+                {"role": "mutation"},
+            )
         return
     t_c, op_c, e_c = m.group(1).strip(), m.group(2).strip(), m.group(3).strip()
     _add(
@@ -499,9 +616,9 @@ def _emit_directive_spans(
 ) -> None:
     directive = clean.split(None, 1)[0]
     if directive == "@default":
+        _add(spans, "directive", line_0, start_col, start_col + 8, "@default")
         if m := DEFAULT_PATTERN.match(clean):
             vn, ec = m.group(1).strip(), m.group(2).strip()
-            _add(spans, "directive", line_0, start_col, start_col + 8, "@default")
             _add(
                 spans,
                 "variable",
@@ -516,13 +633,16 @@ def _emit_directive_spans(
             emit_expression_spans(spans, line_0, ec, e_s)
         return
     if directive == "@character":
-        _emit_character_spans(spans, line_0, clean, start_col)
+        if CHARACTER_PATTERN.match(clean):
+            _emit_character_spans(spans, line_0, clean, start_col)
+        else:
+            _add(spans, "directive", line_0, start_col, start_col + 10, "@character")
         return
     if directive == "@input":
+        _add(spans, "directive", line_0, start_col, start_col + 6, "@input")
         if m := INPUT_PATTERN.match(clean):
             vn, _prompt, rest = m.groups()
             default_val, _ = parse_input_options(rest)
-            _add(spans, "directive", line_0, start_col, start_col + 6, "@input")
             _add(
                 spans,
                 "variable",
@@ -534,29 +654,27 @@ def _emit_directive_spans(
             )
         return
     if directive in ("@if", "@elif"):
+        _add(spans, "directive", line_0, start_col, start_col + len(directive), directive)
         pat = IF_PATTERN if directive == "@if" else ELIF_PATTERN
         if (m := pat.match(clean)) and (ec := m.group(1).strip()):
-            _add(spans, "directive", line_0, start_col, start_col + len(directive), directive)
             e_s = start_col + m.start(1)
             _add(spans, "expr", line_0, e_s, start_col + m.end(1), ec)
             emit_expression_spans(spans, line_0, ec, e_s)
         return
     if directive in ("@else", "@end"):
-        pat = ELSE_PATTERN if directive == "@else" else END_PATTERN
-        if pat.match(clean):
-            _add(spans, "directive", line_0, start_col, start_col + len(directive), directive)
+        _add(spans, "directive", line_0, start_col, start_col + len(directive), directive)
         return
     if directive == "@include":
+        _add(spans, "directive", line_0, start_col, start_col + 8, "@include")
         if m := INCLUDE_PATTERN.match(clean):
             pg = 1 if m.group(1) is not None else 2
             ip = m.group(pg)
-            _add(spans, "directive", line_0, start_col, start_col + 8, "@include")
             _add(spans, "include_path", line_0, start_col + m.start(pg), start_col + m.end(pg), ip)
         return
     if directive == "@rollback":
+        _add(spans, "directive", line_0, start_col, start_col + 9, "@rollback")
         if m := ROLLBACK_PATTERN.match(clean):
             mode = m.group(1)
-            _add(spans, "directive", line_0, start_col, start_col + 9, "@rollback")
             _add(spans, "keyword", line_0, start_col + m.start(1), start_col + m.end(1), mode)
         return
     _add(spans, "directive", line_0, start_col, start_col + len(clean), clean)
@@ -654,6 +772,8 @@ __all__ = [
     "END_PATTERN",
     "IF_PATTERN",
     "INCLUDE_PATTERN",
+    "INPUT_PATTERN",
+    "ROLLBACK_PATTERN",
     "SET_PATTERN",
     "SPEAKER_PATTERN",
     "ParseResult",
