@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
-from eager.backends.types import RenderItem
+from eager.backends.types import Frame, RenderItem
 from eager.core.types import BLACK, WHITE, Color
 
 __all__ = ["NullRenderer"]
@@ -140,6 +140,53 @@ class NullRenderer:
             "image",
             asset_id=asset_id, x=float(x), y=float(y), width=float(width), height=float(height),
             tint=tint.to_hex(), anchor_x=anchor_x, anchor_y=anchor_y,
+        )
+
+    def draw_frame(
+        self,
+        frame: Frame | str,
+        x: float = 0.0,
+        y: float = 0.0,
+        width: float = 0.0,
+        height: float = 0.0,
+        *,
+        left: float = 0.0,
+        right: float = 0.0,
+        top: float = 0.0,
+        bottom: float = 0.0,
+        tint: Color = WHITE,
+        oversample: float = 1.0,
+    ) -> None:
+        f = (
+            frame
+            if isinstance(frame, Frame)
+            else Frame(
+                asset_id=frame,
+                x=x,
+                y=y,
+                width=width,
+                height=height,
+                left=left,
+                right=right,
+                top=top,
+                bottom=bottom,
+                tint=tint,
+                oversample=oversample,
+            )
+        )
+        self._record(
+            "frame",
+            asset_id=f.asset_id,
+            x=float(f.x),
+            y=float(f.y),
+            width=float(f.width),
+            height=float(f.height),
+            left=float(f.left),
+            right=float(f.right),
+            top=float(f.top),
+            bottom=float(f.bottom),
+            tint=f.tint.to_hex(),
+            oversample=float(f.oversample),
         )
 
     def measure_text(

@@ -15,26 +15,145 @@ try:
     import pyglet
     from pyglet.graphics import Batch, Group
     from pyglet.image.codecs import ImageDecodeException
+    from pyglet.math import Mat4
     from pyglet.shapes import Box, Rectangle
     from pyglet.text import Label
     from pyglet.window import Window
+
+    pyglet.options.text_antialiasing = True
 except ImportError as err:
     msg = (
         "Pyglet is not installed. Install with 'pip install eager[gui]' or 'pip install pyglet'."
     )
     raise ImportError(msg) from err
 
-from eager.backends.types import Renderer, RenderItem
+from eager.backends.types import Frame, Renderer, RenderItem, compute_nine_slice_patches
 from eager.core.assets import AssetCatalog
 from eager.core.layout import LayoutResolver, ViewportTransform
 from eager.core.storage import EMPTY_PNG_1X1
 from eager.core.types import BLACK, WHITE, Anchor, AssetSecurityError, Color, RenderError, ScaleMode
 
 logger = logging.getLogger(__name__)
-__all__ = ["PygletAssetResolver", "PygletRenderer"]
+__all__ = ["LayerGroup", "PygletAssetResolver", "PygletRenderer"]
 
 T = TypeVar("T")
 _IDENTITY_ATTRS = frozenset({"image", "group"})
+_OVERSAMPLE_SUFFIXES: tuple[tuple[str, float], ...] = (
+    ("@4x", 4.0),
+    ("@3x", 3.0),
+    ("@2x", 2.0),
+)
+
+
+class LayerGroup(Group):
+    """Named rendering group supporting draw-call consolidation via ``__eq__`` and subtree toggling."""
+
+    def __init__(self, order: int = 0, name: str = "", parent: Group | None = None) -> None:
+        super().__init__(order=order, parent=parent)
+        self.name = name
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, LayerGroup):
+            return False
+        return (
+            other.__class__ is self.__class__
+            and self._order == other._order
+            and self.name == other.name
+            and self.parent == other.parent
+        )
+
+    def __hash__(self) -> int:
+        return hash((self._order, self.name, self.parent))
+
+
+class _TexturedFrameGroup(Group):
+    """Textured shader group for 9-slice frames with ``__eq__`` consolidation."""
+
+    def __init__(
+        self,
+        order: int,
+        texture: Any,
+        program: Any,
+        parent: Group | None = None,
+    ) -> None:
+        super().__init__(order=order, parent=parent)
+        self.texture = texture
+        self.program = program
+
+    def set_state(self) -> None:
+        self.program.use()
+        pyglet.gl.glActiveTexture(pyglet.gl.GL_TEXTURE0)
+        pyglet.gl.glBindTexture(self.texture.target, self.texture.id)
+        pyglet.gl.glEnable(pyglet.gl.GL_BLEND)
+        pyglet.gl.glBlendFunc(pyglet.gl.GL_SRC_ALPHA, pyglet.gl.GL_ONE_MINUS_SRC_ALPHA)
+
+    def unset_state(self) -> None:
+        pyglet.gl.glDisable(pyglet.gl.GL_BLEND)
+        self.program.stop()
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, _TexturedFrameGroup):
+            return False
+        return (
+            other.__class__ is self.__class__
+            and self._order == other._order
+            and self.parent == other.parent
+            and self.program is other.program
+            and self.texture.target == other.texture.target
+            and self.texture.id == other.texture.id
+        )
+
+    def __hash__(self) -> int:
+        return hash((self._order, self.parent, self.program, self.texture.target, self.texture.id))
+
+
+class _HiDPITextGroup(Group):
+    """Group switching window projection to physical pixels for crisp oversampled glyphs."""
+
+    def __init__(
+        self,
+        order: int,
+        renderer: PygletRenderer,
+        ratio: float,
+        parent: Group | None = None,
+    ) -> None:
+        super().__init__(order=order, parent=parent)
+        self.renderer = renderer
+        self.ratio = ratio
+        self._saved_proj: Any = None
+
+    def set_state(self) -> None:
+        win = self.renderer.window
+        if win is not None and self.ratio != 1.0:
+            self._saved_proj = win.projection
+            win.projection = Mat4.orthogonal_projection(
+                0.0,
+                max(1.0, float(self.renderer.width) * self.ratio),
+                0.0,
+                max(1.0, float(self.renderer.height) * self.ratio),
+                -8192.0,
+                8192.0,
+            )
+
+    def unset_state(self) -> None:
+        win = self.renderer.window
+        if win is not None and self._saved_proj is not None:
+            win.projection = self._saved_proj
+            self._saved_proj = None
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, _HiDPITextGroup):
+            return False
+        return (
+            other.__class__ is self.__class__
+            and self._order == other._order
+            and self.ratio == other.ratio
+            and self.renderer is other.renderer
+            and self.parent == other.parent
+        )
+
+    def __hash__(self) -> int:
+        return hash((self._order, self.ratio, id(self.renderer), self.parent))
 
 
 def _sync_attrs(obj: Any, **attrs: Any) -> None:
@@ -79,12 +198,50 @@ class PygletAssetResolver:
         self.max_cache_size = max(1, max_cache_size)
         self._cache: OrderedDict[str, pyglet.image.AbstractImage] = OrderedDict()
         self._external_paths: dict[str, Path] = {}
+        self._oversample_meta: dict[str, float] = {}
+        self._mipmapped_tex_ids: set[int] = set()
         self._catalog = AssetCatalog(self.asset_dir)
         self._cache_generation: int = 0
 
     def register_external_asset(self, asset_id: str, path: Path) -> None:
         """Register an explicit filesystem path (e.g. save slot thumbnail) for *asset_id*."""
         self._external_paths[asset_id] = path
+
+    def register_asset_metadata(self, asset_id: str, *, oversample: float = 1.0) -> None:
+        """Register asset metadata such as HiDPI ``oversample`` scale (e.g. ``2.0`` for @2x)."""
+        self._oversample_meta[asset_id] = max(1e-6, float(oversample))
+
+    def get_oversample(self, asset_id: str) -> float:
+        """Return the oversample multiplier for *asset_id* (explicit metadata or ``@2x`` suffix)."""
+        if asset_id in self._oversample_meta:
+            return self._oversample_meta[asset_id]
+        stem = Path(asset_id).stem.lower()
+        for suffix, mult in _OVERSAMPLE_SUFFIXES:
+            if stem.endswith(suffix):
+                return mult
+        if (fp := self._find_asset_file(asset_id)) is not None:
+            fp_stem = fp.stem.lower()
+            for suffix, mult in _OVERSAMPLE_SUFFIXES:
+                if fp_stem.endswith(suffix):
+                    return mult
+        return 1.0
+
+    def ensure_mipmap(self, tex: pyglet.image.AbstractImage, effective_scale: float) -> None:
+        """Generate GL mipmaps when a texture is downscaled below ~75%."""
+        if effective_scale >= 0.75:
+            return
+        try:
+            t = tex.get_texture()
+            if t.id is None or t.id in self._mipmapped_tex_ids:
+                return
+            from pyglet import gl
+
+            gl.glBindTexture(t.target, t.id)
+            gl.glGenerateMipmap(t.target)
+            gl.glTexParameteri(t.target, gl.GL_TEXTURE_MIN_FILTER, gl.GL_LINEAR_MIPMAP_LINEAR)
+            self._mipmapped_tex_ids.add(t.id)
+        except Exception:  # noqa: BLE001, S110
+            pass
 
     def evict(self, asset_id: str) -> None:
         """Remove *asset_id* from the texture cache so it is reloaded on next access."""
@@ -107,6 +264,7 @@ class PygletAssetResolver:
 
     def clear_cache(self) -> None:
         self._cache.clear()
+        self._mipmapped_tex_ids.clear()
         self._catalog.invalidate()
         self._cache_generation += 1
 
@@ -183,7 +341,7 @@ def _cached_measure_text(
     """Fast cached text extents calculation querying font metrics without instantiating Labels."""
     try:
         font = pyglet.font.load(
-            font_name, size=font_size, weight="bold" if bold else "normal", italic=italic, dpi=72
+            font_name, size=font_size, weight="bold" if bold else "normal", italic=italic, dpi=96
         )
         lines = text.split("\n")
         line_height = float(font.ascent - font.descent) or float(font_size) * 1.2
@@ -212,15 +370,23 @@ class PygletRenderer(Renderer):
         self.scale_mode, self.window = scale_mode, window
         self.width: int = window.width if window is not None else width
         self.height: int = window.height if window is not None else height
+        self.pixel_ratio: float = self._query_pixel_ratio()
+        self._stage_scale: float = 1.0
         self._current_transform: ViewportTransform | None = None
         self._cached_win_w = self._cached_win_h = -1
         self._cached_scale_mode: ScaleMode | None = None
         self._cached_virt_size: tuple[int, int] | None = None
+        self._dual_pass_cfg: dict[str, Any] | None = None
 
         self._stage_batch, self._ui_batch = Batch(), ui_batch if ui_batch is not None else Batch()
         self._ui_flushed = False
+        self._stage_root_group = LayerGroup(order=0, name="stage_root")
+        self._ui_root_group = LayerGroup(order=0, name="ui_root")
+        self._hidden_frame_group = LayerGroup(order=-1, name="hidden_frames", parent=self._ui_root_group)
+        self._hidden_frame_group.visible = False
         self._stage_groups: dict[int, Group] = {}
         self._ui_groups: dict[int, Group] = {}
+        self._hidpi_text_groups: dict[tuple[int, float], _HiDPITextGroup] = {}
         self._region_cache: OrderedDict[tuple[str, Anchor], pyglet.image.TextureRegion] = (
             OrderedDict()
         )
@@ -238,6 +404,8 @@ class PygletRenderer(Renderer):
         self._label_groups: list[Group | None] = []
         self._ui_sprite_pool_obj: _ObjectPool[pyglet.sprite.Sprite] = _ObjectPool()
         self._ui_sprite_pool = self._ui_sprite_pool_obj.items
+        self._frame_pool: list[tuple[Any, Group, int]] = []
+        self._frame_cursor: int = 0
         self._grad_pool: list[
             tuple[Rectangle, tuple[tuple[int, int, int, int], tuple[int, int, int, int]] | None]
         ] = []
@@ -250,6 +418,15 @@ class PygletRenderer(Renderer):
         self._video_player: Any = None
         self._video_skippable = True
         self._update_viewport_and_letterbox()
+
+    def _query_pixel_ratio(self) -> float:
+        if self.window is not None and hasattr(self.window, "get_pixel_ratio"):
+            try:
+                pr = float(self.window.get_pixel_ratio())
+                return pr if pr > 0.0 else 1.0
+            except (AttributeError, TypeError, ValueError):
+                return 1.0
+        return 1.0
 
     @property
     def _sprite_cursor(self) -> int:
@@ -278,6 +455,7 @@ class PygletRenderer(Renderer):
     def set_window(self, window: Window) -> None:
         self.window = window
         self.width, self.height = window.width, window.height
+        self.pixel_ratio = self._query_pixel_ratio()
         self._update_viewport_and_letterbox()
 
     def toggle_fullscreen(self) -> None:
@@ -289,26 +467,77 @@ class PygletRenderer(Renderer):
 
     def on_resize(self, width: int, height: int) -> None:
         self.width, self.height = width, height
+        self.pixel_ratio = self._query_pixel_ratio()
         self._update_viewport_and_letterbox()
+
+    def set_dual_pass_projections(
+        self,
+        *,
+        stage_viewport: tuple[int, int, int, int],
+        stage_proj: Any,
+        ui_viewport: tuple[int, int, int, int],
+        ui_proj: Any,
+        framebuffer_size: tuple[int, int],
+        pixel_ratio: float | None = None,
+    ) -> None:
+        """Configure Pass 1 (stage) and Pass 2 (UI) viewports and projection matrices."""
+        if pixel_ratio is not None and pixel_ratio > 0.0:
+            self.pixel_ratio = float(pixel_ratio)
+        self._dual_pass_cfg = {
+            "stage_viewport": stage_viewport,
+            "stage_proj": stage_proj,
+            "ui_viewport": ui_viewport,
+            "ui_proj": ui_proj,
+            "framebuffer_size": framebuffer_size,
+        }
+
+    def set_stage_visible(self, visible: bool) -> None:
+        """Toggle visibility of all stage drawables in O(1) via root Group.visible."""
+        self._stage_root_group.visible = bool(visible)
+
+    def set_ui_visible(self, visible: bool) -> None:
+        """Toggle visibility of all UI drawables in O(1) via root Group.visible."""
+        self._ui_root_group.visible = bool(visible)
+
+    def migrate_group(
+        self, vertex_list: Any, mode: int, new_group: Group, batch: Batch | None = None
+    ) -> None:
+        """Migrate a retained vertex list to a new ``Group`` / ``Batch``."""
+        target_batch = batch if batch is not None else self._ui_batch
+        target_batch.migrate(vertex_list, mode, new_group, target_batch)
 
     def clear_cache(self) -> None:
         self.asset_resolver.clear_cache()
         self._region_cache.clear()
         self._stage_groups.clear()
         self._ui_groups.clear()
+        self._hidpi_text_groups.clear()
         _cached_measure_text.cache_clear()
 
-    def _get_group(self, cache: dict[int, Group], order: int) -> Group:
+    def _get_group(
+        self, cache: dict[int, Group], order: int, *, parent: Group | None = None, prefix: str = ""
+    ) -> Group:
         if (group := cache.get(order)) is None:
-            group = Group(order=order)
+            group = LayerGroup(order=order, name=f"{prefix}{order}", parent=parent)
             cache[order] = group
         return group
 
     def _get_stage_group(self, z_order: int) -> Group:
-        return self._get_group(self._stage_groups, z_order)
+        return self._get_group(
+            self._stage_groups, z_order, parent=self._stage_root_group, prefix="stage_"
+        )
 
     def _get_ui_group(self, order: int) -> Group:
-        return self._get_group(self._ui_groups, order)
+        return self._get_group(
+            self._ui_groups, order, parent=self._ui_root_group, prefix="ui_"
+        )
+
+    def _get_hidpi_text_group(self, order: int, ratio: float) -> _HiDPITextGroup:
+        key = (order, ratio)
+        if (group := self._hidpi_text_groups.get(key)) is None:
+            group = _HiDPITextGroup(order=order, renderer=self, ratio=ratio, parent=self._ui_root_group)
+            self._hidpi_text_groups[key] = group
+        return group
 
     def _update_viewport_and_letterbox(self, layout: LayoutResolver | None = None) -> None:
         if layout is None:
@@ -319,6 +548,9 @@ class PygletRenderer(Renderer):
         self._cached_win_w, self._cached_win_h = self.width, self.height
         self._cached_scale_mode = self.scale_mode
         self._cached_virt_size = (layout.virtual_width, layout.virtual_height)
+        self._stage_scale = max(
+            1e-3, min(self._current_transform.scale_x, self._current_transform.scale_y) * self.pixel_ratio
+        )
 
         trans = self._current_transform
         lb_group = self._get_stage_group(10_000_000)
@@ -328,12 +560,13 @@ class PygletRenderer(Renderer):
             float(self.width),
             float(self.height),
         )
+        hide_bars = self._dual_pass_cfg is not None
         for i, (active, bx, by, bw, bh) in enumerate(
             (
-                (ox > 0, 0.0, 0.0, ox, fh),
-                (ox > 0, float(self.width - trans.offset_x), 0.0, ox, fh),
-                (oy > 0, 0.0, 0.0, fw, oy),
-                (oy > 0, 0.0, float(self.height - trans.offset_y), fw, oy),
+                (not hide_bars and ox > 0, 0.0, 0.0, ox, fh),
+                (not hide_bars and ox > 0, float(self.width - trans.offset_x), 0.0, ox, fh),
+                (not hide_bars and oy > 0, 0.0, 0.0, fw, oy),
+                (not hide_bars and oy > 0, 0.0, float(self.height - trans.offset_y), fw, oy),
             )
         ):
             bar = self._bars[i]
@@ -362,7 +595,7 @@ class PygletRenderer(Renderer):
             self._ui_sprite_pool_obj,
         ):
             pool.reset()
-        self._grad_cursor = self._ui_order = 0
+        self._grad_cursor = self._frame_cursor = self._ui_order = 0
         self._ui_flushed = False
 
     def clear(self, color: Color = BLACK) -> None:
@@ -372,27 +605,48 @@ class PygletRenderer(Renderer):
         if self.window is not None:
             self.window.clear()
 
-    def draw_item(self, item: RenderItem) -> None:
+    def draw_item(self, item: RenderItem, *, stage_space: bool | None = None) -> None:
         """Render a single compositor item using pooled, batched sprites."""
-        if self._current_transform is None:
+        use_stage_space = (
+            (self._dual_pass_cfg is not None) if stage_space is None else stage_space
+        )
+        if not use_stage_space and self._current_transform is None:
             raise RenderError(
                 "draw_item called before render_compositor set the viewport transform"
             )
         if item.opacity <= 0.0 or not (item.scale_x and item.scale_y):
             return
 
-        win_h = self.window.height if self.window is not None else self.height
-        transform = self._current_transform
         is_bg = item.layer == "background" or item.asset_id.startswith("bg/")
         texture = self.asset_resolver.get_texture(
             item.asset_id, 1920 if is_bg else 400, 1080 if is_bg else 800
         )
-
+        oversample = self.asset_resolver.get_oversample(item.asset_id)
         fx, fy = item.anchor.get_offset_factor()
-        draw_w = texture.width * abs(item.scale_x) * transform.scale_x
-        draw_h = texture.height * abs(item.scale_y) * transform.scale_y
-        anchor_s_x, anchor_s_y = transform.to_screen(item.x, item.y)
-        px, py = anchor_s_x, win_h - anchor_s_y
+
+        if use_stage_space:
+            virt_h = (
+                float(self._cached_virt_size[1])
+                if self._cached_virt_size is not None
+                else 1080.0
+            )
+            scale_x_mag = abs(item.scale_x) / oversample
+            scale_y_mag = abs(item.scale_y) / oversample
+            px, py = float(item.x), virt_h - float(item.y)
+            eff_scale = min(scale_x_mag, scale_y_mag) * self._stage_scale
+        else:
+            assert self._current_transform is not None
+            win_h = self.window.height if self.window is not None else self.height
+            transform = self._current_transform
+            draw_w = (texture.width / oversample) * abs(item.scale_x) * transform.scale_x
+            draw_h = (texture.height / oversample) * abs(item.scale_y) * transform.scale_y
+            anchor_s_x, anchor_s_y = transform.to_screen(item.x, item.y)
+            px, py = anchor_s_x, win_h - anchor_s_y
+            scale_x_mag = draw_w / max(1, texture.width)
+            scale_y_mag = draw_h / max(1, texture.height)
+            eff_scale = min(scale_x_mag, scale_y_mag) * self.pixel_ratio
+
+        self.asset_resolver.ensure_mipmap(texture, eff_scale)
 
         gen = getattr(self.asset_resolver, "_cache_generation", 0)
         if gen != self._region_cache_generation:
@@ -434,8 +688,8 @@ class PygletRenderer(Renderer):
             image=region,
             x=px,
             y=py,
-            scale_x=sx_dir * (draw_w / texture.width),
-            scale_y=sy_dir * (draw_h / texture.height),
+            scale_x=sx_dir * scale_x_mag,
+            scale_y=sy_dir * scale_y_mag,
             rotation=item.rotation,
             color=target_color,
             group=target_group,
@@ -445,13 +699,24 @@ class PygletRenderer(Renderer):
     def end_frame(self) -> None:
         self._stage_pool.hide_unused()
         self.frame_count += 1
-        self._stage_batch.draw()
+        if self._dual_pass_cfg is not None and self.window is not None:
+            cfg = self._dual_pass_cfg
+            sv = cfg["stage_viewport"]
+            uv = cfg["ui_viewport"]
+            pyglet.gl.glViewport(*sv)
+            self.window.projection = cfg["stage_proj"]
+            self._stage_batch.draw()
+            pyglet.gl.glViewport(*uv)
+            self.window.projection = cfg["ui_proj"]
+        else:
+            self._stage_batch.draw()
         if not self._ui_flushed and (
             self._rect_pool_obj.cursor
             or self._box_pool_obj.cursor
             or self._grad_cursor
             or self._label_pool_obj.cursor
             or self._ui_sprite_pool_obj.cursor
+            or self._frame_cursor
         ):
             self.flush_ui()
 
@@ -470,11 +735,21 @@ class PygletRenderer(Renderer):
             if g.visible:
                 g.visible = False
             self._grad_pool[i] = (g, None)
+        for i in range(self._frame_cursor, len(self._frame_pool)):
+            vlist, grp, mode = self._frame_pool[i]
+            if grp is not self._hidden_frame_group:
+                self._ui_batch.migrate(vlist, mode, self._hidden_frame_group, self._ui_batch)
+                self._frame_pool[i] = (vlist, self._hidden_frame_group, mode)
+        if self._dual_pass_cfg is not None and self.window is not None:
+            cfg = self._dual_pass_cfg
+            pyglet.gl.glViewport(*cfg["ui_viewport"])
+            self.window.projection = cfg["ui_proj"]
         self._ui_batch.draw()
         self._ui_flushed = True
 
     def render_compositor(self, compositor: Any, window_width: int, window_height: int) -> None:
         self.width, self.height = window_width, window_height
+        self.pixel_ratio = self._query_pixel_ratio()
         layout = compositor.layout
         if (
             self._current_transform is None
@@ -485,6 +760,9 @@ class PygletRenderer(Renderer):
         ):
             self._update_viewport_and_letterbox(layout)
         self.begin_frame()
+        if self._dual_pass_cfg is not None and self.window is not None:
+            fb_w, fb_h = self._dual_pass_cfg["framebuffer_size"]
+            pyglet.gl.glViewport(0, 0, max(1, fb_w), max(1, fb_h))
         self.clear(BLACK)
         items = compositor.render_list()
         self.last_frame = items
@@ -587,10 +865,17 @@ class PygletRenderer(Renderer):
     def _flip_y(self, y: float, extent: float = 0.0) -> float:
         return float(self.window.height if self.window is not None else self.height) - y - extent
 
+    def _snap_coord(self, coord: float) -> float:
+        ratio = self.pixel_ratio if self.pixel_ratio > 0.0 else 1.0
+        return round(coord * ratio) / ratio
+
     def _snap_rect(
         self, x: float, y: float, width: float, height: float, min_size: float = 0.0
     ) -> tuple[float, float, float, float]:
-        r_left, r_top, r_right, r_bottom = round(x), round(y), round(x + width), round(y + height)
+        r_left = self._snap_coord(x)
+        r_top = self._snap_coord(y)
+        r_right = self._snap_coord(x + width)
+        r_bottom = self._snap_coord(y + height)
         w, h = max(min_size, float(r_right - r_left)), max(min_size, float(r_bottom - r_top))
         return float(r_left), self._flip_y(float(r_top), h), w, h
 
@@ -687,6 +972,7 @@ class PygletRenderer(Renderer):
         anchor_y: str = "top",
         cache: bool = True,
         font_family: str | None = None,
+        dpi_scale: float | None = None,
     ) -> None:
         ax: Literal["left", "center", "right"] = (
             "center" if anchor_x == "center" else ("right" if anchor_x == "right" else "left")
@@ -694,12 +980,20 @@ class PygletRenderer(Renderer):
         ay: Literal["top", "bottom", "center", "baseline"] = (
             "center" if anchor_y == "middle" else ("bottom" if anchor_y == "bottom" else "top")
         )
-        fx, fy, weight_str, col_rgba, group = (
-            float(x),
-            self._flip_y(y),
-            ("bold" if bold else "normal"),
-            color.to_rgba_bytes(),
-            self._next_ui_group(),
+        ratio = dpi_scale if (dpi_scale is not None and dpi_scale > 0.0) else self.pixel_ratio
+        target_dpi = max(1, round(96.0 * ratio))
+        snapped_x = round(float(x) * ratio) / ratio
+        snapped_y = round(self._flip_y(y) * ratio) / ratio
+        fx = snapped_x * ratio if ratio != 1.0 else snapped_x
+        fy = snapped_y * ratio if ratio != 1.0 else snapped_y
+        weight_str = "bold" if bold else "normal"
+        col_rgba = color.to_rgba_bytes()
+        order = self._ui_order
+        self._ui_order += 1
+        group: Group = (
+            self._get_hidpi_text_group(order, ratio)
+            if ratio != 1.0
+            else self._get_ui_group(order)
         )
         target_font = (
             font_family
@@ -716,7 +1010,7 @@ class PygletRenderer(Renderer):
                     text,
                     font_name=target_font,
                     font_size=font_size,
-                    dpi=72,
+                    dpi=target_dpi,
                     weight=weight_str,
                     italic=italic,
                     x=fx,
@@ -730,6 +1024,8 @@ class PygletRenderer(Renderer):
             )
             last_group = group
             self._label_groups.append(last_group)
+        if hasattr(label, "dpi") and label.dpi != target_dpi:
+            label.dpi = target_dpi
         _sync_attrs(
             label,
             text=text,
@@ -763,6 +1059,10 @@ class PygletRenderer(Renderer):
         target_w, target_h = max(1, round(width)), max(1, round(height))
         if (texture := self.asset_resolver.get_texture(asset_id, target_w, target_h)) is None:
             return
+        oversample = self.asset_resolver.get_oversample(asset_id)
+        sx = target_w / max(1, texture.width)
+        sy = target_h / max(1, texture.height)
+        self.asset_resolver.ensure_mipmap(texture, min(sx, sy) * self.pixel_ratio)
         dest_x, dest_y = float(x), float(y)
         if anchor_x == "center":
             dest_x -= target_w / 2.0
@@ -783,12 +1083,146 @@ class PygletRenderer(Renderer):
             image=texture,
             x=dest_x,
             y=fy,
-            scale_x=target_w / max(1, texture.width),
-            scale_y=target_h / max(1, texture.height),
+            scale_x=sx,
+            scale_y=sy,
             color=target_color,
             group=group,
             visible=True,
         )
+        _ = oversample
+
+    def draw_frame(
+        self,
+        frame: Frame | str,
+        x: float = 0.0,
+        y: float = 0.0,
+        width: float = 0.0,
+        height: float = 0.0,
+        *,
+        left: float = 0.0,
+        right: float = 0.0,
+        top: float = 0.0,
+        bottom: float = 0.0,
+        tint: Color = WHITE,
+        oversample: float = 1.0,
+    ) -> None:
+        """Render a 9-slice ``Frame`` primitive into the retained UI batch."""
+        f = (
+            frame
+            if isinstance(frame, Frame)
+            else Frame(
+                asset_id=frame,
+                x=x,
+                y=y,
+                width=width,
+                height=height,
+                left=left,
+                right=right,
+                top=top,
+                bottom=bottom,
+                tint=tint,
+                oversample=oversample,
+            )
+        )
+        if f.width <= 0.0 or f.height <= 0.0:
+            return
+        os_val = f.oversample if f.oversample != 1.0 else self.asset_resolver.get_oversample(f.asset_id)
+        texture = self.asset_resolver.get_texture(
+            f.asset_id, max(1, round(f.width * os_val)), max(1, round(f.height * os_val))
+        )
+        tex = texture.get_texture()
+        patches = compute_nine_slice_patches(
+            f.x,
+            f.y,
+            f.width,
+            f.height,
+            float(tex.width),
+            float(tex.height),
+            f.left,
+            f.right,
+            f.top,
+            f.bottom,
+            oversample=os_val,
+        )
+        if not patches:
+            return
+
+        order = self._ui_order
+        self._ui_order += 1
+        program = pyglet.sprite.get_default_shader()
+        target_group = _TexturedFrameGroup(order, tex, program, parent=self._ui_root_group)
+
+        tc = tex.tex_coords
+        u0, v_bot_gl, r_tc = float(tc[0]), float(tc[1]), float(tc[2])
+        u1, v_top_gl = float(tc[6]), float(tc[7])
+        du = u1 - u0
+        dv = v_top_gl - v_bot_gl
+        tw, th = float(tex.width), float(tex.height)
+        rgba = f.tint.to_rgba_bytes()
+
+        # Build up to 9 quads (padded to fixed 9-quad / 36-vert / 54-index mesh for in-place reuse)
+        pos_data: list[float] = []
+        tc_data: list[float] = []
+        col_data: list[int] = []
+        idx_data: list[int] = []
+        for q_idx in range(9):
+            base_v = q_idx * 4
+            idx_data.extend((base_v, base_v + 1, base_v + 2, base_v, base_v + 2, base_v + 3))
+            if q_idx < len(patches):
+                sx, sy, sw, sh, dx, dy, dw, dh = patches[q_idx]
+                gl_y0 = self._flip_y(dy, dh)
+                gl_y1 = gl_y0 + dh
+                pu0 = u0 + (sx / tw) * du
+                pu1 = u0 + ((sx + sw) / tw) * du
+                pv_top = v_top_gl - (sy / th) * dv
+                pv_bot = v_top_gl - ((sy + sh) / th) * dv
+                pos_data.extend(
+                    (
+                        dx, gl_y0, 0.0,
+                        dx + dw, gl_y0, 0.0,
+                        dx + dw, gl_y1, 0.0,
+                        dx, gl_y1, 0.0,
+                    )
+                )
+                tc_data.extend(
+                    (
+                        pu0, pv_bot, r_tc,
+                        pu1, pv_bot, r_tc,
+                        pu1, pv_top, r_tc,
+                        pu0, pv_top, r_tc,
+                    )
+                )
+                col_data.extend(rgba * 4)
+            else:
+                pos_data.extend((0.0,) * 12)
+                tc_data.extend((0.0,) * 12)
+                col_data.extend((0, 0, 0, 0) * 4)
+
+        mode = pyglet.gl.GL_TRIANGLES
+        if self._frame_cursor < len(self._frame_pool):
+            vlist, cur_group, cur_mode = self._frame_pool[self._frame_cursor]
+            if cur_group != target_group:
+                self._ui_batch.migrate(vlist, cur_mode, target_group, self._ui_batch)
+                self._frame_pool[self._frame_cursor] = (vlist, target_group, cur_mode)
+            vlist.position[:] = pos_data
+            vlist.tex_coords[:] = tc_data
+            vlist.colors[:] = col_data
+        else:
+            vlist = program.vertex_list_indexed(
+                36,
+                mode,
+                idx_data,
+                self._ui_batch,
+                target_group,
+                position=("f", pos_data),
+                colors=("Bn", col_data),
+                tex_coords=("f", tc_data),
+                translate=("f", (0.0, 0.0, 0.0) * 36),
+                scale=("f", (1.0, 1.0) * 36),
+                rotation=("f", (0.0,) * 36),
+            )
+            self._frame_pool.append((vlist, target_group, mode))
+        self._frame_cursor += 1
 
     def _ui_font_name(self) -> str:
         return "sans-serif"

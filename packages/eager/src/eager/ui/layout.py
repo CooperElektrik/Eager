@@ -24,6 +24,7 @@ __all__ = [
     "Padding",
     "Panel",
     "SaveSlotNode",
+    "ScrollAdjustment",
     "ScrollContainer",
     "SliderNode",
     "Spacer",
@@ -31,6 +32,7 @@ __all__ = [
     "UINode",
     "VBox",
     "collect_nodes",
+    "reconcile_subtree",
 ]
 
 _TNode = TypeVar("_TNode", bound="UINode")
@@ -95,46 +97,328 @@ class EdgeInsets:
         return cls(vertical, horizontal, vertical, horizontal)
 
 
+class ScrollAdjustment:
+    """Persistent scroll offset and bounds decoupled from transient ScrollContainer rebuilds."""
+
+    def __init__(
+        self,
+        value: float = 0.0,
+        *,
+        upper: float = 0.0,
+        page_size: float = 0.0,
+        step_increment: float = 40.0,
+    ) -> None:
+        self.value: float = max(0.0, float(value))
+        self.upper: float = max(0.0, float(upper))
+        self.page_size: float = max(0.0, float(page_size))
+        self.step_increment: float = max(0.0, float(step_increment))
+
+    @property
+    def max_value(self) -> float:
+        return max(0.0, self.upper - self.page_size)
+
+    @property
+    def at_bottom(self) -> bool:
+        return abs(self.value - self.max_value) < 1.0
+
+    def clamp(self) -> None:
+        self.value = max(0.0, min(self.max_value, self.value))
+
+    def set_range(self, upper: float, page_size: float) -> None:
+        self.upper = max(0.0, float(upper))
+        self.page_size = max(0.0, float(page_size))
+        self.clamp()
+
+    def scroll_to_top(self) -> None:
+        self.value = 0.0
+
+    def scroll_to_bottom(self) -> None:
+        self.value = self.max_value
+
+    def scroll_by(self, delta: float) -> None:
+        self.value = max(0.0, min(self.max_value, self.value - delta * self.step_increment))
+
+
+def _clamp_min(value: float, minimum: float | None) -> float:
+    return max(float(minimum), value) if minimum is not None else value
+
+
+def _reconcile_children(old_children: list[UINode], new_children: list[UINode]) -> list[UINode]:
+    if len(old_children) == len(new_children):
+        return [reconcile_subtree(oc, nc) for oc, nc in zip(old_children, new_children)]
+    by_id: dict[str, UINode] = {
+        c.focus_id: c for c in old_children if c.focus_id is not None
+    }
+    result: list[UINode] = []
+    for idx, nc in enumerate(new_children):
+        oc: UINode | None = None
+        if nc.focus_id is not None and nc.focus_id in by_id:
+            oc = by_id.pop(nc.focus_id)
+        elif idx < len(old_children) and old_children[idx].focus_id is None:
+            oc = old_children[idx]
+        result.append(reconcile_subtree(oc, nc))
+    return result
+
+
+def reconcile_subtree(old: UINode | None, new: UINode) -> UINode:
+    """Reuse unchanged ``UINode`` subtrees from *old* by value equality (``==``)."""
+    if old is None or type(old) is not type(new):
+        return new
+    if old == new:
+        old._refresh_callbacks_from(new)
+        for oc, nc in zip(old.children, new.children):
+            oc._refresh_callbacks_from(nc)
+        return old
+    if old._attrs_key() == new._attrs_key() and old.children and new.children:
+        reconciled = _reconcile_children(old.children, new.children)
+        old._set_children(reconciled)
+        old._refresh_callbacks_from(new)
+        old.invalidate_layout()
+        return old
+    if new.children and old.children:
+        reconciled = _reconcile_children(old.children, new.children)
+        new._set_children(reconciled)
+    return new
+
+
 class UINode:
     """Base node in the composable UI layout tree."""
+
+    __hash__ = None  # type: ignore[assignment]
 
     def __init__(
         self,
         *,
         width: float | None = None,
         height: float | None = None,
+        min_width: float | None = None,
+        min_height: float | None = None,
         flex: float = 0.0,
+        flex_shrink: float = 1.0,
         visible: bool = True,
         focusable: bool = False,
         draggable: bool = False,
+        focus_id: str | None = None,
+        focus_group: str | None = None,
+        default_focus: bool = False,
+        default: bool | None = None,
         children: Sequence[UINode] = (),
     ) -> None:
         self.rect: Rect = Rect(0.0, 0.0, 0.0, 0.0)
-        self.width = width
-        self.height = height
-        self.flex = flex
-        self.visible = visible
+        self._width = width
+        self._height = height
+        self._min_width = min_width
+        self._min_height = min_height
+        self._flex = flex
+        self._flex_shrink = flex_shrink
+        self._visible = visible
         self.focusable = focusable
         self.draggable = draggable
+        self.focus_id = focus_id
+        self.focus_group = focus_group
+        self.default_focus = bool(default_focus if default is None else default)
         self.focused: bool = False
-        self.children: list[UINode] = list(children)
+        self.layout_dirty: bool = True
+        self.paint_dirty: bool = True
+        self._measure_dirty: bool = True
+        self._parent: UINode | None = None
+        self._measure_cache: dict[tuple[float, float], tuple[float, float]] = {}
+        self._cached_measure_child_ids: tuple[int, ...] = ()
+        self._last_layout_bounds: Rect | None = None
+        self._cached_layout_child_ids: tuple[int, ...] = ()
+        self.children: list[UINode] = []
+        self._set_children(list(children))
 
-    def measure(self, available_w: float, available_h: float) -> tuple[float, float]:
+    @property
+    def default(self) -> bool:
+        return self.default_focus
+
+    @default.setter
+    def default(self, value: bool) -> None:
+        self.default_focus = bool(value)
+
+    @property
+    def width(self) -> float | None:
+        return self._width
+
+    @width.setter
+    def width(self, value: float | None) -> None:
+        if self._width != value:
+            self._width = value
+            self.invalidate_layout()
+
+    @property
+    def height(self) -> float | None:
+        return self._height
+
+    @height.setter
+    def height(self, value: float | None) -> None:
+        if self._height != value:
+            self._height = value
+            self.invalidate_layout()
+
+    @property
+    def min_width(self) -> float | None:
+        return self._min_width
+
+    @min_width.setter
+    def min_width(self, value: float | None) -> None:
+        if self._min_width != value:
+            self._min_width = value
+            self.invalidate_layout()
+
+    @property
+    def min_height(self) -> float | None:
+        return self._min_height
+
+    @min_height.setter
+    def min_height(self, value: float | None) -> None:
+        if self._min_height != value:
+            self._min_height = value
+            self.invalidate_layout()
+
+    @property
+    def flex(self) -> float:
+        return self._flex
+
+    @flex.setter
+    def flex(self, value: float) -> None:
+        if self._flex != value:
+            self._flex = value
+            self.invalidate_layout()
+
+    @property
+    def flex_shrink(self) -> float:
+        return self._flex_shrink
+
+    @flex_shrink.setter
+    def flex_shrink(self, value: float) -> None:
+        if self._flex_shrink != value:
+            self._flex_shrink = value
+            self.invalidate_layout()
+
+    @property
+    def visible(self) -> bool:
+        return self._visible
+
+    @visible.setter
+    def visible(self, value: bool) -> None:
+        if self._visible != value:
+            self._visible = value
+            self.invalidate_layout()
+
+    def _set_children(self, children: list[UINode]) -> None:
+        self.children = children
+        for child in self.children:
+            child._parent = self
+
+    def invalidate_layout(self) -> None:
+        """Mark this node and its ancestors as needing re-measure/re-layout."""
+        self.layout_dirty = True
+        self.paint_dirty = True
+        self._measure_dirty = True
+        self._measure_cache.clear()
+        if self._parent is not None:
+            self._parent.invalidate_layout()
+
+    def invalidate_paint(self) -> None:
+        """Mark this node and its ancestors as needing repaint."""
+        self.paint_dirty = True
+        if self._parent is not None:
+            self._parent.invalidate_paint()
+
+    def _attrs_key(self) -> tuple[Any, ...]:
         return (
-            self.width if self.width is not None else available_w,
-            self.height if self.height is not None else available_h,
+            self._width,
+            self._height,
+            self._min_width,
+            self._min_height,
+            self._flex,
+            self._flex_shrink,
+            self._visible,
+            self.focusable,
+            self.draggable,
+            self.focus_id,
+            self.focus_group,
+            self.default_focus,
         )
 
-    def layout(self, bounds: Rect) -> Rect:
+    def _refresh_callbacks_from(self, other: UINode) -> None:
+        pass
+
+    def __eq__(self, other: object) -> bool:
+        if self is other:
+            return True
+        if type(self) is not type(other):
+            return False
+        assert isinstance(other, UINode)
+        return self._attrs_key() == other._attrs_key() and self.children == other.children
+
+    def _children_layout_clean(self, cached_ids: tuple[int, ...]) -> bool:
+        if len(self.children) != len(cached_ids):
+            return False
+        for child, cid in zip(self.children, cached_ids):
+            if id(child) != cid or child.layout_dirty:
+                return False
+        return True
+
+    def _children_measure_clean(self, cached_ids: tuple[int, ...]) -> bool:
+        if len(self.children) != len(cached_ids):
+            return False
+        for child, cid in zip(self.children, cached_ids):
+            if id(child) != cid or child._measure_dirty:
+                return False
+        return True
+
+    def _measure_impl(self, available_w: float, available_h: float) -> tuple[float, float]:
+        return (
+            self._width if self._width is not None else available_w,
+            self._height if self._height is not None else available_h,
+        )
+
+    def measure(self, available_w: float, available_h: float) -> tuple[float, float]:
+        key = (float(available_w), float(available_h))
+        if (
+            not self._measure_dirty
+            and key in self._measure_cache
+            and self._children_measure_clean(self._cached_measure_child_ids)
+        ):
+            return self._measure_cache[key]
+        raw_w, raw_h = self._measure_impl(available_w, available_h)
+        res = (_clamp_min(raw_w, self._min_width), _clamp_min(raw_h, self._min_height))
+        if len(self._measure_cache) >= 16:
+            self._measure_cache.clear()
+        self._measure_cache[key] = res
+        self._cached_measure_child_ids = tuple(id(c) for c in self.children)
+        self._measure_dirty = False
+        return res
+
+    def _layout_impl(self, bounds: Rect) -> Rect:
         self.rect = bounds
         return self.rect
 
+    def layout(self, bounds: Rect) -> Rect:
+        if (
+            not self.layout_dirty
+            and self._last_layout_bounds == bounds
+            and self._children_layout_clean(self._cached_layout_child_ids)
+        ):
+            return self.rect
+        if bounds != self.rect:
+            self.paint_dirty = True
+        res = self._layout_impl(bounds)
+        self._last_layout_bounds = bounds
+        self._cached_layout_child_ids = tuple(id(c) for c in self.children)
+        self.layout_dirty = False
+        return res
+
     def draw(self, backend: UIDrawBackend, theme: ThemeSpec = DEFAULT_THEME) -> None:
-        if not self.visible:
+        if not self._visible:
             return
         for child in self.children:
-            if child.visible:
+            if child._visible:
                 child.draw(backend, theme)
+        self.paint_dirty = False
 
     def hit_test(self, x: float, y: float) -> UINode | None:
         if not self.visible or not _contains(self.rect, x, y):
@@ -195,12 +479,22 @@ class Spacer(UINode):
         *,
         width: float | None = None,
         height: float | None = None,
+        min_width: float | None = None,
+        min_height: float | None = None,
         flex: float | None = None,
+        flex_shrink: float = 1.0,
     ) -> None:
         resolved_flex = (1.0 if (width is None and height is None) else 0.0) if flex is None else flex
-        super().__init__(width=width, height=height, flex=resolved_flex)
+        super().__init__(
+            width=width,
+            height=height,
+            min_width=min_width,
+            min_height=min_height,
+            flex=resolved_flex,
+            flex_shrink=flex_shrink,
+        )
 
-    def measure(self, available_w: float, available_h: float) -> tuple[float, float]:
+    def _measure_impl(self, available_w: float, available_h: float) -> tuple[float, float]:
         return (self.width or 0.0, self.height or 0.0)
 
 
@@ -214,13 +508,31 @@ class Padding(UINode):
         *,
         width: float | None = None,
         height: float | None = None,
+        min_width: float | None = None,
+        min_height: float | None = None,
         flex: float = 0.0,
+        flex_shrink: float = 1.0,
     ) -> None:
-        super().__init__(width=width, height=height, flex=flex, children=[child])
+        super().__init__(
+            width=width,
+            height=height,
+            min_width=min_width,
+            min_height=min_height,
+            flex=flex,
+            flex_shrink=flex_shrink,
+            children=[child],
+        )
         self.child = child
         self.insets = insets
 
-    def measure(self, available_w: float, available_h: float) -> tuple[float, float]:
+    def _attrs_key(self) -> tuple[Any, ...]:
+        return (*super()._attrs_key(), self.insets)
+
+    def _refresh_callbacks_from(self, other: UINode) -> None:
+        if self.children:
+            self.child = self.children[0]
+
+    def _measure_impl(self, available_w: float, available_h: float) -> tuple[float, float]:
         pad_w = self.insets.left + self.insets.right
         pad_h = self.insets.top + self.insets.bottom
         cw, ch = self.child.measure(max(0.0, available_w - pad_w), max(0.0, available_h - pad_h))
@@ -229,7 +541,7 @@ class Padding(UINode):
             self.height if self.height is not None else ch + pad_h,
         )
 
-    def layout(self, bounds: Rect) -> Rect:
+    def _layout_impl(self, bounds: Rect) -> Rect:
         self.rect = bounds
         inner = Rect(
             bounds.x + self.insets.left,
@@ -242,7 +554,7 @@ class Padding(UINode):
 
 
 class Panel(UINode):
-    """Box container with optional background fill, border, and padding."""
+    """Box container with optional background fill, border, 9-slice frame, and padding."""
 
     def __init__(
         self,
@@ -254,12 +566,26 @@ class Panel(UINode):
         border_role: str = "button_border",
         border_width: float | None = None,
         padding: EdgeInsets | None = None,
+        frame: str | None = None,
+        frame_insets: EdgeInsets | None = None,
+        oversample: float = 1.0,
         width: float | None = None,
         height: float | None = None,
+        min_width: float | None = None,
+        min_height: float | None = None,
         flex: float = 0.0,
+        flex_shrink: float = 1.0,
     ) -> None:
         children = [child] if child is not None else []
-        super().__init__(width=width, height=height, flex=flex, children=children)
+        super().__init__(
+            width=width,
+            height=height,
+            min_width=min_width,
+            min_height=min_height,
+            flex=flex,
+            flex_shrink=flex_shrink,
+            children=children,
+        )
         self.child = child
         self.fill = fill
         self.fill_role = fill_role
@@ -267,10 +593,30 @@ class Panel(UINode):
         self.border_role = border_role
         self.border_width = border_width
         self.padding = padding or EdgeInsets()
+        self.frame = frame
+        self.frame_insets = frame_insets or EdgeInsets()
+        self.oversample = oversample
 
-    def measure(self, available_w: float, available_h: float) -> tuple[float, float]:
+    def _attrs_key(self) -> tuple[Any, ...]:
+        return (
+            *super()._attrs_key(),
+            self.fill,
+            self.fill_role,
+            self.border,
+            self.border_role,
+            self.border_width,
+            self.padding,
+            self.frame,
+            self.frame_insets,
+            self.oversample,
+        )
+
+    def _refresh_callbacks_from(self, other: UINode) -> None:
+        self.child = self.children[0] if self.children else None
+
+    def _measure_impl(self, available_w: float, available_h: float) -> tuple[float, float]:
         if self.child is None:
-            return super().measure(available_w, available_h)
+            return super()._measure_impl(available_w, available_h)
         pad_w = self.padding.left + self.padding.right
         pad_h = self.padding.top + self.padding.bottom
         cw, ch = self.child.measure(max(0.0, available_w - pad_w), max(0.0, available_h - pad_h))
@@ -279,7 +625,7 @@ class Panel(UINode):
             self.height if self.height is not None else ch + pad_h,
         )
 
-    def layout(self, bounds: Rect) -> Rect:
+    def _layout_impl(self, bounds: Rect) -> Rect:
         self.rect = bounds
         if self.child is not None:
             inner = Rect(
@@ -294,22 +640,44 @@ class Panel(UINode):
     def draw(self, backend: UIDrawBackend, theme: ThemeSpec = DEFAULT_THEME) -> None:
         if not self.visible:
             return
-        fill = self.fill if self.fill is not None else theme.color_for_role(self.fill_role)
-        bw = self.border_width if self.border_width is not None else theme.border_width
-        border = (
-            None
-            if bw <= 0.0
-            else (self.border if self.border is not None else theme.color_for_role(self.border_role))
-        )
-        backend.draw_rect(
-            self.rect.x,
-            self.rect.y,
-            self.rect.width,
-            self.rect.height,
-            fill,
-            border_color=border,
-            border_width=bw,
-        )
+        if self.frame is not None and hasattr(backend, "draw_frame"):
+            from eager.backends.types import Frame
+
+            backend.draw_frame(
+                Frame(
+                    asset_id=self.frame,
+                    x=self.rect.x,
+                    y=self.rect.y,
+                    width=self.rect.width,
+                    height=self.rect.height,
+                    left=self.frame_insets.left,
+                    right=self.frame_insets.right,
+                    top=self.frame_insets.top,
+                    bottom=self.frame_insets.bottom,
+                    oversample=self.oversample,
+                )
+            )
+        else:
+            fill = self.fill if self.fill is not None else theme.color_for_role(self.fill_role)
+            bw = self.border_width if self.border_width is not None else theme.border_width
+            border = (
+                None
+                if bw <= 0.0
+                else (
+                    self.border
+                    if self.border is not None
+                    else theme.color_for_role(self.border_role)
+                )
+            )
+            backend.draw_rect(
+                self.rect.x,
+                self.rect.y,
+                self.rect.width,
+                self.rect.height,
+                fill,
+                border_color=border,
+                border_width=bw,
+            )
         super().draw(backend, theme)
 
 
@@ -331,12 +699,26 @@ class Stack(UINode):
         align: str = "stretch",
         width: float | None = None,
         height: float | None = None,
+        min_width: float | None = None,
+        min_height: float | None = None,
         flex: float = 0.0,
+        flex_shrink: float = 1.0,
     ) -> None:
-        super().__init__(width=width, height=height, flex=flex, children=children)
+        super().__init__(
+            width=width,
+            height=height,
+            min_width=min_width,
+            min_height=min_height,
+            flex=flex,
+            flex_shrink=flex_shrink,
+            children=children,
+        )
         self.align = align
 
-    def layout(self, bounds: Rect) -> Rect:
+    def _attrs_key(self) -> tuple[Any, ...]:
+        return (*super()._attrs_key(), self.align)
+
+    def _layout_impl(self, bounds: Rect) -> Rect:
         self.rect = bounds
         for child in self.children:
             if not child.visible:
@@ -353,6 +735,103 @@ class Stack(UINode):
         return self.rect
 
 
+def _solve_flex_line(
+    items: list[tuple[UINode, float, float]],
+    avail_main: float,
+    avail_cross: float,
+    gap: float,
+    align: str,
+    vertical: bool,
+) -> tuple[list[tuple[float, float]], float]:
+    """Solve main-axis grow/shrink and cross-axis sizes for a single flex line."""
+    total_gap = gap * max(0, len(items) - 1)
+    fixed_main = 0.0
+    total_flex = 0.0
+    for c, mw, mh in items:
+        if c.flex > 0.0:
+            total_flex += c.flex
+        else:
+            fixed_main += mh if vertical else mw
+
+    free_space = avail_main - fixed_main - total_gap
+    main_sizes: list[float] = [0.0] * len(items)
+
+    if free_space >= 0.0:
+        for i, (c, mw, mh) in enumerate(items):
+            if c.flex > 0.0:
+                raw = free_space * (c.flex / total_flex)
+                min_m = c.min_height if vertical else c.min_width
+                main_sizes[i] = max(float(min_m), raw) if min_m is not None else raw
+            else:
+                main_sizes[i] = mh if vertical else mw
+    else:
+        # Overflow: flex items receive at least their explicit min (or 0.0),
+        # and fixed items shrink proportionally to (basis * flex_shrink) down to min.
+        deficit = -free_space
+        frozen: list[bool] = [False] * len(items)
+        min_bounds: list[float] = [0.0] * len(items)
+        bases: list[float] = [0.0] * len(items)
+        for i, (c, mw, mh) in enumerate(items):
+            explicit_min = c.min_height if vertical else c.min_width
+            min_m = max(0.0, float(explicit_min)) if explicit_min is not None else 0.0
+            min_bounds[i] = min_m
+            if c.flex > 0.0:
+                bases[i] = min_m
+                main_sizes[i] = min_m
+                frozen[i] = True
+                deficit += min_m
+            else:
+                basis = mh if vertical else mw
+                bases[i] = basis
+                main_sizes[i] = basis
+                if c.flex_shrink <= 0.0 or basis <= min_m:
+                    frozen[i] = True
+
+        # Iteratively freeze items that hit their minimum bound.
+        while deficit > 1e-9:
+            weight_sum = sum(
+                bases[i] * max(0.0, items[i][0].flex_shrink)
+                for i in range(len(items))
+                if not frozen[i]
+            )
+            if weight_sum <= 1e-12:
+                break
+            newly_frozen = False
+            absorbed = 0.0
+            for i in range(len(items)):
+                if frozen[i]:
+                    continue
+                w = bases[i] * max(0.0, items[i][0].flex_shrink)
+                reduction = deficit * (w / weight_sum)
+                target = main_sizes[i] - reduction
+                if target <= min_bounds[i]:
+                    absorbed += main_sizes[i] - min_bounds[i]
+                    main_sizes[i] = min_bounds[i]
+                    frozen[i] = True
+                    newly_frozen = True
+                else:
+                    absorbed += reduction
+                    main_sizes[i] = target
+            deficit = max(0.0, deficit - absorbed)
+            if not newly_frozen:
+                break
+
+    sizes: list[tuple[float, float]] = []
+    used_main = 0.0
+    for (c, mw, mh), main_sz in zip(items, main_sizes):
+        cross_raw = mw if vertical else mh
+        min_cross = c.min_width if vertical else c.min_height
+        if align == "stretch":
+            cross_sz = max(float(min_cross), avail_cross) if min_cross is not None else avail_cross
+        else:
+            cross_sz = min(avail_cross, cross_raw)
+            if min_cross is not None:
+                cross_sz = max(float(min_cross), min(avail_cross, cross_sz)) if min_cross <= avail_cross else float(min_cross)
+        used_main += main_sz
+        sizes.append((cross_sz, main_sz) if vertical else (main_sz, cross_sz))
+    return sizes, used_main
+
+
 class _LinearBox(UINode):
     """Shared flexbox-like linear layout for :class:`VBox` and :class:`HBox`."""
 
@@ -365,19 +844,89 @@ class _LinearBox(UINode):
         gap: float = 8.0,
         align: str = "stretch",
         justify: str = "start",
+        flex_wrap: str | bool = "nowrap",
         width: float | None = None,
         height: float | None = None,
+        min_width: float | None = None,
+        min_height: float | None = None,
         flex: float = 0.0,
+        flex_shrink: float = 1.0,
     ) -> None:
-        super().__init__(width=width, height=height, flex=flex, children=children)
+        super().__init__(
+            width=width,
+            height=height,
+            min_width=min_width,
+            min_height=min_height,
+            flex=flex,
+            flex_shrink=flex_shrink,
+            children=children,
+        )
         self.gap = gap
         self.align = align
         self.justify = justify
+        self.flex_wrap: str = (
+            "wrap" if (flex_wrap is True or str(flex_wrap).lower() == "wrap") else "nowrap"
+        )
 
-    def measure(self, available_w: float, available_h: float) -> tuple[float, float]:
+    def _attrs_key(self) -> tuple[Any, ...]:
+        return (*super()._attrs_key(), self.gap, self.align, self.justify, self.flex_wrap)
+
+    def _split_wrap_lines(
+        self, vis: list[UINode], available_w: float, available_h: float
+    ) -> list[list[tuple[UINode, float, float]]]:
+        avail_main = available_h if self._vertical else available_w
+        lines: list[list[tuple[UINode, float, float]]] = []
+        current: list[tuple[UINode, float, float]] = []
+        line_used = 0.0
+        for c in vis:
+            mw, mh = c.measure(available_w, available_h)
+            item_main = (mh if self._vertical else mw) if c.flex <= 0.0 else (
+                max(0.0, float((c.min_height if self._vertical else c.min_width) or 0.0))
+            )
+            needed = item_main if not current else (self.gap + item_main)
+            if current and avail_main > 0.0 and line_used + needed > avail_main + 1e-6:
+                lines.append(current)
+                current = [(c, mw, mh)]
+                line_used = item_main
+            else:
+                current.append((c, mw, mh))
+                line_used += needed
+        if current:
+            lines.append(current)
+        return lines
+
+    def _measure_impl(self, available_w: float, available_h: float) -> tuple[float, float]:
         vis = [c for c in self.children if c.visible]
         if not vis:
             return (self.width or 0.0, self.height or 0.0)
+        if self.flex_wrap == "wrap":
+            lines = self._split_wrap_lines(vis, available_w, available_h)
+            max_line_main = 0.0
+            total_cross = self.gap * max(0, len(lines) - 1)
+            for line in lines:
+                l_main = self.gap * max(0, len(line) - 1)
+                l_cross = 0.0
+                for c, cw, ch in line:
+                    if self._vertical:
+                        if c.flex <= 0.0 or c.height is not None:
+                            l_main += ch
+                        l_cross = max(l_cross, cw)
+                    else:
+                        if c.flex <= 0.0 or c.width is not None:
+                            l_main += cw
+                        l_cross = max(l_cross, ch)
+                max_line_main = max(max_line_main, l_main)
+                total_cross += l_cross
+            if self._vertical:
+                return (
+                    self.width if self.width is not None else total_cross,
+                    self.height if self.height is not None else max_line_main,
+                )
+            return (
+                self.width if self.width is not None else max_line_main,
+                self.height if self.height is not None else total_cross,
+            )
+
         total_main = self.gap * max(0, len(vis) - 1)
         max_cross = 0.0
         for c in vis:
@@ -402,41 +951,18 @@ class _LinearBox(UINode):
             self.height if self.height is not None else max_cross,
         )
 
-    def layout(self, bounds: Rect) -> Rect:
-        self.rect = bounds
-        vis = [c for c in self.children if c.visible]
-        if not vis:
-            return self.rect
-
-        avail_main = bounds.height if self._vertical else bounds.width
-        avail_cross = bounds.width if self._vertical else bounds.height
-        total_gap = self.gap * max(0, len(vis) - 1)
-
-        fixed_main = 0.0
-        total_flex = 0.0
-        measured: list[tuple[float, float]] = []
-        for c in vis:
-            mw, mh = c.measure(bounds.width, bounds.height)
-            measured.append((mw, mh))
-            if c.flex > 0.0:
-                total_flex += c.flex
-            else:
-                fixed_main += mh if self._vertical else mw
-
-        remaining = max(0.0, avail_main - fixed_main - total_gap)
-        sizes: list[tuple[float, float]] = []
-        used_main = 0.0
-        for c, (mw, mh) in zip(vis, measured):
-            main_sz = (
-                (remaining * (c.flex / total_flex))
-                if c.flex > 0.0
-                else (mh if self._vertical else mw)
-            )
-            cross_raw = mw if self._vertical else mh
-            cross_sz = avail_cross if self.align == "stretch" else min(avail_cross, cross_raw)
-            used_main += main_sz
-            sizes.append((cross_sz, main_sz) if self._vertical else (main_sz, cross_sz))
-
+    def _layout_line(
+        self,
+        items: list[tuple[UINode, float, float]],
+        bounds_x: float,
+        bounds_y: float,
+        avail_main: float,
+        avail_cross: float,
+    ) -> float:
+        total_gap = self.gap * max(0, len(items) - 1)
+        sizes, used_main = _solve_flex_line(
+            items, avail_main, avail_cross, self.gap, self.align, self._vertical
+        )
         gap = self.gap
         cursor = 0.0
         free = max(0.0, avail_main - used_main - total_gap)
@@ -444,20 +970,58 @@ class _LinearBox(UINode):
             cursor = free * 0.5
         elif self.justify == "end":
             cursor = free
-        elif self.justify == "space_between" and len(vis) > 1:
-            gap = self.gap + free / (len(vis) - 1)
+        elif self.justify == "space_between" and len(items) > 1:
+            gap = self.gap + free / (len(items) - 1)
 
-        for c, (cw, ch) in zip(vis, sizes):
+        max_cross_used = 0.0
+        for (c, _mw, _mh), (cw, ch) in zip(items, sizes):
             if self._vertical:
-                cx = bounds.x + _align_offset(avail_cross, cw, self.align)
-                cy = bounds.y + cursor
+                cx = bounds_x + _align_offset(avail_cross, cw, self.align)
+                cy = bounds_y + cursor
                 c.layout(Rect(cx, cy, cw, ch))
                 cursor += ch + gap
+                max_cross_used = max(max_cross_used, cw)
             else:
-                cx = bounds.x + cursor
-                cy = bounds.y + _align_offset(avail_cross, ch, self.align)
+                cx = bounds_x + cursor
+                cy = bounds_y + _align_offset(avail_cross, ch, self.align)
                 c.layout(Rect(cx, cy, cw, ch))
                 cursor += cw + gap
+                max_cross_used = max(max_cross_used, ch)
+        return max_cross_used
+
+    def _layout_impl(self, bounds: Rect) -> Rect:
+        self.rect = bounds
+        vis = [c for c in self.children if c.visible]
+        if not vis:
+            return self.rect
+
+        avail_main = bounds.height if self._vertical else bounds.width
+        avail_cross = bounds.width if self._vertical else bounds.height
+
+        if self.flex_wrap == "wrap":
+            lines = self._split_wrap_lines(vis, bounds.width, bounds.height)
+            if len(lines) == 1:
+                self._layout_line(lines[0], bounds.x, bounds.y, avail_main, avail_cross)
+                return self.rect
+            cross_cursor = 0.0
+            for line in lines:
+                line_cross = max(
+                    (mw if self._vertical else mh) for _c, mw, mh in line
+                )
+                line_cross = min(avail_cross, line_cross) if avail_cross > 0.0 else line_cross
+                if self._vertical:
+                    self._layout_line(
+                        line, bounds.x + cross_cursor, bounds.y, avail_main, line_cross
+                    )
+                else:
+                    self._layout_line(
+                        line, bounds.x, bounds.y + cross_cursor, avail_main, line_cross
+                    )
+                cross_cursor += line_cross + self.gap
+            return self.rect
+
+        measured = [(c, *c.measure(bounds.width, bounds.height)) for c in vis]
+        self._layout_line(measured, bounds.x, bounds.y, avail_main, avail_cross)
         return self.rect
 
 
@@ -487,20 +1051,34 @@ class GridBox(UINode):
         row_height: float | None = None,
         width: float | None = None,
         height: float | None = None,
+        min_width: float | None = None,
+        min_height: float | None = None,
         flex: float = 0.0,
+        flex_shrink: float = 1.0,
     ) -> None:
-        super().__init__(width=width, height=height, flex=flex, children=children)
+        super().__init__(
+            width=width,
+            height=height,
+            min_width=min_width,
+            min_height=min_height,
+            flex=flex,
+            flex_shrink=flex_shrink,
+            children=children,
+        )
         self.columns = max(1, columns)
         self.rows = rows
         self.gap_x = gap_x
         self.gap_y = gap_y
         self.row_height = row_height
 
+    def _attrs_key(self) -> tuple[Any, ...]:
+        return (*super()._attrs_key(), self.columns, self.rows, self.gap_x, self.gap_y, self.row_height)
+
     def _row_count(self, visible_count: int) -> int:
         natural = (visible_count + self.columns - 1) // self.columns
         return max(self.rows or 0, natural)
 
-    def measure(self, available_w: float, available_h: float) -> tuple[float, float]:
+    def _measure_impl(self, available_w: float, available_h: float) -> tuple[float, float]:
         vis = [c for c in self.children if c.visible]
         if not vis:
             return (self.width or 0.0, self.height or 0.0)
@@ -512,7 +1090,7 @@ class GridBox(UINode):
             self.height if self.height is not None else total_h,
         )
 
-    def layout(self, bounds: Rect) -> Rect:
+    def _layout_impl(self, bounds: Rect) -> Rect:
         self.rect = bounds
         vis = [c for c in self.children if c.visible]
         if not vis:
@@ -542,20 +1120,66 @@ class ScrollContainer(UINode):
         *,
         scroll_step: float = 40.0,
         show_scrollbar: bool = True,
+        adjustment: ScrollAdjustment | None = None,
         width: float | None = None,
         height: float | None = None,
+        min_width: float | None = None,
+        min_height: float | None = None,
         flex: float = 1.0,
+        flex_shrink: float = 1.0,
     ) -> None:
-        super().__init__(width=width, height=height, flex=flex, draggable=True, children=[child])
+        super().__init__(
+            width=width,
+            height=height,
+            min_width=min_width,
+            min_height=min_height,
+            flex=flex,
+            flex_shrink=flex_shrink,
+            draggable=True,
+            children=[child],
+        )
         self.child = child
         self.scroll_step = scroll_step
         self.show_scrollbar = show_scrollbar
-        self.scroll_offset: float = 0.0
-        self.content_height: float = 0.0
+        self.adjustment: ScrollAdjustment = (
+            adjustment
+            if adjustment is not None
+            else ScrollAdjustment(step_increment=scroll_step)
+        )
+        if adjustment is not None:
+            self.adjustment.step_increment = scroll_step
+
+    @property
+    def scroll_offset(self) -> float:
+        return self.adjustment.value
+
+    @scroll_offset.setter
+    def scroll_offset(self, value: float) -> None:
+        new_val = max(0.0, float(value))
+        if new_val != self.adjustment.value:
+            self.adjustment.value = new_val
+            self.invalidate_layout()
+
+    @property
+    def content_height(self) -> float:
+        return self.adjustment.upper
+
+    @content_height.setter
+    def content_height(self, value: float) -> None:
+        self.adjustment.upper = max(0.0, float(value))
 
     @property
     def max_scroll(self) -> float:
-        return max(0.0, self.content_height - self.rect.height)
+        return max(0.0, self.adjustment.upper - self.rect.height)
+
+    def _attrs_key(self) -> tuple[Any, ...]:
+        return (*super()._attrs_key(), self.scroll_step, self.show_scrollbar, id(self.adjustment))
+
+    def _refresh_callbacks_from(self, other: UINode) -> None:
+        if self.children:
+            self.child = self.children[0]
+        if isinstance(other, ScrollContainer):
+            self.adjustment = other.adjustment
 
     def _has_scrollbar(self) -> bool:
         return self.show_scrollbar and self.max_scroll > 0.0 and self.rect.height > 0.0
@@ -567,24 +1191,27 @@ class ScrollContainer(UINode):
         return max(0.0, self.rect.width - (14.0 if self.show_scrollbar else 0.0))
 
     def scroll_to_top(self) -> None:
-        self.scroll_offset = 0.0
+        self.adjustment.scroll_to_top()
+        self.invalidate_layout()
         self.layout(self.rect)
 
     def scroll_to_bottom(self) -> None:
-        self.scroll_offset = self.max_scroll
+        self.adjustment.scroll_to_bottom()
+        self.invalidate_layout()
         self.layout(self.rect)
 
     def scroll_by(self, delta: float) -> None:
-        self.scroll_offset = max(
-            0.0, min(self.max_scroll, self.scroll_offset - delta * self.scroll_step)
-        )
+        self.adjustment.step_increment = self.scroll_step
+        self.adjustment.scroll_by(delta)
+        self.invalidate_layout()
         self.layout(self.rect)
 
     def _set_scroll_from_y(self, y: float) -> None:
         if self.max_scroll <= 0.0 or self.rect.height <= 0.0:
             return
         ratio = max(0.0, min(1.0, (y - self.rect.y) / self.rect.height))
-        self.scroll_offset = ratio * self.max_scroll
+        self.adjustment.value = ratio * self.max_scroll
+        self.invalidate_layout()
         self.layout(self.rect)
 
     def handle_scroll(self, delta: float) -> bool:
@@ -620,14 +1247,13 @@ class ScrollContainer(UINode):
             return False
         return self.child.handle_hover(x, y)
 
-    def layout(self, bounds: Rect) -> Rect:
+    def _layout_impl(self, bounds: Rect) -> Rect:
         self.rect = bounds
         cw = self._content_width() if self.show_scrollbar else bounds.width
         _, ch = self.child.measure(cw, bounds.height)
-        self.content_height = ch
-        self.scroll_offset = max(0.0, min(self.max_scroll, self.scroll_offset))
+        self.adjustment.set_range(ch, bounds.height)
         self.child.layout(
-            Rect(bounds.x, bounds.y - self.scroll_offset, cw, max(bounds.height, ch))
+            Rect(bounds.x, bounds.y - self.adjustment.value, cw, max(bounds.height, ch))
         )
         return self.rect
 
@@ -650,10 +1276,11 @@ class ScrollContainer(UINode):
                 self.rect.height,
                 theme.scrollbar_track,
             )
-            thumb_h = max(24.0, self.rect.height * (self.rect.height / self.content_height))
-            ratio = self.scroll_offset / self.max_scroll
+            thumb_h = max(24.0, self.rect.height * (self.rect.height / self.adjustment.upper))
+            ratio = self.adjustment.value / self.max_scroll
             thumb_y = self.rect.y + ratio * (self.rect.height - thumb_h)
             backend.draw_rect(track_x, thumb_y, 6.0, thumb_h, theme.accent_color)
+        self.paint_dirty = False
 
 
 class ImageNode(UINode):
@@ -665,15 +1292,29 @@ class ImageNode(UINode):
         *,
         width: float | None = None,
         height: float | None = None,
+        min_width: float | None = None,
+        min_height: float | None = None,
         flex: float = 0.0,
+        flex_shrink: float = 1.0,
     ) -> None:
-        super().__init__(width=width, height=height, flex=flex)
+        super().__init__(
+            width=width,
+            height=height,
+            min_width=min_width,
+            min_height=min_height,
+            flex=flex,
+            flex_shrink=flex_shrink,
+        )
         self.asset_id = asset_id
+
+    def _attrs_key(self) -> tuple[Any, ...]:
+        return (*super()._attrs_key(), self.asset_id)
 
     def draw(self, backend: UIDrawBackend, theme: ThemeSpec = DEFAULT_THEME) -> None:
         if not self.visible or not self.asset_id:
             return
         backend.draw_image(self.asset_id, self.rect.x, self.rect.y, self.rect.width, self.rect.height)
+        self.paint_dirty = False
 
 
 class LabelNode(UINode):
@@ -692,10 +1333,20 @@ class LabelNode(UINode):
         bold: bool = False,
         width: float | None = None,
         height: float | None = 28.0,
+        min_width: float | None = None,
+        min_height: float | None = None,
         flex: float = 0.0,
+        flex_shrink: float = 1.0,
     ) -> None:
-        super().__init__(width=width, height=height, flex=flex)
-        self.text = text
+        super().__init__(
+            width=width,
+            height=height,
+            min_width=min_width,
+            min_height=min_height,
+            flex=flex,
+            flex_shrink=flex_shrink,
+        )
+        self._text = text
         self.font_size = font_size
         self.font_role = font_role
         self.color = color
@@ -703,6 +1354,29 @@ class LabelNode(UINode):
         self.align_x = align_x
         self.anchor_y = anchor_y
         self.bold = bold
+
+    @property
+    def text(self) -> str:
+        return self._text
+
+    @text.setter
+    def text(self, value: str) -> None:
+        if self._text != value:
+            self._text = value
+            self.invalidate_layout()
+
+    def _attrs_key(self) -> tuple[Any, ...]:
+        return (
+            *super()._attrs_key(),
+            self._text,
+            self.font_size,
+            self.font_role,
+            self.color,
+            self.color_role,
+            self.align_x,
+            self.anchor_y,
+            self.bold,
+        )
 
     def draw(self, backend: UIDrawBackend, theme: ThemeSpec = DEFAULT_THEME) -> None:
         if not self.visible:
@@ -722,13 +1396,14 @@ class LabelNode(UINode):
         backend.draw_text(
             tx,
             ty,
-            self.text,
+            self._text,
             font_size=fs,
             color=col,
             bold=self.bold,
             anchor_x=self.align_x,
             anchor_y=self.anchor_y,
         )
+        self.paint_dirty = False
 
 
 def _draw_styled_lines(
@@ -780,45 +1455,131 @@ class ButtonNode(UINode):
         action: Callable[[], Any] | None = None,
         *,
         enabled: bool = True,
+        selected: bool = False,
         voice: str | None = None,
         font_size: int | None = None,
         font_role: str = "body",
         width: float | None = 300.0,
         height: float | None = 48.0,
+        min_width: float | None = None,
+        min_height: float | None = None,
         flex: float = 0.0,
+        flex_shrink: float = 1.0,
+        focus_id: str | None = None,
+        focus_group: str | None = None,
+        default_focus: bool = False,
+        default: bool | None = None,
     ) -> None:
-        super().__init__(width=width, height=height, flex=flex, focusable=enabled)
-        self.text = text
+        super().__init__(
+            width=width,
+            height=height,
+            min_width=min_width,
+            min_height=min_height,
+            flex=flex,
+            flex_shrink=flex_shrink,
+            focusable=enabled,
+            focus_id=focus_id,
+            focus_group=focus_group,
+            default_focus=default_focus,
+            default=default,
+        )
+        self._text = text
         self.action = action
-        self.enabled = enabled
+        self._enabled = enabled
+        self._selected = selected
         self.voice = voice
         self.font_size = font_size
         self.font_role = font_role
         self.hovered = False
 
+    @property
+    def text(self) -> str:
+        return self._text
+
+    @text.setter
+    def text(self, value: str) -> None:
+        if self._text != value:
+            self._text = value
+            self.invalidate_layout()
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    @enabled.setter
+    def enabled(self, value: bool) -> None:
+        if self._enabled != value:
+            self._enabled = value
+            self.focusable = value
+            self.invalidate_paint()
+
+    @property
+    def selected(self) -> bool:
+        return self._selected
+
+    @selected.setter
+    def selected(self, value: bool) -> None:
+        if self._selected != value:
+            self._selected = value
+            self.invalidate_paint()
+
+    def _attrs_key(self) -> tuple[Any, ...]:
+        return (
+            *super()._attrs_key(),
+            self._text,
+            self._enabled,
+            self._selected,
+            self.voice,
+            self.font_size,
+            self.font_role,
+        )
+
+    def _refresh_callbacks_from(self, other: UINode) -> None:
+        if isinstance(other, ButtonNode):
+            self.action = other.action
+
     def handle_hover(self, x: float, y: float) -> bool:
-        self.hovered = self.visible and self.enabled and _contains(self.rect, x, y)
+        self.hovered = self.visible and self._enabled and _contains(self.rect, x, y)
         return self.hovered
 
     def handle_click(self, x: float, y: float) -> bool:
-        if self.visible and self.enabled and _contains(self.rect, x, y):
+        if self.visible and self._enabled and _contains(self.rect, x, y):
             if self.action is not None:
                 self.action()
             return True
         return False
 
     def handle_key(self, key_name: str) -> bool:
-        if self.visible and self.enabled and key_name in ("enter", "return", "space", "confirm"):
+        if self.visible and self._enabled and key_name in ("enter", "return", "space", "confirm"):
             if self.action is not None:
                 self.action()
             return True
         return False
 
     def _draw_bg(self, backend: UIDrawBackend, theme: ThemeSpec) -> None:
-        active = self.hovered or self.focused
-        fill = theme.button_hover if active else theme.button_fill
-        border = theme.accent_color if self.focused else theme.button_border
-        bw = max(theme.border_width, 2.0) if self.focused else theme.border_width
+        active = (self.hovered or self.focused) and self._enabled or self._selected
+        if not self._enabled and not self._selected:
+            fill = Color(
+                theme.button_fill.r * 0.7,
+                theme.button_fill.g * 0.7,
+                theme.button_fill.b * 0.7,
+                theme.button_fill.a * 0.75,
+            )
+            border = Color(
+                theme.button_border.r,
+                theme.button_border.g,
+                theme.button_border.b,
+                theme.button_border.a * 0.5,
+            )
+            bw = theme.border_width
+        else:
+            fill = theme.button_hover if active else theme.button_fill
+            border = (
+                theme.accent_color
+                if (self.focused or self._selected)
+                else theme.button_border
+            )
+            bw = max(theme.border_width, 2.0) if (self.focused or self._selected) else theme.border_width
         backend.draw_rect(
             self.rect.x,
             self.rect.y,
@@ -834,21 +1595,23 @@ class ButtonNode(UINode):
             return
         self._draw_bg(backend, theme)
         fs = self.font_size if self.font_size is not None else theme.font_size_for_role(self.font_role)
-        text_col = theme.button_text if self.enabled else theme.muted_text_color
-        lines = self.text.split("\n")
+        text_col = theme.button_text if (self._enabled or self._selected) else theme.muted_text_color
+        lines = self._text.split("\n")
         tx = self.rect.x + self.rect.width * 0.5
         if len(lines) == 1:
             backend.draw_text(
                 tx,
                 self.rect.y + self.rect.height * 0.5,
-                self.text,
+                self._text,
                 font_size=fs,
                 color=text_col,
                 anchor_x=TextAnchor.CENTER,
                 anchor_y=TextAnchor.MIDDLE,
             )
+            self.paint_dirty = False
             return
         _draw_styled_lines(backend, self.rect, lines, tx, TextAnchor.CENTER, text_col, fs)
+        self.paint_dirty = False
 
 
 class SaveSlotNode(ButtonNode):
@@ -862,24 +1625,55 @@ class SaveSlotNode(ButtonNode):
         thumbnail: str | None = None,
         thumbnail_path: Any | None = None,
         enabled: bool = True,
+        selected: bool = False,
         width: float | None = None,
         height: float | None = None,
+        min_width: float | None = None,
+        min_height: float | None = None,
         flex: float = 0.0,
+        flex_shrink: float = 1.0,
+        focus_id: str | None = None,
+        focus_group: str | None = None,
+        default_focus: bool = False,
+        default: bool | None = None,
     ) -> None:
-        super().__init__(text, action, enabled=enabled, width=width, height=height, flex=flex)
+        super().__init__(
+            text,
+            action,
+            enabled=enabled,
+            selected=selected,
+            width=width,
+            height=height,
+            min_width=min_width,
+            min_height=min_height,
+            flex=flex,
+            flex_shrink=flex_shrink,
+            focus_id=focus_id,
+            focus_group=focus_group,
+            default_focus=default_focus,
+            default=default,
+        )
         self.thumbnail = thumbnail
         self.thumbnail_path = thumbnail_path
+
+    def _attrs_key(self) -> tuple[Any, ...]:
+        return (*super()._attrs_key(), self.thumbnail)
+
+    def _refresh_callbacks_from(self, other: UINode) -> None:
+        super()._refresh_callbacks_from(other)
+        if isinstance(other, SaveSlotNode):
+            self.thumbnail_path = other.thumbnail_path
 
     def draw(self, backend: UIDrawBackend, theme: ThemeSpec = DEFAULT_THEME) -> None:
         if not self.visible:
             return
-        lines = self.text.split("\n")
+        lines = self._text.split("\n")
         if len(lines) <= 1:
             super().draw(backend, theme)
             return
         self._draw_bg(backend, theme)
         fs = self.font_size if self.font_size is not None else theme.font_size_for_role(self.font_role)
-        text_col = theme.button_text if self.enabled else theme.muted_text_color
+        text_col = theme.button_text if (self._enabled or self._selected) else theme.muted_text_color
         pad = max(8.0, 10.0 * (fs / 16.0))
         tx = self.rect.x + max(12.0, 16.0 * (fs / 16.0))
         if self.thumbnail is not None:
@@ -899,6 +1693,7 @@ class SaveSlotNode(ButtonNode):
         _draw_styled_lines(
             backend, self.rect, lines, tx, TextAnchor.LEFT, text_col, fs, styled=True
         )
+        self.paint_dirty = False
 
 
 class SliderNode(UINode):
@@ -911,16 +1706,54 @@ class SliderNode(UINode):
         *,
         width: float | None = 300.0,
         height: float | None = 22.0,
+        min_width: float | None = None,
+        min_height: float | None = None,
         flex: float = 0.0,
+        flex_shrink: float = 1.0,
+        focus_id: str | None = None,
+        focus_group: str | None = None,
+        default_focus: bool = False,
+        default: bool | None = None,
     ) -> None:
-        super().__init__(width=width, height=height, flex=flex, focusable=True, draggable=True)
-        self.value: float = max(0.0, min(1.0, float(value)))
+        super().__init__(
+            width=width,
+            height=height,
+            min_width=min_width,
+            min_height=min_height,
+            flex=flex,
+            flex_shrink=flex_shrink,
+            focusable=True,
+            draggable=True,
+            focus_id=focus_id,
+            focus_group=focus_group,
+            default_focus=default_focus,
+            default=default,
+        )
+        self._value: float = max(0.0, min(1.0, float(value)))
         self.on_change = on_change
 
+    @property
+    def value(self) -> float:
+        return self._value
+
+    @value.setter
+    def value(self, val: float) -> None:
+        clamped = max(0.0, min(1.0, float(val)))
+        if self._value != clamped:
+            self._value = clamped
+            self.invalidate_paint()
+
+    def _attrs_key(self) -> tuple[Any, ...]:
+        return (*super()._attrs_key(), round(self._value, 6))
+
+    def _refresh_callbacks_from(self, other: UINode) -> None:
+        if isinstance(other, SliderNode):
+            self.on_change = other.on_change
+
     def _set_value(self, new_val: float) -> None:
-        self.value = max(0.0, min(1.0, new_val))
+        self.value = new_val
         if self.on_change is not None:
-            self.on_change(self.value)
+            self.on_change(self._value)
 
     def _set_from_x(self, x: float) -> None:
         if self.rect.width <= 0.0:
@@ -939,10 +1772,10 @@ class SliderNode(UINode):
 
     def handle_key(self, key_name: str) -> bool:
         if key_name in ("left", "nav_left"):
-            self._set_value(self.value - 0.05)
+            self._set_value(self._value - 0.05)
             return True
         if key_name in ("right", "nav_right"):
-            self._set_value(self.value + 0.05)
+            self._set_value(self._value + 0.05)
             return True
         return False
 
@@ -962,7 +1795,7 @@ class SliderNode(UINode):
         backend.draw_rect(
             self.rect.x,
             self.rect.y,
-            self.rect.width * self.value,
+            self.rect.width * self._value,
             self.rect.height,
             theme.primary_color,
         )
@@ -972,7 +1805,7 @@ class SliderNode(UINode):
             self.rect.x,
             min(
                 self.rect.x + self.rect.width - knob_w,
-                self.rect.x + self.rect.width * self.value - knob_w / 2.0,
+                self.rect.x + self.rect.width * self._value - knob_w / 2.0,
             ),
         )
         backend.draw_rect(
@@ -984,6 +1817,7 @@ class SliderNode(UINode):
             border_color=border_col,
             border_width=1.0,
         )
+        self.paint_dirty = False
 
 
 def _fallback_measure(text: str, *, font_size: int = 14, **_kw: Any) -> tuple[float, float]:
@@ -1006,9 +1840,11 @@ class HistoryEntryNode(UINode):
         line_pad_y: float = 15.0,
         voice_col_width: float = 40.0,
         font_size: int = 14,
+        focus_id: str | None = None,
+        focus_group: str | None = None,
     ) -> None:
         children = [voice_button] if voice_button is not None else []
-        super().__init__(children=children)
+        super().__init__(children=children, focus_id=focus_id, focus_group=focus_group)
         self.speaker = speaker
         self.emotion = emotion
         self.text = text
@@ -1024,6 +1860,26 @@ class HistoryEntryNode(UINode):
         self._cached_spk_w: float = 0.0
         self._cached_col_w: float = 0.0
         self._cached_key: tuple[float, int, int] | None = None
+
+    def _attrs_key(self) -> tuple[Any, ...]:
+        return (
+            *super()._attrs_key(),
+            self.speaker,
+            self.emotion,
+            self.text,
+            self.max_lines,
+            self.min_row_height,
+            self.line_pad_y,
+            self.voice_col_width,
+            self.font_size,
+        )
+
+    def _refresh_callbacks_from(self, other: UINode) -> None:
+        self.voice_button = (
+            self.children[0] if self.children and isinstance(self.children[0], ButtonNode) else None
+        )
+        if isinstance(other, HistoryEntryNode):
+            self.on_activate = other.on_activate
 
     def _speaker_label(self) -> str:
         if not self.speaker:
@@ -1059,9 +1915,10 @@ class HistoryEntryNode(UINode):
                 self.rect.width, font_size, measure_fn
             )
             self._cached_key = key
+            self.invalidate_layout()
         return min(len(self._cached_lines), self.max_lines) != old_count
 
-    def measure(self, available_w: float, available_h: float) -> tuple[float, float]:
+    def _measure_impl(self, available_w: float, available_h: float) -> tuple[float, float]:
         lines, spk_w, col_w = self._compute_wrap(available_w, self.font_size, self._measure_fn)
         self._cached_lines = lines
         self._cached_spk_w = spk_w
@@ -1074,7 +1931,7 @@ class HistoryEntryNode(UINode):
         )
         return (available_w, row_h)
 
-    def layout(self, bounds: Rect) -> Rect:
+    def _layout_impl(self, bounds: Rect) -> Rect:
         self.rect = bounds
         if self.voice_button is not None:
             bw = self.voice_button.width if self.voice_button.width is not None else 32.0
@@ -1122,3 +1979,4 @@ class HistoryEntryNode(UINode):
             backend.draw_text(
                 text_x, curr_y + line_idx * line_h, line_str, color=text_col, font_size=fs
             )
+        self.paint_dirty = False

@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import ctypes
 import logging
+import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 try:
     import pyglet
+
+    pyglet.options.dpi_scaling = "platform"  # type: ignore[assignment]
+    pyglet.options.text_antialiasing = True
+
     from pyglet.graphics import Batch
+    from pyglet.math import Mat4
     from pyglet.window import key, mouse
 except ImportError as err:
     msg = (
@@ -18,10 +27,120 @@ except ImportError as err:
 
 from eager.backends.renderers.pyglet import PygletRenderer
 from eager.core.events import InputAction, normalize_keysym
+from eager.core.layout import LayoutResolver
 from eager.core.types import ScaleMode
 
 logger = logging.getLogger(__name__)
-__all__ = ["PygletPlayer"]
+__all__ = ["PygletPlayer", "compute_stage_projection", "get_platform_ui_scale"]
+
+
+def _parse_xft_dpi() -> float | None:
+    if not os.environ.get("DISPLAY"):
+        return None
+    try:
+        out = subprocess.check_output(
+            ["xrdb", "-query"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=0.25,
+        )
+        for line in out.splitlines():
+            if line.lower().startswith("xft.dpi:"):
+                val = float(line.split(":", 1)[1].strip())
+                if val > 0.0:
+                    return val / 96.0
+    except Exception:  # noqa: BLE001, S110
+        pass
+    return None
+
+
+def get_platform_ui_scale(window: Any = None) -> float:
+    """Return the OS physical UI scale factor (e.g. ``1.5`` or ``2.0`` on HiDPI displays)."""
+    if window is not None and hasattr(window, "get_pixel_ratio"):
+        try:
+            pr = float(window.get_pixel_ratio())
+            if pr > 1.0:
+                return pr
+        except (AttributeError, TypeError, ValueError):
+            pass
+
+    if sys.platform == "win32":
+        hwnd = getattr(window, "_hwnd", None) if window is not None else None
+        if hwnd:
+            try:
+                user32 = getattr(ctypes, "windll", None)
+                if user32 is not None and hasattr(user32.user32, "GetDpiForWindow"):
+                    dpi = float(user32.user32.GetDpiForWindow(hwnd))
+                    if dpi > 0.0:
+                        return dpi / 96.0
+            except Exception:  # noqa: BLE001, S110
+                pass
+    elif sys.platform.startswith("linux"):
+        for var in ("GDK_SCALE", "QT_SCALE_FACTOR"):
+            raw = os.environ.get(var)
+            if raw:
+                try:
+                    val = float(raw)
+                    if val > 0.0:
+                        dpi_mult = 1.0
+                        if var == "GDK_SCALE" and (gdk_dpi := os.environ.get("GDK_DPI_SCALE")):
+                            try:
+                                dpi_mult = max(0.25, float(gdk_dpi))
+                            except ValueError:
+                                pass
+                        return val * dpi_mult
+                except ValueError:
+                    pass
+        if (xft_scale := _parse_xft_dpi()) is not None:
+            return xft_scale
+
+    if window is not None and hasattr(window, "dpi"):
+        try:
+            wdpi = float(window.dpi)
+            if wdpi > 0.0:
+                return wdpi / 96.0
+        except (AttributeError, TypeError, ValueError):
+            pass
+    return 1.0
+
+
+def compute_stage_projection(
+    virt_w: int,
+    virt_h: int,
+    fb_w: int,
+    fb_h: int,
+    scale_mode: ScaleMode,
+) -> tuple[tuple[int, int, int, int], Mat4, tuple[float, float, float, float]]:
+    """Compute ``(stage_viewport, stage_proj, proj_bounds)`` in physical framebuffer pixels."""
+    vw = max(1.0, float(virt_w))
+    vh = max(1.0, float(virt_h))
+    fw = max(1, int(fb_w))
+    fh = max(1, int(fb_h))
+
+    if scale_mode == ScaleMode.STRETCH:
+        bounds = (0.0, vw, 0.0, vh)
+        viewport = (0, 0, fw, fh)
+    elif scale_mode == ScaleMode.CROP:
+        scale = max(float(fw) / vw, float(fh) / vh)
+        crop_w = float(fw) / scale
+        crop_h = float(fh) / scale
+        left = (vw - crop_w) * 0.5
+        bottom = (vh - crop_h) * 0.5
+        bounds = (left, left + crop_w, bottom, bottom + crop_h)
+        viewport = (0, 0, fw, fh)
+    else:
+        trans = LayoutResolver(int(vw), int(vh)).compute_viewport_transform(
+            fw, fh, mode=scale_mode
+        )
+        vx = max(0, round(trans.offset_x))
+        vy = max(0, round(float(fh) - trans.offset_y - trans.viewport_height))
+        v_w = max(1, round(trans.viewport_width))
+        v_h = max(1, round(trans.viewport_height))
+        viewport = (vx, vy, v_w, v_h)
+        bounds = (0.0, vw, 0.0, vh)
+
+    proj = Mat4.orthogonal_projection(bounds[0], bounds[1], bounds[2], bounds[3], -1.0, 1.0)
+    return viewport, proj, bounds
 
 
 class PygletPlayer(pyglet.window.Window):
@@ -42,6 +161,8 @@ class PygletPlayer(pyglet.window.Window):
     ) -> None:
         if uncapped:
             vsync = False
+        pyglet.options.dpi_scaling = "platform"  # type: ignore[assignment]
+        pyglet.options.text_antialiasing = True
         super().__init__(
             width=width, height=height, caption=title, resizable=True, vsync=vsync, visible=False
         )
@@ -60,6 +181,17 @@ class PygletPlayer(pyglet.window.Window):
             window=self,
             ui_batch=self._ui_batch,
         )
+        self.logical_size: tuple[int, int] = (width, height)
+        self.framebuffer_size: tuple[int, int] = (width, height)
+        self.pixel_ratio: float = 1.0
+        self.ui_scale: float = 1.0
+        self.stage_viewport: tuple[int, int, int, int] = (0, 0, width, height)
+        self.stage_proj: Mat4 = Mat4.orthogonal_projection(0.0, 1920.0, 0.0, 1080.0, -1.0, 1.0)
+        self.stage_proj_bounds: tuple[float, float, float, float] = (0.0, 1920.0, 0.0, 1080.0)
+        self.ui_proj: Mat4 = Mat4.orthogonal_projection(
+            0.0, float(width), 0.0, float(height), -1.0, 1.0
+        )
+        self._update_projections(width, height)
         bounds = (
             self.renderer._current_transform.dest_rect
             if self.renderer._current_transform is not None
@@ -81,8 +213,64 @@ class PygletPlayer(pyglet.window.Window):
             pyglet.clock.schedule_interval(self.tick, 1.0 / 60.0)
         logger.debug("PygletPlayer initialized (%dx%d, uncapped=%s)", width, height, uncapped)
 
+    def _virtual_stage_size(self) -> tuple[int, int]:
+        comp = getattr(self.session, "compositor", None)
+        if comp is not None and getattr(comp, "layout", None) is not None:
+            return (int(comp.layout.virtual_width), int(comp.layout.virtual_height))
+        if self.renderer._cached_virt_size is not None:
+            return self.renderer._cached_virt_size
+        return (1920, 1080)
+
+    def _update_projections(self, width: int, height: int) -> None:
+        win_w = max(1, int(width))
+        win_h = max(1, int(height))
+        pr = float(self.get_pixel_ratio()) if hasattr(self, "get_pixel_ratio") else 1.0
+        if pr <= 0.0:
+            pr = 1.0
+        if hasattr(self, "get_size") and hasattr(self, "get_framebuffer_size") and self.get_size() == (win_w, win_h):
+            fb_w, fb_h = self.get_framebuffer_size()
+            fb_w, fb_h = max(1, int(fb_w)), max(1, int(fb_h))
+        else:
+            fb_w, fb_h = max(1, round(win_w * pr)), max(1, round(win_h * pr))
+        self.logical_size = (win_w, win_h)
+        self.framebuffer_size = (fb_w, fb_h)
+        self.pixel_ratio = pr
+        self.ui_scale = get_platform_ui_scale(self)
+
+        virt_w, virt_h = self._virtual_stage_size()
+        stage_vp, stage_proj, proj_bounds = compute_stage_projection(
+            virt_w, virt_h, fb_w, fb_h, self.renderer.scale_mode
+        )
+        self.stage_viewport = stage_vp
+        self.stage_proj = stage_proj
+        self.stage_proj_bounds = proj_bounds
+        self.ui_proj = Mat4.orthogonal_projection(0.0, float(win_w), 0.0, float(win_h), -1.0, 1.0)
+        self.renderer.set_dual_pass_projections(
+            stage_viewport=stage_vp,
+            stage_proj=stage_proj,
+            ui_viewport=(0, 0, fb_w, fb_h),
+            ui_proj=self.ui_proj,
+            framebuffer_size=(fb_w, fb_h),
+            pixel_ratio=pr,
+        )
+
     def _ui_coords(self, x: int, y: int) -> tuple[float, float]:
-        return (float(x), float(self.height - y))
+        return (float(x), float(self.logical_size[1] - y))
+
+    def screen_to_stage(self, x: float, y: float, *, top_down: bool = False) -> tuple[float, float]:
+        """Convert logical window mouse coordinates to virtual stage coordinates."""
+        win_h = self.logical_size[1]
+        py_gl = float(win_h - y) if top_down else float(y)
+        px = float(x) * self.pixel_ratio
+        py = py_gl * self.pixel_ratio
+        vx, vy, vw, vh = self.stage_viewport
+        nx = (px - float(vx)) / max(1.0, float(vw))
+        ny = (py - float(vy)) / max(1.0, float(vh))
+        left, right, bottom, top = self.stage_proj_bounds
+        stage_x = left + nx * (right - left)
+        stage_y_gl = bottom + ny * (top - bottom)
+        _, virt_h = self._virtual_stage_size()
+        return (stage_x, float(virt_h) - stage_y_gl)
 
     @property
     def current_speaker(self) -> str | None:
@@ -125,10 +313,10 @@ class PygletPlayer(pyglet.window.Window):
             self._fullscreen_toggle_failed = True
         return not self._fullscreen_toggle_failed
 
-    def on_resize(self, width: int, height: int) -> None:
-        super().on_resize(width, height)
+    def on_resize(self, width: int, height: int) -> Any:
         bounds = None
         if getattr(self, "renderer", None) is not None:
+            self._update_projections(width, height)
             self.renderer.on_resize(width, height)
             if self.renderer._current_transform is not None:
                 bounds = self.renderer._current_transform.dest_rect
@@ -137,6 +325,7 @@ class PygletPlayer(pyglet.window.Window):
         screens = getattr(self.session, "screens", None)
         if screens is not None:
             screens.set_viewport(width, height, bounds=bounds)
+        return pyglet.event.EVENT_HANDLED
 
     def _on_session_quit(self) -> None:
         self._quit_dispatched = True
@@ -164,7 +353,16 @@ class PygletPlayer(pyglet.window.Window):
         pyglet.app.run(interval=0.0) if self.uncapped else pyglet.app.run()
 
     def on_draw(self) -> None:
-        self.session.draw(self.renderer, self.width, self.height)
+        win_w, win_h = self.logical_size
+        self.renderer.set_dual_pass_projections(
+            stage_viewport=self.stage_viewport,
+            stage_proj=self.stage_proj,
+            ui_viewport=(0, 0, self.framebuffer_size[0], self.framebuffer_size[1]),
+            ui_proj=self.ui_proj,
+            framebuffer_size=self.framebuffer_size,
+            pixel_ratio=self.pixel_ratio,
+        )
+        self.session.draw(self.renderer, win_w, win_h)
 
     def on_mouse_motion(self, x: int, y: int, dx: int, dy: int) -> None:
         ux, uy = self._ui_coords(x, y)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, ClassVar
 
 from eager.backends.types import UIDrawBackend
@@ -22,6 +22,7 @@ from eager.ui.layout import (
     Padding,
     Panel,
     SaveSlotNode,
+    ScrollAdjustment,
     ScrollContainer,
     SliderNode,
     Spacer,
@@ -29,6 +30,7 @@ from eager.ui.layout import (
     UINode,
     VBox,
     collect_nodes,
+    reconcile_subtree,
 )
 from eager.ui.theme import DEFAULT_THEME, ThemeSpec
 
@@ -50,6 +52,17 @@ __all__ = [
 # ── Screen Base & Manager ────────────────────────────────────────────────────
 
 
+_FOCUS_CROSSRANGE_PENALTY: float = 1024.0
+
+
+def _interval_gap(a0: float, a1: float, b0: float, b1: float) -> float:
+    if a1 <= b0:
+        return b0 - a1
+    if b1 <= a0:
+        return a0 - b1
+    return 0.0
+
+
 class Screen(_ViewportBox):
     """Base class for visual novel modal/full-screen UI menus."""
 
@@ -62,6 +75,11 @@ class Screen(_ViewportBox):
         self.theme: ThemeSpec = DEFAULT_THEME
         self.root_node: UINode | None = None
         self._focused_index: int = -1
+        self._focused_id: str | None = None
+        self._focused_group: str | None = None
+        self._group_focus: dict[str, str] = {}
+        self._focus_source: str = "keyboard"
+        self.focus_crossrange_penalty: float = _FOCUS_CROSSRANGE_PENALTY
         self._dragging_node: UINode | None = None
 
     @property
@@ -81,16 +99,71 @@ class Screen(_ViewportBox):
     def _focusables(self) -> list[UINode]:
         return self.root_node.iter_focusable() if self.root_node is not None else []
 
+    def _clear_hover(self) -> None:
+        for btn in self.buttons:
+            if btn.hovered:
+                btn.hovered = False
+
+    def _record_focus_identity(self, node: UINode | None) -> None:
+        if node is None:
+            return
+        if node.focus_id is not None:
+            self._focused_id = node.focus_id
+            if node.focus_group is not None:
+                self._group_focus[node.focus_group] = node.focus_id
+        if node.focus_group is not None:
+            self._focused_group = node.focus_group
+
     def _sync_focus(self) -> None:
         focusables = self._focusables()
         if self._focused_index >= len(focusables):
             self._focused_index = -1
         for idx, node in enumerate(focusables):
-            node.focused = idx == self._focused_index
+            is_foc = idx == self._focused_index
+            node.focused = is_foc
+            if is_foc:
+                self._record_focus_identity(node)
+
+    def _restore_focus_index(self, focusables: list[UINode]) -> None:
+        if not focusables:
+            self._focused_index = -1
+            return
+        if self._focused_id is not None:
+            for idx, node in enumerate(focusables):
+                if node.focus_id == self._focused_id and (
+                    self._focused_group is None or node.focus_group == self._focused_group
+                ):
+                    self._focused_index = idx
+                    return
+            for idx, node in enumerate(focusables):
+                if node.focus_id == self._focused_id:
+                    self._focused_index = idx
+                    return
+            if self._focused_group and (
+                mem_id := self._group_focus.get(self._focused_group)
+            ) is not None:
+                for idx, node in enumerate(focusables):
+                    if node.focus_id == mem_id:
+                        self._focused_index = idx
+                        return
+            # Focused ID vanished (e.g. tab switch or item deleted): fall back to default=True
+            for idx, node in enumerate(focusables):
+                if node.default_focus:
+                    self._focused_index = idx
+                    return
+            self._focused_index = -1
+            return
+        if 0 <= self._focused_index < len(focusables):
+            return
+        for idx, node in enumerate(focusables):
+            if node.default_focus:
+                self._focused_index = idx
+                return
 
     def _set_root(self, node: UINode) -> None:
-        self.root_node = node
-        node.layout(self._content_rect())
+        self.root_node = reconcile_subtree(self.root_node, node)
+        self.root_node.layout(self._content_rect())
+        self._restore_focus_index(self._focusables())
         self._sync_focus()
 
     def _centered_menu_root(
@@ -104,9 +177,23 @@ class Screen(_ViewportBox):
         title_gap: float,
         btn_height: float,
         btn_gap: float,
+        focus_group: str | None = None,
+        focus_ids: Sequence[str] | None = None,
     ) -> None:
         sx, sy = self._ui_scale()
         bw = self.theme.button_width * sx
+        btn_nodes = [
+            ButtonNode(
+                lbl,
+                cb,
+                width=bw,
+                height=btn_height * sy,
+                focus_id=focus_ids[idx] if focus_ids is not None and idx < len(focus_ids) else None,
+                focus_group=focus_group,
+                default=(idx == 0 and focus_ids is not None),
+            )
+            for idx, (lbl, cb) in enumerate(items)
+        ]
         self._set_root(
             Panel(
                 VBox(
@@ -121,7 +208,7 @@ class Screen(_ViewportBox):
                         ),
                         Spacer(height=title_gap * sy),
                         VBox(
-                            [ButtonNode(lbl, cb, width=bw, height=btn_height * sy) for lbl, cb in items],
+                            btn_nodes,
                             gap=btn_gap * sy,
                             align="center",
                         ),
@@ -137,9 +224,88 @@ class Screen(_ViewportBox):
 
     def _focus_node(self, target: UINode | None) -> None:
         focusables = self._focusables()
-        if target is not None and target in focusables:
-            self._focused_index = focusables.index(target)
+        if target is not None:
+            idx = next((i for i, n in enumerate(focusables) if n is target), -1)
+            if idx >= 0:
+                self._focused_index = idx
+                self._record_focus_identity(target)
         self._sync_focus()
+
+    def _find_spatial_target(
+        self, cur: UINode, focusables: list[UINode], dx: int, dy: int
+    ) -> int | None:
+        cr = cur.rect
+        cx = cr.x + cr.width * 0.5
+        cy = cr.y + cr.height * 0.5
+        best_idx: int | None = None
+        best_score = float("inf")
+        for idx, cand in enumerate(focusables):
+            if cand is cur:
+                continue
+            tr = cand.rect
+            tx = tr.x + tr.width * 0.5
+            ty = tr.y + tr.height * 0.5
+            if dx > 0:
+                primary = tx - cx
+                cross_gap = _interval_gap(cr.y, cr.y + cr.height, tr.y, tr.y + tr.height)
+                center_cross = abs(ty - cy)
+            elif dx < 0:
+                primary = cx - tx
+                cross_gap = _interval_gap(cr.y, cr.y + cr.height, tr.y, tr.y + tr.height)
+                center_cross = abs(ty - cy)
+            elif dy > 0:
+                primary = ty - cy
+                cross_gap = _interval_gap(cr.x, cr.x + cr.width, tr.x, tr.x + tr.width)
+                center_cross = abs(tx - cx)
+            else:
+                primary = cy - ty
+                cross_gap = _interval_gap(cr.x, cr.x + cr.width, tr.x, tr.x + tr.width)
+                center_cross = abs(tx - cx)
+            if primary <= 1e-6:
+                continue
+            score = primary + cross_gap * self.focus_crossrange_penalty + center_cross * 0.5
+            if score < best_score:
+                best_score = score
+                best_idx = idx
+        return best_idx
+
+    def _focus_direction(self, dx: int, dy: int, *, wrap: bool = True) -> bool:
+        focusables = self._focusables()
+        if not focusables:
+            return False
+        self._focus_source = "keyboard"
+        self._clear_hover()
+        if not (0 <= self._focused_index < len(focusables)):
+            self._focused_index = len(focusables) - 1 if (dx < 0 or dy < 0) else 0
+            self._record_focus_identity(focusables[self._focused_index])
+            self._sync_focus()
+            return True
+        cur = focusables[self._focused_index]
+        target_idx = self._find_spatial_target(cur, focusables, dx, dy)
+        if target_idx is not None:
+            self._focused_index = target_idx
+            self._record_focus_identity(focusables[target_idx])
+            self._sync_focus()
+            return True
+        if wrap and dx == 0:
+            step = -1 if dy < 0 else 1
+            self._focused_index = (self._focused_index + step) % len(focusables)
+            self._record_focus_identity(focusables[self._focused_index])
+            self._sync_focus()
+            return True
+        return False
+
+    def focus_left(self) -> bool:
+        return self._focus_direction(-1, 0, wrap=False)
+
+    def focus_right(self) -> bool:
+        return self._focus_direction(1, 0, wrap=False)
+
+    def focus_up(self) -> bool:
+        return self._focus_direction(0, -1, wrap=True)
+
+    def focus_down(self) -> bool:
+        return self._focus_direction(0, 1, wrap=True)
 
     def set_viewport(self, width: int, height: int, *, bounds: Rect | None = None) -> None:
         if self.viewport_width != width or self.viewport_height != height or self._bounds != bounds:
@@ -178,10 +344,19 @@ class Screen(_ViewportBox):
         self.root_node.handle_hover(x, y)
         new_hovered = [b.hovered for b in btns]
         changed = prev_hovered != new_hovered
-        for idx, b in enumerate(btns):
-            if b.hovered and not prev_hovered[idx]:
-                self._focus_node(b)
-                break
+        hovered_btn = next((b for b in btns if b.hovered), None)
+        if hovered_btn is not None:
+            self._focus_source = "pointer"
+            self._focus_node(hovered_btn)
+        else:
+            hit = self.root_node.hit_test(x, y)
+            if hit is not None and hit.focusable:
+                self._focus_source = "pointer"
+                self._focus_node(hit)
+            elif self._focus_source == "pointer" and any(prev_hovered) and not any(new_hovered):
+                self._focused_index = -1
+                self._focused_id = None
+                self._sync_focus()
         return changed
 
     def handle_mouse_click(self, x: float, y: float) -> bool:
@@ -192,6 +367,7 @@ class Screen(_ViewportBox):
         if handled:
             self._dragging_node = hit if (hit is not None and hit.draggable) else None
             if hit is not None and hit.focusable:
+                self._focus_source = "pointer"
                 self._focus_node(hit)
         else:
             self._dragging_node = None
@@ -224,29 +400,31 @@ class Screen(_ViewportBox):
             and focusables
             and not self.buttons
         ):
+            self._focus_source = "keyboard"
             self._focused_index = 0
+            self._record_focus_identity(focusables[0])
             self._sync_focus()
             return focusables[0].handle_key(k)
 
-        if k in (
-            "up",
-            "nav_up",
-            "left",
-            "nav_left",
-            "shift+tab",
-            "down",
-            "nav_down",
-            "right",
-            "nav_right",
-            "tab",
-        ):
+        if k in ("up", "nav_up"):
+            return self.focus_up()
+        if k in ("down", "nav_down"):
+            return self.focus_down()
+        if k in ("left", "nav_left"):
+            return self.focus_left()
+        if k in ("right", "nav_right"):
+            return self.focus_right()
+        if k in ("shift+tab", "tab"):
             if not focusables:
                 return False
-            step = -1 if k in ("up", "nav_up", "left", "nav_left", "shift+tab") else 1
+            self._focus_source = "keyboard"
+            self._clear_hover()
+            step = -1 if k == "shift+tab" else 1
             if 0 <= self._focused_index < len(focusables):
                 self._focused_index = (self._focused_index + step) % len(focusables)
             else:
                 self._focused_index = len(focusables) - 1 if step < 0 else 0
+            self._record_focus_identity(focusables[self._focused_index])
             self._sync_focus()
             return True
 
@@ -472,6 +650,7 @@ def _make_tabs_row(
     height: float,
     gap: float,
     justify: str = "start",
+    focus_group: str = "tabs",
 ) -> HBox:
     return HBox(
         [
@@ -480,6 +659,8 @@ def _make_tabs_row(
                 action=lambda k=key: on_select(k),
                 width=width,
                 height=height,
+                focus_id=f"tab_{key}",
+                focus_group=focus_group,
             )
             for key, label in tabs
         ],
@@ -496,9 +677,17 @@ def _make_pager_nodes(
     btn_h: float,
     page_text: str | None = None,
     label_w: float = 0.0,
+    focus_group: str = "pager",
 ) -> list[UINode]:
     nodes: list[UINode] = [
-        ButtonNode("< Prev", action=lambda: on_page(-1), width=btn_w, height=btn_h),
+        ButtonNode(
+            "< Prev",
+            action=lambda: on_page(-1),
+            width=btn_w,
+            height=btn_h,
+            focus_id="prev_page",
+            focus_group=focus_group,
+        ),
     ]
     if page_text is not None:
         nodes.append(
@@ -511,7 +700,16 @@ def _make_pager_nodes(
                 height=btn_h,
             )
         )
-    nodes.append(ButtonNode("Next >", action=lambda: on_page(1), width=btn_w, height=btn_h))
+    nodes.append(
+        ButtonNode(
+            "Next >",
+            action=lambda: on_page(1),
+            width=btn_w,
+            height=btn_h,
+            focus_id="next_page",
+            focus_group=focus_group,
+        )
+    )
     return nodes
 
 
@@ -555,6 +753,8 @@ class TitleScreen(Screen):
             title_gap=64.0,
             btn_height=self.theme.button_height,
             btn_gap=self.theme.gap,
+            focus_group="main_menu",
+            focus_ids=("start_game", "load_game", "preferences", "extras", "quit"),
         )
 
 
@@ -591,6 +791,16 @@ class GameMenuScreen(Screen):
             title_gap=25.0,
             btn_height=44.0,
             btn_gap=8.0,
+            focus_group="game_menu",
+            focus_ids=(
+                "resume",
+                "save_game",
+                "load_game",
+                "history",
+                "preferences",
+                "main_menu",
+                "quit_game",
+            ),
         )
 
 
@@ -683,6 +893,9 @@ class SaveLoadScreen(Screen):
                     action=self._make_slot_action(sname, meta is not None),
                     thumbnail=thumb_id,
                     thumbnail_path=thumb_path,
+                    focus_id=f"slot_{sname}",
+                    focus_group="slots",
+                    default=(i == 0),
                 )
             )
 
@@ -695,12 +908,21 @@ class SaveLoadScreen(Screen):
             self.rebuild_layout()
 
         footer_nodes: list[UINode] = [
-            ButtonNode("Back", action=_hide_screen_cb(self), width=140.0 * sx, height=40.0 * sy),
+            ButtonNode(
+                "Back",
+                action=_hide_screen_cb(self),
+                width=140.0 * sx,
+                height=40.0 * sy,
+                focus_id="back",
+                focus_group="footer",
+            ),
             ButtonNode(
                 "Delete: ON" if self.delete_mode else "Delete Slot",
                 action=toggle_delete,
                 width=140.0 * sx,
                 height=40.0 * sy,
+                focus_id="delete_toggle",
+                focus_group="footer",
             ),
             Spacer(),
         ]
@@ -795,6 +1017,7 @@ class PreferencesScreen(Screen):
             norm_val: float,
             cb: Callable[[float], None],
             fmt: Callable[[float], str],
+            focus_id: str,
         ) -> None:
             clamped = max(0.0, min(1.0, norm_val))
             val_lbl = LabelNode(
@@ -813,7 +1036,14 @@ class PreferencesScreen(Screen):
                 HBox(
                     [
                         LabelNode(title, width=170.0 * sx, height=24.0 * sy),
-                        SliderNode(clamped, on_change=_on_change, width=300.0 * sx, height=22.0 * sy),
+                        SliderNode(
+                            clamped,
+                            on_change=_on_change,
+                            width=300.0 * sx,
+                            height=22.0 * sy,
+                            focus_id=focus_id,
+                            focus_group="sliders",
+                        ),
                         val_lbl,
                     ],
                     gap=12.0 * sx,
@@ -834,6 +1064,7 @@ class PreferencesScreen(Screen):
                 getattr(prefs, field_name, default) if prefs else default,
                 _vol_cb,
                 lambda v: f"{round(v * 100)}%",
+                f"slider_{field_name}",
             )
 
         raw_speed = getattr(prefs, "text_speed", 50.0) if prefs else 50.0
@@ -853,6 +1084,7 @@ class PreferencesScreen(Screen):
             speed_norm,
             _speed_cb,
             lambda v: "Instant" if v >= 0.99 else f"{round(20.0 + (v / 0.99) * 180.0)} cps",
+            "slider_text_speed",
         )
 
         raw_auto = getattr(prefs, "auto_forward_time", 3.0) if prefs else 3.0
@@ -867,6 +1099,7 @@ class PreferencesScreen(Screen):
             (raw_auto - 1.0) / 9.0,
             _auto_cb,
             lambda v: f"{1.0 + v * 9.0:.1f}s",
+            "slider_auto_forward",
         )
 
         def _toggle_fs() -> None:
@@ -910,13 +1143,18 @@ class PreferencesScreen(Screen):
             return "[ ON ]" if (getattr(prefs, attr, default) if prefs else default) else "[ OFF ]"
 
         option_items = [
-            (f"Fullscreen: {_on_off('fullscreen', False)}", _toggle_fs),
-            (f"Skip Unseen: {_on_off('skip_unseen', False)}", _toggle_bool("skip_unseen", False)),
+            ("opt_fullscreen", f"Fullscreen: {_on_off('fullscreen', False)}", _toggle_fs),
             (
+                "opt_skip_unseen",
+                f"Skip Unseen: {_on_off('skip_unseen', False)}",
+                _toggle_bool("skip_unseen", False),
+            ),
+            (
+                "opt_autosave",
                 f"Autosave: {_on_off('autosave_enabled', True)}",
                 _toggle_bool("autosave_enabled", True),
             ),
-            (f"Language: {cur_locale.upper()}", _cycle_locale),
+            ("opt_language", f"Language: {cur_locale.upper()}", _cycle_locale),
         ]
         options_col = VBox(
             [
@@ -924,8 +1162,15 @@ class PreferencesScreen(Screen):
                     "Options", font_size=scale_font_size(18, vh), height=30.0 * sy
                 ),
                 *[
-                    ButtonNode(label, cb, width=220.0 * sx, height=36.0 * sy)
-                    for label, cb in option_items
+                    ButtonNode(
+                        label,
+                        cb,
+                        width=220.0 * sx,
+                        height=36.0 * sy,
+                        focus_id=fid,
+                        focus_group="options",
+                    )
+                    for fid, label, cb in option_items
                 ],
             ],
             gap=10.0 * sy,
@@ -950,6 +1195,9 @@ class PreferencesScreen(Screen):
                                         action=_hide_screen_cb(self),
                                         width=140.0 * sx,
                                         height=40.0 * sy,
+                                        focus_id="back",
+                                        focus_group="footer",
+                                        default=True,
                                     )
                                 ],
                                 height=40.0 * sy,
@@ -975,6 +1223,7 @@ class HistoryScreen(Screen):
     """Backlog / History screen displaying past dialogue and narration."""
 
     def __init__(self, viewport_width: int = 1280, viewport_height: int = 720) -> None:
+        self._scroll_adjustment = ScrollAdjustment(step_increment=65.0)
         self._scroll_container: ScrollContainer | None = None
         self._built_state: tuple[int, int, int] | None = None
         super().__init__("history", viewport_width=viewport_width, viewport_height=viewport_height)
@@ -982,11 +1231,11 @@ class HistoryScreen(Screen):
 
     @property
     def scroll_offset(self) -> float:
-        return self._scroll_container.scroll_offset if self._scroll_container is not None else 0.0
+        return self._scroll_adjustment.value
 
     @property
     def max_scroll(self) -> float:
-        return self._scroll_container.max_scroll if self._scroll_container is not None else 0.0
+        return self._scroll_adjustment.max_value
 
     def on_enter(self, session: Any) -> None:
         super().on_enter(session)
@@ -1026,11 +1275,8 @@ class HistoryScreen(Screen):
         sx, sy = self._ui_scale()
         vh = max(1, round(rect.height))
         entry_fs = scale_font_size(14, vh)
-        prev_offset = self._scroll_container.scroll_offset if self._scroll_container is not None else None
-        was_at_bottom = (
-            self._scroll_container is not None
-            and abs(self._scroll_container.scroll_offset - self._scroll_container.max_scroll) < 1.0
-        )
+        prev_has_scroll = self._scroll_container is not None
+        was_at_bottom = prev_has_scroll and self._scroll_adjustment.at_bottom
 
         entries = self._backlog_entries()
         self._built_state = (len(entries), self.viewport_width, self.viewport_height)
@@ -1046,6 +1292,8 @@ class HistoryScreen(Screen):
                     font_role="small",
                     width=32.0 * sx,
                     height=28.0 * sy,
+                    focus_id=f"voice_{idx}",
+                    focus_group="history_entries",
                 )
                 if voice
                 else None
@@ -1061,6 +1309,8 @@ class HistoryScreen(Screen):
                     line_pad_y=15.0 * sy,
                     voice_col_width=40.0 * sx,
                     font_size=entry_fs,
+                    focus_id=f"entry_{idx}",
+                    focus_group="history_entries",
                 )
             )
 
@@ -1069,6 +1319,8 @@ class HistoryScreen(Screen):
             self._scroll_container = ScrollContainer(
                 VBox(entry_nodes, gap=0.0),
                 scroll_step=65.0 * sy,
+                adjustment=self._scroll_adjustment,
+                min_height=0.0,
                 flex=1.0,
             )
             body = self._scroll_container
@@ -1087,8 +1339,22 @@ class HistoryScreen(Screen):
 
         side_controls = VBox(
             [
-                ButtonNode("^ Up", action=self.scroll_up, width=100.0 * sx, height=40.0 * sy),
-                ButtonNode("v Down", action=self.scroll_down, width=100.0 * sx, height=40.0 * sy),
+                ButtonNode(
+                    "^ Up",
+                    action=self.scroll_up,
+                    width=100.0 * sx,
+                    height=40.0 * sy,
+                    focus_id="scroll_up",
+                    focus_group="history_nav",
+                ),
+                ButtonNode(
+                    "v Down",
+                    action=self.scroll_down,
+                    width=100.0 * sx,
+                    height=40.0 * sy,
+                    focus_id="scroll_down",
+                    focus_group="history_nav",
+                ),
                 Spacer(),
             ],
             gap=20.0 * sy,
@@ -1103,7 +1369,7 @@ class HistoryScreen(Screen):
                                 LabelNode("Dialogue History", font_role="header", height=38.0 * sy),
                                 insets=EdgeInsets(left=40.0 * sx),
                             ),
-                            HBox([body, side_controls], gap=16.0 * sx, flex=1.0),
+                            HBox([body, side_controls], gap=16.0 * sx, min_height=0.0, flex=1.0),
                             Padding(
                                 HBox(
                                     [
@@ -1112,6 +1378,9 @@ class HistoryScreen(Screen):
                                             action=_hide_screen_cb(self),
                                             width=140.0 * sx,
                                             height=40.0 * sy,
+                                            focus_id="back",
+                                            focus_group="footer",
+                                            default=True,
                                         )
                                     ],
                                     height=40.0 * sy,
@@ -1130,12 +1399,11 @@ class HistoryScreen(Screen):
             )
         )
         if self._scroll_container is not None:
-            if was_at_bottom or prev_offset is None:
+            if was_at_bottom or not prev_has_scroll:
                 self._scroll_container.scroll_to_bottom()
             else:
-                self._scroll_container.scroll_offset = min(
-                    self._scroll_container.max_scroll, prev_offset
-                )
+                self._scroll_adjustment.clamp()
+                self._scroll_container.invalidate_layout()
                 self._scroll_container.layout(self._scroll_container.rect)
 
     def draw(self, backend: UIDrawBackend, width: int, height: int) -> None:
@@ -1198,13 +1466,21 @@ class ConfirmModalScreen(Screen):
                         HBox(
                             [
                                 ButtonNode(
-                                    "Confirm", action=_confirm, width=160.0 * sx, height=44.0 * sy
+                                    "Confirm",
+                                    action=_confirm,
+                                    width=160.0 * sx,
+                                    height=44.0 * sy,
+                                    focus_id="confirm",
+                                    focus_group="modal",
+                                    default=True,
                                 ),
                                 ButtonNode(
                                     "Cancel",
                                     action=_hide_screen_cb(self),
                                     width=160.0 * sx,
                                     height=44.0 * sy,
+                                    focus_id="cancel",
+                                    focus_group="modal",
                                 ),
                             ],
                             gap=28.0 * sx,
@@ -1268,7 +1544,15 @@ class ExtrasScreen(Screen):
         if not page_items:
             return _empty_notice(empty_msg, 40.0 * sy)
         return GridBox(
-            [ButtonNode(label_fn(item_id), action=action_fn(item_id)) for item_id in page_items],
+            [
+                ButtonNode(
+                    label_fn(item_id),
+                    action=action_fn(item_id),
+                    focus_id=f"item_{item_id}",
+                    focus_group="extras_grid",
+                )
+                for item_id in page_items
+            ],
             columns=cols,
             rows=3 if cols == 4 else 4,
             gap_x=24.0 * sx,
@@ -1300,6 +1584,9 @@ class ExtrasScreen(Screen):
                                                 )[1],
                                                 width=130.0 * sx,
                                                 height=44.0 * sy,
+                                                focus_id="close_preview",
+                                                focus_group="preview",
+                                                default=True,
                                             ),
                                         ],
                                         height=44.0 * sy,
@@ -1318,7 +1605,15 @@ class ExtrasScreen(Screen):
             self.rebuild_layout()
 
         footer_left: list[UINode] = [
-            ButtonNode("Back", action=_hide_screen_cb(self), width=140.0 * sx, height=44.0 * sy),
+            ButtonNode(
+                "Back",
+                action=_hide_screen_cb(self),
+                width=140.0 * sx,
+                height=44.0 * sy,
+                focus_id="back",
+                focus_group="footer",
+                default=True,
+            ),
         ]
         footer_right: list[UINode] = []
         unlocks = self._get_unlocks()
@@ -1367,6 +1662,8 @@ class ExtrasScreen(Screen):
                     ),
                     width=160.0 * sx,
                     height=44.0 * sy,
+                    focus_id="stop_music",
+                    focus_group="footer",
                 )
             )
             items = list(unlocks.unlocked_tracks) if unlocks is not None else []

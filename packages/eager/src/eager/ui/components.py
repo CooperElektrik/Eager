@@ -393,6 +393,9 @@ class ChoiceMenuStyle:
     disabled_text_color: Color = _CINEMATIC_MUTED_TEXT_COLOR
     disabled_button_fill: Color = _CINEMATIC_CHOICE_DISABLED_FILL
     disabled_button_border: Color = _CINEMATIC_CHOICE_DISABLED_BORDER
+    roll_forward_fill: Color = _CINEMATIC_CHOICE_HOVER_FILL
+    roll_forward_border: Color = _CINEMATIC_CHOICE_ACCENT
+    roll_forward_text_color: Color = _CINEMATIC_SPEAKER_COLOR
     lock_symbol: str = "[Locked] "
     text_font_size: int = 14
     text_padding: float = 24.0
@@ -413,8 +416,16 @@ class ChoiceMenu(_ViewportBox):
         self.style = style if style is not None else ChoiceMenuStyle()
         self.options: tuple[ChoiceOption, ...] = ()
         self.selected_index: int | None = None
+        self.locked: bool = False
+        self.roll_forward_index: int | None = None
 
-    def set_options(self, options: Sequence[ChoiceOption] | None) -> None:
+    def set_options(
+        self,
+        options: Sequence[ChoiceOption] | None,
+        *,
+        locked: bool = False,
+        roll_forward_index: int | None = None,
+    ) -> None:
         """Set the active options; *None* or an empty sequence clears the menu."""
         new_options = tuple(options) if options else ()
         if new_options != self.options:
@@ -422,11 +433,15 @@ class ChoiceMenu(_ViewportBox):
             self.selected_index = None
         elif self.selected_index is not None and not (0 <= self.selected_index < len(self.options)):
             self.selected_index = None
+        self.locked = bool(locked)
+        self.roll_forward_index = roll_forward_index
 
     def clear(self) -> None:
         """Remove all options."""
         self.options = ()
         self.selected_index = None
+        self.locked = False
+        self.roll_forward_index = None
 
     def layout(self) -> tuple[tuple[float, float, float, float], ...]:
         """Compute one ``(x, y, w, h)`` rectangle per option, top to bottom."""
@@ -446,7 +461,9 @@ class ChoiceMenu(_ViewportBox):
         )
 
     def hit_test(self, x: float, y: float) -> int | None:
-        """Return the index of the enabled option under the point, or *None*."""
+        """Return the index of the enabled, unlocked option under the point, or *None*."""
+        if self.locked:
+            return None
         for index, (bx, by, bw, bh) in enumerate(self.layout()):
             if bx <= x <= bx + bw and by <= y <= by + bh:
                 return index if self.options[index].enabled else None
@@ -464,14 +481,32 @@ class ChoiceMenu(_ViewportBox):
         accent_w = max(2.0, 3.0 * scale)
         for index, (bx, by, bw, bh) in enumerate(self.layout()):
             opt = self.options[index]
-            is_enabled = opt.enabled
+            is_enabled = opt.enabled and not self.locked
+            is_roll_forward = self.roll_forward_index == index
             is_selected = (self.selected_index == index) and is_enabled
-            if not is_enabled:
-                fill_col, border_col = style.disabled_button_fill, style.disabled_button_border
-            elif is_selected:
-                fill_col, border_col = style.button_hover_fill, style.button_hover_border
+            show_accent = is_selected or is_roll_forward
+
+            if self.locked:
+                if is_roll_forward:
+                    fill_col = style.roll_forward_fill
+                    border_col = style.roll_forward_border
+                    text_col = style.roll_forward_text_color
+                else:
+                    fill_col = style.disabled_button_fill
+                    border_col = style.disabled_button_border
+                    text_col = style.disabled_text_color
+            elif not opt.enabled:
+                fill_col = style.disabled_button_fill
+                border_col = style.disabled_button_border
+                text_col = style.disabled_text_color
+            elif is_selected or is_roll_forward:
+                fill_col = style.button_hover_fill
+                border_col = style.roll_forward_border if is_roll_forward else style.button_hover_border
+                text_col = style.text_color
             else:
-                fill_col, border_col = style.button_fill, style.button_border
+                fill_col = style.button_fill
+                border_col = style.button_border
+                text_col = style.text_color
 
             backend.draw_rect(
                 bx,
@@ -482,17 +517,17 @@ class ChoiceMenu(_ViewportBox):
                 border_color=border_col,
                 border_width=style.button_border_width,
             )
-            if is_selected:
+            if show_accent:
                 backend.draw_rect(bx, by, accent_w, bh, style.accent_bar_color)
 
             prefix = f"[{index + 1}]  " if style.show_numbering else ""
-            lock_prefix = style.lock_symbol if not is_enabled else ""
+            lock_prefix = style.lock_symbol if not opt.enabled else ""
             backend.draw_text(
                 bx + pad,
                 by + bh / 2.0,
                 f"{prefix}{lock_prefix}{opt.text}",
                 font_size=fs,
-                color=style.text_color if is_enabled else style.disabled_text_color,
+                color=text_col,
                 anchor_y=TextAnchor.MIDDLE,
             )
 
@@ -718,14 +753,22 @@ class UIOverlay:
             self._last_dialogue_sync = sync_sig
 
         if choice_prompt is None:
-            if self.choice_menu.options:
+            if self.choice_menu.options or self.choice_menu.locked or self.choice_menu.roll_forward_index is not None:
                 self.choice_menu.clear()
             self._last_choice_prompt = None
         elif choice_prompt is not self._last_choice_prompt:
             opts = choice_prompt.options
             opts_tuple = opts if isinstance(opts, tuple) else tuple(opts)
-            if opts_tuple != self.choice_menu.options:
-                self.choice_menu.set_options(opts_tuple)
+            locked = bool(getattr(choice_prompt, "locked", False))
+            rf_index = getattr(choice_prompt, "roll_forward_index", None)
+            if (
+                opts_tuple != self.choice_menu.options
+                or locked != self.choice_menu.locked
+                or rf_index != self.choice_menu.roll_forward_index
+            ):
+                self.choice_menu.set_options(
+                    opts_tuple, locked=locked, roll_forward_index=rf_index
+                )
             self._last_choice_prompt = choice_prompt
 
     def draw(
