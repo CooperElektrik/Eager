@@ -119,6 +119,8 @@ class ChoicePromptEvent(_TypedNode):
     line_number: int
     timeout: float | None = None
     default_index: int = 0
+    locked: bool = False
+    roll_forward_index: int | None = None
     _type: ClassVar[str] = "choice_prompt"
 
 

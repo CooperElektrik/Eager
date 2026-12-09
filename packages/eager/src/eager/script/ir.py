@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, TypeAlias
+from typing import Any, Literal, TypeAlias
 
 from eager.script.ast import (
     IfBlockNode,
@@ -19,6 +19,7 @@ from eager.script.ast import (
     ParsedJump,
     ParsedNarration,
     ParsedReturn,
+    ParsedRollback,
     ParsedSet,
 )
 
@@ -37,6 +38,7 @@ __all__ = [
     "PromptChoiceOption",
     "PromptInput",
     "Return",
+    "RollbackGuard",
     "VmInstruction",
     "compile_scene_ir",
 ]
@@ -153,6 +155,13 @@ class Return:
     source_scene_id: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class RollbackGuard:
+    mode: Literal["block", "fix"]
+    source_line: int
+    source_scene_id: str = ""
+
+
 VmInstruction: TypeAlias = (
     EmitDialogue
     | EmitNarration
@@ -167,6 +176,7 @@ VmInstruction: TypeAlias = (
     | Jump
     | Call
     | Return
+    | RollbackGuard
 )
 
 
@@ -234,6 +244,8 @@ def compile_scene_ir(body: Sequence[ParsedItem], scene_id: str) -> tuple[VmInstr
                 out.append(Call(item.target, ln, scene_id))
             elif isinstance(item, ParsedReturn):
                 out.append(Return(ln, scene_id))
+            elif isinstance(item, ParsedRollback):
+                out.append(RollbackGuard(item.mode, ln, scene_id))
 
     _compile_items(body)
     return tuple(out)

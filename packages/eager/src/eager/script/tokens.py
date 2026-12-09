@@ -29,6 +29,7 @@ ELIF_PATTERN = re.compile(r"^@elif\s+(.+)$")
 ELSE_PATTERN = re.compile(r"^@else\s*$")
 END_PATTERN = re.compile(r"^@end\s*$")
 INCLUDE_PATTERN = re.compile(r"^@include\s+(?:\"([^\"]+)\"|'([^']+)')\s*$")
+ROLLBACK_PATTERN = re.compile(r"^@rollback\s+(block|fix)\s*$")
 
 _CHOICE_META_RE = re.compile(r"\s+\[([^\]]+)\]\s*$")
 _SLUG_NON_WORD = re.compile(r"[^\w\s-]")
@@ -551,6 +552,12 @@ def _emit_directive_spans(
             ip = m.group(pg)
             _add(spans, "directive", line_0, start_col, start_col + 8, "@include")
             _add(spans, "include_path", line_0, start_col + m.start(pg), start_col + m.end(pg), ip)
+        return
+    if directive == "@rollback":
+        if m := ROLLBACK_PATTERN.match(clean):
+            mode = m.group(1)
+            _add(spans, "directive", line_0, start_col, start_col + 9, "@rollback")
+            _add(spans, "keyword", line_0, start_col + m.start(1), start_col + m.end(1), mode)
         return
     _add(spans, "directive", line_0, start_col, start_col + len(clean), clean)
 

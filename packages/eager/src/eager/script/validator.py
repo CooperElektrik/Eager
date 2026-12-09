@@ -76,6 +76,7 @@ def validate(
         ParsedLabel,
         ParsedNarration,
         ParsedReturn,
+        ParsedRollback,
         ParsedSet,
     )
     from eager.script.expr import ExprError, compile_expr
@@ -111,6 +112,7 @@ def validate(
         ParsedNarration: "Dialogue and narration must appear inside a scene, not in preamble",
         ParsedChoiceSet: "Choice menu ('?') must appear inside a scene, not in preamble",
         ParsedSet: "Variable set statement ('$') must appear inside a scene, not in preamble",
+        ParsedRollback: "@rollback directive must appear inside a scene, not in preamble",
     }
 
     def _validate_block(

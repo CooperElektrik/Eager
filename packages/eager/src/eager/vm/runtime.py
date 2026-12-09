@@ -42,6 +42,7 @@ from eager.script import (
     PromptChoice,
     PromptInput,
     Return,
+    RollbackGuard,
 )
 from eager.script.expr import BUILTIN_EXPR_FUNCTION_NAMES, ExprError, compile_expr
 
@@ -675,6 +676,9 @@ class StoryVM:
                 continue
             if isinstance(instr, LocalJump):
                 self._beat_index = instr.target_index
+                continue
+            if isinstance(instr, RollbackGuard):
+                self._beat_index += 1
                 continue
             self._beat_index += 1
             if isinstance(instr, EmitDialogue):

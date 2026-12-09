@@ -12,7 +12,7 @@ try:
     from pyglet.window import key, mouse
 except ImportError as err:
     msg = (
-        "Pyglet is not installed. Install with 'pip install eager[pyglet]' or 'pip install pyglet'."
+        "Pyglet is not installed. Install with 'pip install eager[gui]' or 'pip install pyglet'."
     )
     raise ImportError(msg) from err
 

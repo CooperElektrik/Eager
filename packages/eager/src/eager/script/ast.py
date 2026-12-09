@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, ClassVar, Protocol, TypeAlias, runtime_checkable
+from typing import Any, ClassVar, Literal, Protocol, TypeAlias, runtime_checkable
 
 
 class EagerScriptError(Exception):
@@ -54,6 +54,15 @@ class ParsedInclude(_TypedNode, AstNode):
     start_col: int = 0
     end_col: int = 0
     _type: ClassVar[str] = "include"
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedRollback(_TypedNode, AstNode):
+    mode: Literal["block", "fix"]
+    line_number: int
+    start_col: int = 0
+    end_col: int = 0
+    _type: ClassVar[str] = "rollback"
 
 
 @dataclass(frozen=True, slots=True)
@@ -305,6 +314,7 @@ ParsedItem: TypeAlias = (
     | ParsedEnd
     | IfBlockNode
     | ParsedInclude
+    | ParsedRollback
     | ParsedError
 )
 

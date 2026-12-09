@@ -7,6 +7,7 @@ import re
 import sys
 from collections.abc import Iterator
 from dataclasses import replace
+from typing import Literal, cast
 
 from eager.core.hooks import parse_hook_invocation
 from eager.script.ast import (
@@ -31,6 +32,7 @@ from eager.script.ast import (
     ParsedLabel,
     ParsedNarration,
     ParsedReturn,
+    ParsedRollback,
     ParsedSet,
     ParseError,
     build_ast_tree,
@@ -47,6 +49,7 @@ from eager.script.tokens import (
     IF_PATTERN,
     INCLUDE_PATTERN,
     INPUT_PATTERN,
+    ROLLBACK_PATTERN,
     SET_PATTERN,
     SPEAKER_PATTERN,
     ParseResult,
@@ -235,6 +238,15 @@ def _parse_directive(line: str, idx: int, start_col: int, end_col: int) -> Parse
             )
         ip = m.group(1) if m.group(1) is not None else m.group(2)
         return ParsedInclude(ip.strip(), idx, start_col, end_col)
+    if directive == "@rollback":
+        if not (m := ROLLBACK_PATTERN.match(line)):
+            raise ParseError(
+                "Invalid @rollback syntax. Expected '@rollback block' or '@rollback fix'",
+                idx,
+                start_col,
+                end_col,
+            )
+        return ParsedRollback(cast(Literal["block", "fix"], m.group(1)), idx, start_col, end_col)
     raise ParseError(f"Unknown directive '{directive}'", idx, start_col, end_col)
 
 
