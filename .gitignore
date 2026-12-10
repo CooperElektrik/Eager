@@ -25,6 +25,10 @@ env/
 # IDE
 .idea/
 .vscode/
+# ...except the extension's shared launch config
+!editors/vscode/.vscode/
+editors/vscode/.vscode/*
+!editors/vscode/.vscode/launch.json
 *.swp
 *.swo
 *~

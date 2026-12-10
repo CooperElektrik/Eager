@@ -14,6 +14,7 @@ from eager.core.events import (
     SceneEnterEvent,
     SceneExitEvent,
     StoryEndEvent,
+    TextInputPromptEvent,
 )
 from eager.core.storage import PersistentData
 from eager.script import parse, parse_graph, to_graph
@@ -806,3 +807,171 @@ def test_vm_hook_event_interpolates_and_reuses_parsed_args() -> None:
     assert ev_interp.parsed_args.positional == ("library",)
     assert ev_interp.parsed_args.with_ == "dissolve"
     assert ev_interp.parsed_args.get_float("duration") == 1.5
+
+
+def test_vm_hook_event_expands_expr_interpolation_and_lowercases_name() -> None:
+    from eager.core.events import HookEvent
+
+    script = """
+@default bg_var = "castle"
+@default fade_t = 0.25
+## Start --- start
+~ BG {bg_var} duration={fade_t + 0.25}
+~ {bg_var} forest
+"""
+    vm = StoryVM(parse_graph(script))
+    vm.step()  # SceneEnterEvent
+    ev = vm.step()
+    assert isinstance(ev, HookEvent)
+    assert ev.hook_name == "bg"
+    assert ev.parsed_args is not None
+    assert ev.parsed_args.positional == ("castle",)
+    assert ev.parsed_args.get_float("duration") == 0.5
+
+    # Dynamic hook name from a variable: [bg_var] is not a builtin hook, but
+    # the command must still be lowercased/reparsed, not left literal.
+    ev2 = vm.step()
+    assert isinstance(ev2, HookEvent)
+    assert ev2.hook_name == "castle"
+
+
+def test_vm_set_rejects_computed_and_bare_persistent() -> None:
+    script = """
+## Start --- start
+$ comp = 99
+Narrator: Done.
+"""
+    vm = StoryVM(parse_graph(script), computed_vars={"comp": lambda: 1})
+    vm.step()
+    with pytest.raises(StoryRuntimeError, match="computed"):
+        vm.step()
+
+    script2 = """
+## Start --- start
+$ persistent = 99
+Narrator: Done.
+"""
+    vm2 = StoryVM(parse_graph(script2))
+    vm2.step()
+    with pytest.raises(StoryRuntimeError, match="persistent"):
+        vm2.step()
+    assert "persistent" not in vm2.variables
+
+
+def test_vm_choose_missing_target_preserves_pending_prompt() -> None:
+    script = """
+## Start --- start
+? Bad (nowhere)
+? Good (end)
+
+## End --- end
+Narrator: Done.
+"""
+    # Build the prompt manually around a graph whose target scene is absent:
+    # parse_graph keeps both labels, so drop the target node to simulate a
+    # stale/renamed target.
+    graph = parse_graph(script)
+    del graph.nodes["end"]
+    vm = StoryVM(graph)
+    vm.step()
+    prompt = vm.step()
+    assert isinstance(prompt, ChoicePromptEvent)
+    # Option 0 ("Bad") targets a scene that never existed in this graph
+    # variant... use the Good option whose node we removed instead.
+    with pytest.raises(StoryRuntimeError):
+        vm.choose(1)
+    assert vm.pending_choice is prompt
+
+
+def test_vm_preamble_input_raises_instead_of_dropping() -> None:
+    script = """
+@input name "Who?"
+## Start --- start
+Narrator: Hi.
+"""
+    vm = StoryVM(parse_graph(script))
+    with pytest.raises(StoryRuntimeError, match="preamble"):
+        vm.step()
+
+
+def test_vm_tilde_input_hook_prompts_and_submits() -> None:
+    # "~ input" is the hook form of @input: the VM must return a
+    # TextInputPromptEvent (not a HookEvent), block re-stepping the same
+    # prompt until submission, then continue with the variable set.
+    script = """
+## Start --- start
+~ input hero_name "Who goes there?"
+Narrator: Hello [hero_name].
+"""
+    vm = StoryVM(parse_graph(script))
+    vm.step()  # SceneEnterEvent
+    ev = vm.step()
+    assert isinstance(ev, TextInputPromptEvent)
+    assert ev.var_name == "hero_name"
+    assert ev.prompt == "Who goes there?"
+    assert vm.step() is ev  # pending prompt re-returned until submitted
+    vm.submit_text_input("Kai")
+    ev2 = vm.step()
+    assert isinstance(ev2, DialogueEvent)
+    assert ev2.text == "Hello Kai."
+    assert vm.variables["hero_name"] == "Kai"
+
+
+def test_vm_builtins_win_in_call_position_but_not_bare_access() -> None:
+    """U11: call position resolves to the VM builtin; bare names keep the user var.
+
+    ``visited``/``seen``/``random``/``chance`` are VM-provided: a script
+    variable sharing the name must not break ``visited('scene')``, while
+    bare ``visited`` still reads the variable (the pre-existing
+    ``@default visited = False`` + ``@if visited`` behaviour).
+    """
+    script = """
+@default visited = False
+@default seen = "user-seen"
+@default random = 99
+@default chance = 0
+## Start --- start
+@if visited('start')
+Narrator: visited call true
+@else
+Narrator: visited call false
+@end
+@if visited
+Narrator: bare visited truthy
+@else
+Narrator: bare visited falsy
+@end
+$ roll = random(1, 1)
+$ hit = chance(1.0)
+$ read_seen = seen
+Narrator: done
+"""
+    vm = StoryVM(parse_graph(script))
+
+    # Bare access reads the user variables, not the builtins.
+    assert vm._evaluate_expr("visited") is False
+    assert vm._evaluate_expr("seen") == "user-seen"
+    assert vm._evaluate_expr("random") == 99
+    assert vm._evaluate_expr("chance") == 0
+
+    # Call position always reaches the VM builtin despite the shadowing vars.
+    assert vm._evaluate_expr("visited('start')") is True
+    assert vm._evaluate_expr("visited('nope')") is False
+    assert vm._evaluate_expr("seen('start')") is True
+    assert vm._evaluate_expr("random(1, 1)") == 1
+    assert vm._evaluate_expr("chance(1.0)") is True
+    assert vm._evaluate_expr("chance(0.0)") is False
+
+    vm.step()  # SceneEnterEvent
+    ev = vm.step()
+    assert isinstance(ev, DialogueEvent)
+    assert ev.text == "visited call true"
+    ev = vm.step()
+    assert isinstance(ev, DialogueEvent)
+    assert ev.text == "bare visited falsy"
+    ev = vm.step()
+    assert isinstance(ev, DialogueEvent)
+    assert ev.text == "done"
+    assert vm.get_variable("roll") == 1
+    assert vm.get_variable("hit") is True
+    assert vm.get_variable("read_seen") == "user-seen"

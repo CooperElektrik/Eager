@@ -38,6 +38,7 @@ from eager.script import (
     EvalSet,
     Jump,
     LocalJump,
+    ParsedCharacter,
     ParsedDefault,
     ParsedHook,
     PromptChoice,
@@ -129,7 +130,7 @@ if TYPE_CHECKING:
     from eager.script.graph import SceneGraph
 
 logger = logging.getLogger(__name__)
-__all__ = ["EagerRuntimeError", "StoryRuntimeError", "StoryVM"]
+__all__ = ["PCG32", "EagerRuntimeError", "StoryRuntimeError", "StoryVM"]
 
 
 class EagerRuntimeError(Exception):
@@ -149,6 +150,35 @@ _AUG_OPS: dict[str, Callable[[Any, Any], Any]] = {
     "/=": operator.truediv,
     "%=": operator.mod,
 }
+
+
+class _EvalEnv(dict[str, Any]):
+    """Expression env where VM builtins win in call position only.
+
+    ``eager.script.expr._eval_node`` resolves a bare ``Name`` via
+    ``name in env`` / ``env[name]`` but resolves a ``Call`` target via
+    ``env.get(name)`` (pure builtins such as ``min`` are checked before
+    that). Overriding only :meth:`get` for the VM-provided names therefore
+    gives: ``visited('scene')`` always calls the VM builtin, while bare
+    ``visited`` still reads the user variable when one exists
+    (``@default visited = False`` + ``@if visited``). Bare access falls
+    back to the builtin callable when no user variable shadows it,
+    matching the previous ``setdefault`` behaviour.
+    """
+
+    def __init__(
+        self,
+        *args: Any,
+        call_builtins: Mapping[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._call_builtins: dict[str, Any] = dict(call_builtins or {})
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        if key in self._call_builtins:
+            return self._call_builtins[key]
+        return super().get(key, default)
 
 
 class StoryVM:
@@ -273,21 +303,29 @@ class StoryVM:
         return scene_id in self._visited_scenes
 
     def _get_eval_env(self) -> dict[str, Any]:
-        env = dict(self._variables)
-        for cname, cgetter in self._computed_vars.items():
-            env[cname] = cgetter()
-        env["persistent"] = self._persistent
-        env.setdefault("visited", lambda sid: sid in self._visited_scenes)
-        env.setdefault("seen", self._is_seen)
-        env.setdefault(
-            "random",
-            lambda a=0, b=1: (
+        """Build the expression environment.
+
+        Shadowing rule for the VM builtins (``visited``/``seen``/
+        ``random``/``chance``): in call position they always resolve to
+        the VM builtin, even when a user variable shares the name; bare
+        name access keeps the user variable (see :class:`_EvalEnv`).
+        """
+        vm_builtins: dict[str, Any] = {
+            "visited": lambda sid: sid in self._visited_scenes,
+            "seen": self._is_seen,
+            "random": lambda a=0, b=1: (
                 self._rng.randint(a, b)
                 if isinstance(a, int) and isinstance(b, int)
                 else self._rng.uniform(a, b)
             ),
-        )
-        env.setdefault("chance", lambda p: self._rng.random() < (p / 100.0 if p > 1 else p))
+            "chance": lambda p: self._rng.random() < (p / 100.0 if p > 1 else p),
+        }
+        env = _EvalEnv(dict(self._variables), call_builtins=vm_builtins)
+        for cname, cgetter in self._computed_vars.items():
+            env[cname] = cgetter()
+        env["persistent"] = self._persistent
+        for builtin_name, builtin in vm_builtins.items():
+            env.setdefault(builtin_name, builtin)
         return env
 
     def _evaluate_expr(self, expr_src: str) -> Any:
@@ -683,6 +721,11 @@ class StoryVM:
                 raise StoryRuntimeError(f"Cannot select disabled choice '{choice}'")
         if opt.target is None:
             raise StoryRuntimeError(f"Choice '{choice}' has no valid target scene.")
+        if opt.target not in self._graph.nodes:
+            # Validate before mutating any state below (pending prompt cleared,
+            # inline frames popped/pushed): a bad target must leave the VM
+            # exactly as it was so the choice can be retried.
+            raise StoryRuntimeError(f"Choice '{choice}' targets unknown scene '{opt.target}'.")
         if (
             self._pending_choice.locked
             and self._pending_choice.roll_forward_index is not None
@@ -718,18 +761,109 @@ class StoryVM:
                 self._persistent_dirty = True
         self._just_entered_scene, self._is_ended, self._next_transition_target = True, False, None
 
+    def _expand_hook_exprs(self, text: str) -> str:
+        """Expand balanced ``{expr}`` spans using the safe expression evaluator.
+
+        Mirrors the scanner in :func:`eager.core.hooks.extract_hook_interpolations`
+        (quote-aware, ``\\{`` escaped). Spans that fail to compile/evaluate are
+        left literal with a warning, matching missing-``[var]`` behaviour.
+        """
+        if "{" not in text:
+            return text
+        out: list[str] = []
+        i, n = 0, len(text)
+        while i < n:
+            if text[i] != "{" or (i > 0 and text[i - 1] == "\\"):
+                out.append(text[i])
+                i += 1
+                continue
+            depth = 1
+            j = i + 1
+            quote: str | None = None
+            while j < n and depth > 0:
+                ch = text[j]
+                if quote is not None:
+                    if ch == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if ch == quote:
+                        quote = None
+                elif ch in ('"', "'"):
+                    quote = ch
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            if depth != 0:
+                out.append(text[i:])
+                break
+            inner = text[i + 1 : j].strip()
+            if not inner:
+                out.append(text[i : j + 1])
+            else:
+                try:
+                    value = compile_expr(inner).evaluate(self._get_eval_env())
+                except Exception as exc:  # noqa: BLE001 - leave literal, like missing [var]
+                    logger.warning("Failed to evaluate hook expression {%s}: %s", inner, exc)
+                    out.append(text[i : j + 1])
+                else:
+                    out.append("" if value is None else str(value))
+            i = j + 1
+        return "".join(out)
+
     def _make_hook_event(self, item: EmitHook | ParsedHook) -> HookEvent:
         line_num = item.source_line if isinstance(item, EmitHook) else item.line_number
-        if "[" in item.hook_name:
-            cmd, parsed_args = parse_hook_invocation(self._interpolate(item.hook_name))
-            return HookEvent(cmd, parsed_args.raw, line_num, parsed_args=parsed_args)
-        parts = self._interpolate(item.hook_name).split(None, 1)
-        return HookEvent(
-            parts[0] if parts else "",
-            parts[1] if len(parts) > 1 else "",
-            line_num,
-            parsed_args=item.parsed_args,
+        raw_name = item.hook_name
+        if "[" not in raw_name and "{" not in raw_name and self.translate_fn is None:
+            # Static fast path: reuse compile-time parsed_args, but normalize
+            # the command case (parser lowercases; raw hook_name may not).
+            parts = raw_name.split(None, 1)
+            return HookEvent(
+                parts[0].lower() if parts else "",
+                parts[1] if len(parts) > 1 else "",
+                line_num,
+                parsed_args=item.parsed_args,
+            )
+        expanded = self._interpolate(self._expand_hook_exprs(raw_name))
+        cmd, parsed_args = parse_hook_invocation(expanded)
+        return HookEvent(cmd, parsed_args.raw, line_num, parsed_args=parsed_args)
+
+    def _make_hook_or_input_event(self, item: EmitHook | ParsedHook) -> StoryEvent:
+        """Build a hook event, converting ``~ input`` into a text prompt.
+
+        ``~ input <var> [<prompt>]`` is the hook form of ``@input``: a stage
+        handler cannot pause VM execution, so the VM intercepts it here and
+        returns the same ``TextInputPromptEvent`` machinery (pending state,
+        sanitisation on submit, session/UI/headless handling) as the
+        directive form. Arguments arrive already ``[var]``/``{expr}``
+        interpolated by :meth:`_make_hook_event`.
+        """
+        event = self._make_hook_event(item)
+        if event.hook_name != "input":
+            return event
+        parsed = event.parsed_args
+        var_name = parsed.positional[0].strip() if parsed and parsed.positional else ""
+        if not var_name or not var_name.isidentifier():
+            raise StoryRuntimeError(
+                f"~ input requires a variable name at line {event.line_number}"
+            )
+        prompt = ""
+        if parsed is not None:
+            if len(parsed.positional) > 1:
+                prompt = parsed.positional[1]
+            else:
+                prompt = parsed.get_str("prompt") or ""
+        default = (parsed.get_str("default") if parsed is not None else None) or ""
+        max_length = parsed.get_int("max_length", 32) if parsed is not None else 32
+        if max_length <= 0:
+            max_length = 32
+        self._pending_text_input = TextInputPromptEvent(
+            var_name, prompt, default, max_length, event.line_number
         )
+        return self._pending_text_input
 
     def _pop_call_stack(self, scene_id: str, line_number: int, reason: str) -> StoryEvent:
         if self._call_stack:
@@ -758,8 +892,21 @@ class StoryVM:
             raise StoryRuntimeError(
                 f"Invalid variable target '{target}' at line {item.source_line}"
             )
+        if not is_pers and key == "persistent":
+            raise StoryRuntimeError(
+                f"Invalid variable target 'persistent' at line {item.source_line}: "
+                "use 'persistent.<key>' to write persistent data"
+            )
+        if not is_pers and key in self._computed_vars:
+            raise StoryRuntimeError(
+                f"Cannot assign to read-only computed variable '{key}' at line {item.source_line}"
+            )
+        if op != "=" and op not in _AUG_OPS:
+            raise StoryRuntimeError(
+                f"Unknown assignment operator '{op}' at line {item.source_line}"
+            )
         try:
-            if op == "=" or op not in _AUG_OPS:
+            if op == "=":
                 new_val = val
             else:
                 cur = (
@@ -793,7 +940,16 @@ class StoryVM:
                 p_item = self._graph.preamble[self._preamble_index]
                 self._preamble_index += 1
                 if isinstance(p_item, ParsedHook):
-                    return self._make_hook_event(p_item)
+                    return self._make_hook_or_input_event(p_item)
+                if isinstance(p_item, (ParsedCharacter, ParsedDefault)):
+                    continue
+                # Anything else in the preamble (dialogue, @input, append,
+                # jumps, ...) has no runtime meaning and must not vanish
+                # silently; the validator reports these as errors too.
+                raise StoryRuntimeError(
+                    f"Unsupported preamble statement {type(p_item).__name__!r} "
+                    f"at line {getattr(p_item, 'line_number', '?')}"
+                )
             self._preamble_done = True
         if self._current_scene_id is None:
             self._is_ended = True
@@ -836,7 +992,8 @@ class StoryVM:
                     else None
                 )
                 cfg = self._graph.characters.get(cid) if cid and self._graph.characters else None
-                disp_sp = cfg.get("name", raw_sp) if isinstance(cfg, Mapping) else raw_sp
+                cfg_name = cfg.get("name") if isinstance(cfg, Mapping) else None
+                disp_sp = cfg_name if isinstance(cfg_name, str) else raw_sp
                 return DialogueEvent(
                     disp_sp,
                     self._interpolate(instr.text),
@@ -855,7 +1012,7 @@ class StoryVM:
                 )
                 return ev_cls(text=self._interpolate(instr.text), line_number=instr.source_line)
             if isinstance(instr, EmitHook):
-                return self._make_hook_event(instr)
+                return self._make_hook_or_input_event(instr)
             if isinstance(instr, PromptChoice):
                 self._pending_choice = self._build_choice_prompt(instr)
                 return self._pending_choice

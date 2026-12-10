@@ -11,7 +11,7 @@ import pytest
 from eager.backends.renderers.null import NullRenderer
 from eager.core.types import Color, Rect
 from eager.session import GameSession
-from eager.ui.layout import ButtonNode, GridBox, SaveSlotNode, SliderNode, VBox
+from eager.ui.layout import ButtonNode, GridBox, HistoryEntryNode, SaveSlotNode, SliderNode, VBox
 from eager.ui.screens import (
     ConfirmModalScreen,
     ExtrasScreen,
@@ -33,6 +33,7 @@ class FakeSession:
         self.screens = screens if screens is not None else ScreenManager()
         self.preferences = preferences
         self.backlog: Any = None
+        self.unlocks: Any = None
         self.save_manager: Any = None
         self.audio: Any = None
         self.overlay: Any = None
@@ -1055,3 +1056,248 @@ def test_screen_theme_spec_and_scroll_routing() -> None:
     assert hist.handle_mouse_click(entry0.rect.x + 60.0, entry0.rect.y + 10.0) is True
     assert rolled_to == [0]
     assert not sess.screens.is_active
+
+
+def test_preferences_default_prefs_slider_after_equal_rebuild() -> None:
+    """I1: Preferences built with no session, then entered with default-valued
+    prefs (equal tree), must still wire slider callbacks to the real prefs."""
+    from types import SimpleNamespace
+
+    from eager.ui.screens import PreferencesScreen
+
+    pref = PreferencesScreen()
+    assert pref.session is None
+
+    prefs_ns = SimpleNamespace(
+        master_volume=1.0,
+        music_volume=0.8,
+        ambient_volume=0.8,
+        sfx_volume=1.0,
+        voice_volume=1.0,
+        text_speed=50.0,
+        auto_forward_time=3.0,
+        fullscreen=False,
+        skip_unseen=False,
+        autosave_enabled=True,
+        locale="en",
+    )
+    session = FakeSession(preferences=prefs_ns)
+    pref.on_enter(session)  # equal rebuild: defaults == session prefs
+
+    master_slider = pref.sliders[0]
+    assert master_slider.handle_key("left") is True
+    assert master_slider.value == pytest.approx(0.95)
+    assert prefs_ns.master_volume == pytest.approx(0.95)
+    assert session.applied is True
+
+
+def test_screen_manager_hide_is_back_and_close_clears_stack() -> None:
+    """I18: hide() pops to previous (back); close() goes to None and clears stack."""
+    mgr = ScreenManager()
+    first = Screen("first")
+    second = Screen("second")
+    mgr.register(first)
+    mgr.register(second)
+    session = FakeSession(screens=mgr)
+
+    assert mgr.show("first", _as_session(session)) is True
+    assert mgr.show("second", _as_session(session)) is True
+    mgr.hide(_as_session(session))
+    assert mgr.active_screen is first
+
+    assert mgr.show("second", _as_session(session)) is True
+    mgr.close(_as_session(session))
+    assert mgr.active_screen is None
+    assert not mgr.is_active
+    assert mgr._history_stack == []
+
+
+def test_preferences_back_button_returns_to_previous_screen() -> None:
+    """I18: Preferences Back uses hide() (back), so the previous screen remains."""
+    from eager.ui.screens import PreferencesScreen, TitleScreen
+
+    mgr = ScreenManager()
+    session = FakeSession(screens=mgr)
+    title = TitleScreen()
+    prefs = PreferencesScreen()
+    mgr.register(title)
+    mgr.register(prefs)
+    assert mgr.show("title", _as_session(session)) is True
+    assert mgr.show("preferences", _as_session(session)) is True
+
+    back_btn = next(b for b in prefs.buttons if b.text == "Back")
+    assert back_btn.action is not None
+    back_btn.action()
+    assert mgr.active_screen is title
+
+
+def test_game_menu_resume_closes_all_screens() -> None:
+    """I18: GameMenu Resume uses close(), not back-to-previous."""
+    from eager.ui.screens import GameMenuScreen, TitleScreen
+
+    mgr = ScreenManager()
+    session = FakeSession(screens=mgr)
+    title = TitleScreen()
+    menu = GameMenuScreen()
+    mgr.register(title)
+    mgr.register(menu)
+    assert mgr.show("title", _as_session(session)) is True
+    assert mgr.show("game_menu", _as_session(session)) is True
+
+    resume_btn = next(b for b in menu.buttons if b.text == "Resume")
+    assert resume_btn.action is not None
+    resume_btn.action()
+    assert mgr.active_screen is None
+    assert mgr._history_stack == []
+
+
+def test_history_rollback_closes_all_screens() -> None:
+    """I18: History rollback activation uses close(), so active becomes None
+    even though a previous screen was on the back-stack."""
+    from eager.ui.screens import GameMenuScreen, HistoryScreen
+
+    rolled_to: list[int] = []
+
+    class RollbackSession(FakeSession):
+        def rollback_to_backlog_index(self, idx: int) -> bool:
+            rolled_to.append(idx)
+            return True
+
+    mgr = ScreenManager()
+    session = RollbackSession(screens=mgr)
+    menu = GameMenuScreen()
+    hist = HistoryScreen()
+    mgr.register(menu)
+    mgr.register(hist)
+    assert mgr.show("game_menu", _as_session(session)) is True
+    assert mgr.show("history", _as_session(session)) is True
+    assert mgr._history_stack == ["game_menu"]
+
+    activate = hist._make_rollback_cb(0)
+    assert activate() is True
+    assert rolled_to == [0]
+    assert mgr.active_screen is None
+    assert not mgr.is_active
+    assert mgr._history_stack == []
+
+
+def test_confirm_modal_completion_returns_to_underlying_screen() -> None:
+    """Confirm uses hide() (back): SaveLoad delete/overwrite must stay open."""
+    mgr = ScreenManager()
+    session = FakeSession(screens=mgr)
+    title = TitleScreen()
+    confirm = ConfirmModalScreen()
+    mgr.register(title)
+    mgr.register(confirm)
+    assert mgr.show("title", _as_session(session)) is True
+
+    called: list[bool] = []
+    confirm.configure("Proceed?", lambda: called.append(True))
+    assert mgr.show("confirm", _as_session(session)) is True
+
+    confirm_btn = next(b for b in confirm.buttons if b.text == "Confirm")
+    assert confirm_btn.action is not None
+    confirm_btn.action()
+    assert called == [True]
+    assert mgr.active_screen is title
+    assert mgr._history_stack == []
+
+
+def test_extras_achievements_pager_second_page() -> None:
+    """R2#5: >12 achievements get a footer pager; next page shows ach12+."""
+    from types import SimpleNamespace
+
+    from eager.ui.layout import LabelNode, collect_nodes
+
+    session = FakeSession()
+    session.unlocks = SimpleNamespace(
+        achievements=[f"ach{i}" for i in range(20)],
+        unlocked_cgs=[],
+        unlocked_tracks=[],
+        unlocked_scenes=[],
+    )
+    extras = ExtrasScreen()
+    extras.on_enter(_as_session(session))
+    extras.current_tab = "achievements"
+    extras.rebuild_layout()
+
+    labels_page1 = [n.text for n in collect_nodes(extras.root_node, LabelNode)]
+    assert "[Unlocked] ach0" in labels_page1
+    assert "[Unlocked] ach11" in labels_page1
+    assert "[Unlocked] ach12" not in labels_page1
+
+    next_btn = next(b for b in extras.buttons if b.text == "Next >")
+    assert next_btn.action is not None
+    next_btn.action()
+
+    labels_page2 = [n.text for n in collect_nodes(extras.root_node, LabelNode)]
+    assert "[Unlocked] ach12" in labels_page2
+    assert "[Unlocked] ach19" in labels_page2
+    assert "[Unlocked] ach0" not in labels_page2
+
+
+def test_history_rollback_uses_absolute_index_after_backlog_trimming() -> None:
+    """C9: trimmed backlog -> oldest visible entry passes its absolute index.
+
+    Backlog(max_entries=2) shows only Entry 3/Entry 4 once 5 entries exist.
+    Clicking Entry 3 must pass absolute index 3 (cursor 5 - len 2 + 0), not
+    its relative index 0. The fake session maps an index to the checkpoint
+    whose effective cursor (backlog_cursor if set, else backlog_len) equals
+    idx+1 -- the cursor-aware lookup the session side must adopt, since
+    Checkpoint.backlog_len is capped at max_entries (1, 2, 2, 2, 2 here) and
+    can never match target 4. Session files are owned by another agent.
+    """
+    from eager.core.state import Backlog, Checkpoint
+    from eager.ui.screens import HistoryScreen
+
+    backlog = Backlog(max_entries=2)
+    for i in range(5):
+        backlog.add("Alice", f"Entry {i}")
+    assert backlog.cursor == 5
+    assert [e.text for e in backlog.entries] == ["Entry 3", "Entry 4"]
+
+    # Mirror SaveController.capture_checkpoint: backlog_len=len(backlog)
+    # (capped at max_entries); backlog_cursor stored only when it differs.
+    checkpoints = [
+        Checkpoint(
+            story={"current_scene": f"after_{i}"},
+            visual={},
+            audio={},
+            backlog_len=min(i, 2),
+            ui={},
+            backlog_cursor=i if i != min(i, 2) else None,
+        )
+        for i in range(1, 6)
+    ]
+
+    rolled_to: list[int] = []
+    restored: list[str] = []
+
+    class RollbackSession(FakeSession):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+            self.backlog = backlog
+
+        def rollback_to_backlog_index(self, idx: int) -> bool:
+            rolled_to.append(idx)
+            for cp in reversed(checkpoints):
+                effective = cp.backlog_cursor if cp.backlog_cursor is not None else cp.backlog_len
+                if effective == idx + 1:
+                    restored.append(str(cp.story["current_scene"]))
+                    return True
+            return False
+
+    session = RollbackSession()
+    hist = HistoryScreen()
+    session.screens.register(hist)
+    assert session.screens.show("history", _as_session(session)) is True
+
+    sc = hist._scroll_container
+    assert sc is not None
+    oldest_visible = sc.child.children[0]
+    assert isinstance(oldest_visible, HistoryEntryNode)
+    assert oldest_visible.text == "Entry 3"
+    assert hist.handle_mouse_click(oldest_visible.rect.x + 60.0, oldest_visible.rect.y + 10.0)
+
+    assert rolled_to == [3]
+    assert restored == ["after_4"]

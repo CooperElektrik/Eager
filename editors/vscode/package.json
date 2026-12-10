@@ -9,12 +9,11 @@
     "url": "https://github.com/CooperElektrik/Eager"
   },
   "engines": {
-    "vscode": "^1.80.0"
+    "vscode": "^1.82.0"
   },
   "categories": [
     "Programming Languages",
-    "Linters",
-    "Snippets"
+    "Linters"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -59,29 +58,29 @@
         "eager.server.path": {
           "type": "string",
           "default": "",
-          "description": "Custom path or command to run eager-script-lsp (leave empty to use 'uv run eager-script-lsp')."
+          "description": "Custom path or command to run eager-script-lsp (the extension appends '--stdio'). Leave empty for the default launch: 'uv run --directory <workspace> eager-script-lsp --stdio'."
         },
         "eager.player.backend": {
           "type": "string",
           "enum": [
-            "pil",
             "pyglet",
-            "terminal"
+            "null"
           ],
-          "default": "pil",
-          "description": "Default render player backend for 'Play from here' Code Lens."
+          "default": "pyglet",
+          "description": "Render player backend for the 'Play from Here (Warp & Play)' terminal command ('pyglet' or 'null'; accepted by 'eager play --backend')."
         },
         "eager.player.watch": {
           "type": "boolean",
           "default": true,
-          "description": "Enable hot reload watcher when launching player."
+          "description": "Append '--watch' to the 'Play from Here (Warp & Play)' terminal command."
         }
       }
     }
   },
   "scripts": {
-    "compile": "tsc -p ./ && npx esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node",
-    "watch": "tsc -watch -p ./",
+    "compile": "tsc -p ./ && esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node",
+    "watch": "tsc -watch -p ./ & esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --watch",
+    "package": "vsce package",
     "vscode:prepublish": "npm run compile"
   },
   "dependencies": {
@@ -89,7 +88,9 @@
   },
   "devDependencies": {
     "@types/node": "^20.11.0",
-    "@types/vscode": "^1.80.0",
+    "@types/vscode": "^1.82.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
     "typescript": "^5.3.3"
   }
 }

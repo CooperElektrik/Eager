@@ -38,6 +38,12 @@ _EXPR_SYNTAX_HINT = re.compile(r"[=<>!+\-*/%()\[\].:&|^~\"'0-9]")
 
 _CALL_FUNC_PATTERN = re.compile(r"\b(visited|seen)\s*\(\s*['\"]([^'\"]+)['\"]\s*\)")
 _VAR_INTERPOLATION_PATTERN = re.compile(r"\[([A-Za-z_][A-Za-z0-9_\.]*)\]")
+# Mirrors the runtime interpolation scanner (``StoryVM._interpolate``):
+# ``[[``/``]]`` are escaped literal brackets, so scanning them together with
+# ``[var]`` (left-to-right) keeps ``[[gold]]`` from reading as a variable
+# while ``[[[gold]]]`` still reads ``gold`` (escaped ``[``, real ``[gold]``,
+# escaped ``]``).
+_VAR_INTERPOLATION_SCAN_PATTERN = re.compile(r"\[\[|\]\]|\[([A-Za-z_][A-Za-z0-9_\.]*)\]")
 _TAG_PATTERN = re.compile(r"\{([^\}]+)\}")
 _VOICE_TAG_PATTERN = re.compile(r"\{voice:([^}]+)\}")
 _COLOR_TAG_PATTERN = re.compile(r"\{color=(#[0-9a-fA-F]{3,8})\}")
@@ -85,9 +91,20 @@ def slugify(text: str) -> str:
 
 
 def split_choice_meta(line: str) -> tuple[str, str | None]:
-    """Strip trailing ``[key=value ...]`` choice metadata from *line*."""
+    """Strip trailing ``[key=value ...]`` choice metadata from *line*.
+
+    Only a bracket group whose every token is ``key=value`` counts as
+    metadata. A trailing ``[var]`` (no ``=``) is choice text to be
+    interpolated at runtime, not metadata to discard.
+    """
     meta_match = _CHOICE_META_RE.search(line)
     if not meta_match:
+        return line, None
+    inner = meta_match.group(1).strip()
+    tokens = inner.split()
+    if not tokens or not all(
+        "=" in tok and tok.split("=", 1)[0].strip().isidentifier() for tok in tokens
+    ):
         return line, None
     return line[: meta_match.start()], meta_match.group(1)
 
@@ -159,30 +176,49 @@ def _add(
     spans.append(TokenSpan(kind, line, s, line, e, val, meta if meta is not None else {}))
 
 
-def emit_inline_text_spans(spans: list[TokenSpan], line_idx: int, text: str, col0: int) -> None:
-    """Emit TokenSpans for inline voice tags, beat IDs, colors, text tags, and interpolations."""
-    for m in _VOICE_TAG_PATTERN.finditer(text):
-        path = m.group(1).strip()
-        p_start = col0 + m.start(1)
-        _add(spans, "voice_tag", line_idx, col0 + m.start(), col0 + m.end(), m.group(0))
-        _add(
-            spans,
-            "voice_path",
-            line_idx,
-            p_start,
-            p_start + len(path),
-            path,
-            {"asset_kind": "voice"},
-        )
+def emit_inline_text_spans(
+    spans: list[TokenSpan], line_idx: int, text: str, col0: int, *, is_dialogue: bool = False
+) -> None:
+    """Emit TokenSpans for inline voice tags, beat IDs, colors, text tags, and interpolations.
+
+    Voice semantics mirror the parser (``_parse_dialogue``): only a leading
+    ``{voice:...}`` tag (with a non-empty path) on a dialogue/speaker line is
+    a real voice tag. Pass ``is_dialogue=True`` for speaker lines only. A
+    ``{voice:...}`` anywhere else (mid-line, narration, choice, append/fresh
+    lines) is left as an ordinary ``text_tag``, not a ``voice_path`` asset
+    reference. Escaped ``[[``/``]]`` brackets are literal text (runtime
+    ``_interpolate``), never variable reads.
+    """
+    voice_tag_range: tuple[int, int] | None = None
+    if is_dialogue:
+        voice_start = len(text) - len(text.lstrip())
+        if (vm := _VOICE_TAG_PATTERN.match(text, voice_start)) and vm.group(1).strip():
+            path = vm.group(1).strip()
+            p_start = col0 + vm.start(1) + (len(vm.group(1)) - len(vm.group(1).lstrip()))
+            voice_tag_range = (vm.start(), vm.end())
+            _add(spans, "voice_tag", line_idx, col0 + vm.start(), col0 + vm.end(), vm.group(0))
+            _add(
+                spans,
+                "voice_path",
+                line_idx,
+                p_start,
+                p_start + len(path),
+                path,
+                {"asset_kind": "voice"},
+            )
     for m in _BEAT_ID_TAG_PATTERN.finditer(text):
         _add(spans, "beat_id_tag", line_idx, col0 + m.start(), col0 + m.end(), m.group(1))
     for m in _COLOR_TAG_PATTERN.finditer(text):
         c_start = col0 + m.start(1)
         _add(spans, "color_literal", line_idx, c_start, c_start + len(m.group(1)), m.group(1))
     for m in _TAG_PATTERN.finditer(text):
-        if not m.group(0).startswith(("{voice:", "{id=", "{color=")):
+        if (m.start(), m.end()) == voice_tag_range:
+            continue
+        if not m.group(0).startswith(("{id=", "{color=")):
             _add(spans, "text_tag", line_idx, col0 + m.start(), col0 + m.end(), m.group(0))
-    for m in _VAR_INTERPOLATION_PATTERN.finditer(text):
+    for m in _VAR_INTERPOLATION_SCAN_PATTERN.finditer(text):
+        if m.group(1) is None:
+            continue  # escaped [[ or ]]
         _add(
             spans,
             "variable",
@@ -296,7 +332,9 @@ def _emit_hook_interpolations(
             continue
         i += 1
 
-    for m in _VAR_INTERPOLATION_PATTERN.finditer(segment):
+    for m in _VAR_INTERPOLATION_SCAN_PATTERN.finditer(segment):
+        if m.group(1) is None:
+            continue  # escaped [[ or ]] — literal bracket, not a variable read
         ms, me = m.start(), m.end()
         if any(os <= ms and me <= oe for os, oe in occupied):
             continue
@@ -697,7 +735,7 @@ def _emit_speaker_spans(
         if raw_text:
             t_s = start_col + m.start(3)
             _add(spans, "dialogue_text", line_0, t_s, t_s + len(raw_text), raw_text)
-            emit_inline_text_spans(spans, line_0, raw_text, t_s)
+            emit_inline_text_spans(spans, line_0, raw_text, t_s, is_dialogue=True)
 
 
 def _emit_line_spans(spans: list[TokenSpan], tok: LexToken) -> None:
@@ -738,12 +776,14 @@ def _emit_line_spans(spans: list[TokenSpan], tok: LexToken) -> None:
 
 def collect_tokens(
     source: str,
-    items: Sequence[ParsedItem] | None = None,
     *,
     lex_tokens: Sequence[LexToken] | None = None,
 ) -> list[TokenSpan]:
-    """Collect semantic :class:`TokenSpan` entries from Eager-Script *source*."""
-    del items
+    """Collect semantic :class:`TokenSpan` entries from Eager-Script *source*.
+
+    Spans are derived purely from lexing *source*; no AST items are needed
+    (or accepted).
+    """
     tokens = lex(source) if lex_tokens is None else lex_tokens
     spans: list[TokenSpan] = []
     for tok in tokens:

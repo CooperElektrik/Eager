@@ -2,10 +2,11 @@
 """Build and install Pillow-SIMD into a Python environment.
 
 Pillow-SIMD is a drop-in fork of Pillow that adds SSE4/AVX2 kernels for resize,
-alpha composition, blur, grayscale and channel operations.  It is the optional
-software backend for ``eager-graphics``::
-
-    pip install eager-graphics[software-simd]
+alpha composition, blur, grayscale and channel operations.  This script
+builds and installs it directly, replacing the regular Pillow distribution.
+There is no ``software-simd`` extra to install: Eager's graphical player
+uses Pillow via the ``eager[gui]`` extra (pyglet + pillow), and Pillow-SIMD
+is swapped in for that Pillow by running this script.
 
 Two details of Pillow-SIMD cannot be expressed as an ordinary package extra and
 are handled here instead:
@@ -20,7 +21,7 @@ are handled here instead:
    restores Pillow if the build fails or the result lacks a required extension.
 3. A source build can succeed while silently dropping optional extensions such
    as ``_imagingft`` (FreeType text rendering).  The installed build is verified
-   for the features eager-graphics needs before the swap is considered done.
+   for the features Eager needs before the swap is considered done.
 
 For the faster AVX2 codepath the compiler is invoked with ``-mavx2`` (Pillow-SIMD
 defaults to SSE4).  Only use AVX2 if every machine that will run the resulting
@@ -55,7 +56,7 @@ INSTALLERS = ("auto", "pip", "uv")
 PILLOW_REQUIREMENT = "Pillow>=10.0.0"
 PILLOW_SIMD_REQUIREMENT = "pillow-simd>=10.0.0"
 
-# Mirrors the build requirements eager-graphics relies on: JPEG and zlib are
+# Mirrors the build requirements Eager relies on: JPEG and zlib are
 # hard requirements of Pillow itself, while FreeType provides the ``_imagingft``
 # extension that ``ImageFont.truetype`` (dialogue text) needs.  ``jpeglib.h``
 # intentionally relies on the includer to provide ``size_t`` and ``FILE``, so
@@ -249,7 +250,7 @@ def _pip_available(installer: str, python: str) -> bool:
 
 
 def _verify(python: str, *, dry_run: bool) -> int:
-    """Confirm the build imports with the imaging features eager-graphics needs."""
+    """Confirm the build imports with the imaging features Eager needs."""
     check = (
         "import PIL, PIL._imaging\n"
         "try:\n"
@@ -359,7 +360,7 @@ def main(argv: list[str] | None = None) -> int:
     # 3. Confirm the environment imports the SIMD build with FreeType support.
     if _verify(python, dry_run=args.dry_run) and not args.dry_run:
         print(
-            "error: the installed build is missing features eager-graphics needs.",
+            "error: the installed build is missing features Eager needs.",
             file=sys.stderr,
         )
         print("Restoring the regular Pillow distribution...", file=sys.stderr)

@@ -5,11 +5,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from eager.backends.renderers.null import NullRenderer
-from eager.backends.types import Renderer, RenderItem, UIDrawBackend
+from eager.backends.types import Frame, Renderer, RenderItem, UIDrawBackend
 from eager.core.audio import NullAudioBackend
 from eager.core.types import make_lazy_getattr
 
 __all__ = [
+    "Frame",
     "NullAudioBackend",
     "NullRenderer",
     "PygletAssetResolver",
@@ -32,3 +33,7 @@ _LAZY: dict[str, tuple[str, str]] = {
 
 
 __getattr__ = make_lazy_getattr(__name__, _LAZY, globals())
+
+
+def __dir__() -> list[str]:
+    return sorted(__all__)

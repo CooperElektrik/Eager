@@ -472,6 +472,45 @@ def test_pyglet_asset_resolver_lru_eviction_and_video_letterbox() -> None:
     assert dy == 40.0
 
 
+def test_pyglet_draw_item_and_draw_frame_none_texture_guard() -> None:
+    """R2#13: draw_item/draw_frame no-op (not crash) when resolver returns None."""
+
+    class NoneResolver:
+        def get_texture(self, *args: Any, **kwargs: Any) -> None:
+            return None
+
+        def get_oversample(self, asset_id: str) -> float:
+            return 1.0
+
+        def ensure_mipmap(self, tex: Any, effective_scale: float) -> None:
+            pass
+
+    renderer = PygletRenderer(width=320, height=180)
+    renderer.asset_resolver = cast(Any, NoneResolver())
+    renderer.begin_frame()
+
+    item = RenderItem(
+        asset_id="alice/happy",
+        x=960.0,
+        y=1080.0,
+        opacity=1.0,
+        scale_x=1.0,
+        scale_y=1.0,
+        rotation=0.0,
+        anchor=Anchor.BOTTOM_CENTER,
+        tint=Color(1.0, 1.0, 1.0, 1.0),
+        flip_h=False,
+        flip_v=False,
+        layer="characters",
+        z_order=100,
+    )
+    renderer.draw_item(item)  # must not raise on None texture
+    assert renderer._sprite_cursor == 0
+
+    renderer.draw_frame("ui/frame", 0.0, 0.0, 100.0, 100.0)  # must not raise
+    assert renderer._frame_cursor == 0
+
+
 def test_pyglet_builtin_color_rect_is_1x1_white() -> None:
     """PygletAssetResolver should return a 1x1 RGBA ImageData with white bytes."""
     resolver = PygletAssetResolver(asset_dir=None)
@@ -487,3 +526,183 @@ def test_pyglet_builtin_color_rect_is_1x1_white() -> None:
 
     # Cache check
     assert resolver.get_texture("__builtin_color_rect__") is tex
+
+
+def test_pyglet_video_blits_after_stage_batch_and_before_ui_flush(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """U6/T7: video must paint after the stage batch and before the UI flush."""
+    renderer = PygletRenderer(width=320, height=180)
+    order: list[str] = []
+
+    class FakeStageBatch:
+        def draw(self) -> None:
+            order.append("stage")
+
+    class FakeCompositor:
+        layout = LayoutResolver(1920, 1080)
+
+        def render_list(self) -> list[RenderItem]:
+            # Queue a UI primitive so end_frame flushes UI in this frame.
+            renderer.draw_rect(0, 0, 10, 10, Color(1.0, 1.0, 1.0, 1.0))
+            return []
+
+    monkeypatch.setattr(renderer, "_stage_batch", FakeStageBatch())
+    monkeypatch.setattr(renderer, "draw_video", lambda: order.append("video"))
+    monkeypatch.setattr(renderer, "flush_ui", lambda: order.append("ui"))
+    monkeypatch.setattr(renderer, "clear", lambda *args: None)
+
+    renderer.render_compositor(FakeCompositor(), 320, 180)
+
+    assert order == ["stage", "video", "ui"]
+
+
+def test_pyglet_register_bundled_fonts_mocked_and_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """U2/T5: bundled fonts register bundled-first; failures warn, never raise."""
+    import pyglet.font
+
+    asset_dir = tmp_path / "assets"
+    fonts_dir = asset_dir / "fonts"
+    staged_dir = asset_dir / "assets" / "fonts"
+    fonts_dir.mkdir(parents=True)
+    staged_dir.mkdir(parents=True)
+    game_font = fonts_dir / "GameSans.ttf"
+    game_font.write_bytes(b"dummy")
+    (fonts_dir / "ignored.txt").write_bytes(b"not a font")
+    bad_font = staged_dir / "Bad.woff"
+    bad_font.write_bytes(b"bad")
+    fallback_font = staged_dir / "Fallback.otf"
+    fallback_font.write_bytes(b"dummy")
+
+    calls: list[str] = []
+
+    def fake_add_file(path: Any) -> None:
+        calls.append(str(path))
+        if "Bad" in str(path):
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(pyglet.font, "add_file", fake_add_file)
+
+    renderer = PygletRenderer(width=320, height=180)
+    assert renderer.font_family == "sans-serif"
+    assert renderer._ui_font_name() == "sans-serif"
+
+    with caplog.at_level("WARNING", logger="eager.backends.renderers.pyglet"):
+        registered = renderer.register_bundled_fonts(asset_dir)
+
+    # fonts/ is scanned before assets/fonts/; non-font files are ignored.
+    assert calls == [str(game_font), str(bad_font), str(fallback_font)]
+    assert registered == [game_font, fallback_font]
+    assert "Failed to register bundled font" in caplog.text
+    assert renderer.font_family == renderer._ui_font_name() == "GameSans"
+    assert renderer._bundled_font_paths == [game_font, fallback_font]
+
+    # Re-registering skips successes; the failed file is retried once per call.
+    assert renderer.register_bundled_fonts(asset_dir) == []
+    assert calls[3:] == [str(bad_font)]
+
+
+def test_pyglet_renderer_auto_registers_bundled_fonts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Constructor auto-registers fonts staged under ``<export>/assets/fonts``."""
+    import pyglet.font
+
+    staged = tmp_path / "export" / "assets" / "fonts" / "Staged.otf"
+    staged.parent.mkdir(parents=True)
+    staged.write_bytes(b"dummy")
+
+    calls: list[str] = []
+    monkeypatch.setattr(pyglet.font, "add_file", lambda path: calls.append(str(path)))
+
+    renderer = PygletRenderer(width=320, height=180, asset_dir=tmp_path / "export")
+
+    assert calls == [str(staged)]
+    assert renderer.font_family == "Staged"
+
+
+def test_pyglet_register_bundled_fonts_real_ttf(tmp_path: Path) -> None:
+    """A real TTF registers under its true face family, not its filename."""
+    import shutil
+
+    import pyglet.font
+
+    fonts_root = Path("/usr/share/fonts")
+    source = next(fonts_root.rglob("DejaVuSerif.ttf"), None) if fonts_root.is_dir() else None
+    if source is None:
+        pytest.skip("DejaVuSerif.ttf not available on this system")
+
+    dest_dir = tmp_path / "assets" / "fonts"
+    dest_dir.mkdir(parents=True)
+    dest = dest_dir / "RenamedBundled.ttf"
+    shutil.copyfile(source, dest)
+
+    renderer = PygletRenderer(width=320, height=180, asset_dir=tmp_path / "assets")
+
+    assert renderer._bundled_font_paths == [dest]
+    assert renderer.font_family == "DejaVu Serif"
+    assert pyglet.font.load(renderer.font_family, size=12).name == "DejaVu Serif"
+
+
+def test_pyglet_player_watch_paths_reloads_on_mtime_change(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """watch_paths polls mtimes and calls session.reload_script() once per change."""
+    import inspect
+    import logging
+    import os
+
+    from eager.script import parse_graph
+    from eager.session import GameSession
+    from eager.ui.pyglet_player import PygletPlayer
+
+    assert inspect.signature(PygletPlayer.__init__).parameters["watch_paths"].default is None
+
+    script = tmp_path / "main.es"
+    script.write_text("## Start --- start\nNarrator: Hi.\n", encoding="utf-8")
+    session = GameSession(parse_graph(script.read_text(encoding="utf-8")), save_dir=tmp_path)
+    player = PygletPlayer(
+        session=session, width=320, height=180, visible=False, watch_paths=[script]
+    )
+
+    def bump_mtime() -> None:
+        st = script.stat()
+        os.utime(script, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+
+    try:
+        assert player.watch_paths == [script]
+        reloads: list[int] = []
+
+        def fake_reload() -> bool:
+            reloads.append(1)
+            return True
+
+        cast(Any, session).reload_script = fake_reload
+        player._check_watched_paths()
+        assert reloads == []
+
+        script.write_text("## Start --- start\nNarrator: Changed.\n", encoding="utf-8")
+        bump_mtime()
+        player._check_watched_paths()
+        assert reloads == [1]
+        player._check_watched_paths()
+        assert reloads == [1]
+
+        def failing_reload() -> bool:
+            reloads.append(2)
+            raise RuntimeError("boom")
+
+        cast(Any, session).reload_script = failing_reload
+        script.write_text("## Start --- start\nNarrator: Again.\n", encoding="utf-8")
+        bump_mtime()
+        with caplog.at_level(logging.WARNING, logger="eager.ui.pyglet_player"):
+            player._check_watched_paths()
+        assert "Script watch reload failed" in caplog.text
+        assert reloads == [1, 2]
+        # The failed edit's mtime was recorded, so it is not retried every poll.
+        player._check_watched_paths()
+        assert reloads == [1, 2]
+    finally:
+        player.close()

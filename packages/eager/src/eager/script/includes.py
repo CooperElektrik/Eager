@@ -6,13 +6,30 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from eager.core.storage import safe_resolve
-from eager.script.ast import EagerScriptError, ParsedChoiceSet, ParsedInclude, ParsedItem
+from eager.script.ast import (
+    EagerScriptError,
+    IfBlockNode,
+    ParsedChoiceSet,
+    ParsedInclude,
+    ParsedItem,
+)
 from eager.script.parser import parse
 
+if TYPE_CHECKING:
+    from eager.script.graph import SceneGraph
+
 logger = logging.getLogger(__name__)
-__all__ = ["IncludeError", "discover_includes", "iter_ast_includes", "parse_file", "resolve_includes"]
+__all__ = [
+    "IncludeError",
+    "discover_includes",
+    "iter_ast_includes",
+    "load_graph_with_cache",
+    "parse_file",
+    "resolve_includes",
+]
 
 
 class IncludeError(EagerScriptError):
@@ -99,6 +116,43 @@ def resolve_includes(
                 if any(n != o for n, o in zip(new_opts, item.options))
                 else item
             )
+        elif isinstance(item, IfBlockNode):
+            # @include inside @if/@elif/@else bodies must resolve too;
+            # otherwise the include is silently dropped downstream.
+            new_branches = [
+                replace(
+                    br,
+                    body=tuple(
+                        resolve_includes(
+                            br.body,
+                            base_path,
+                            visited=visited,
+                            root_dir=root_path,
+                            included_paths=included_paths,
+                            read_file=reader,
+                            get_ast=get_ast,
+                        )
+                    ),
+                )
+                for br in item.branches
+            ]
+            new_else = tuple(
+                resolve_includes(
+                    item.else_body,
+                    base_path,
+                    visited=visited,
+                    root_dir=root_path,
+                    included_paths=included_paths,
+                    read_file=reader,
+                    get_ast=get_ast,
+                )
+            )
+            resolved.append(
+                replace(item, branches=tuple(new_branches), else_body=new_else)
+                if new_else != item.else_body
+                or any(n != o for n, o in zip(new_branches, item.branches))
+                else item
+            )
         else:
             resolved.append(item)
     return resolved
@@ -113,6 +167,10 @@ def iter_ast_includes(items: Sequence[ParsedItem]) -> list[ParsedInclude]:
             for opt in item.options:
                 if opt.body:
                     found.extend(iter_ast_includes(opt.body))
+        elif isinstance(item, IfBlockNode):
+            for br in item.branches:
+                found.extend(iter_ast_includes(br.body))
+            found.extend(iter_ast_includes(item.else_body))
     return found
 
 
@@ -166,3 +224,23 @@ def parse_file(
         if resolve_includes_flag
         else items
     )
+
+
+def load_graph_with_cache(script_path: Path | str) -> SceneGraph:
+    """Load the :class:`SceneGraph` for *script_path*, preferring its IR cache.
+
+    Tries ``<script>.es.ir.json`` via ``try_load_cached_graph`` (which
+    validates ``format_version`` and the entry script's SHA-256) and falls
+    back to ``to_graph(parse_file(script_path))`` on any miss. Hot-reload
+    paths must bypass this helper and call ``parse_file`` + ``to_graph``
+    directly: the cache hash covers only the entry script, not
+    ``@include``d files, and an author editing mid-session expects the
+    reload to see the on-disk text unconditionally.
+    """
+    from eager.script.graph import to_graph
+    from eager.script.ir import try_load_cached_graph
+
+    cached = try_load_cached_graph(Path(script_path))
+    if cached is not None:
+        return cached
+    return to_graph(parse_file(script_path))

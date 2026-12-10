@@ -395,7 +395,12 @@ def test_builtin_hook_names_covers_stage_director_bind() -> None:
 
     director = StageDirector(StageCompositor(1920, 1080))
     director.bind(_Recorder())
-    assert bound <= BUILTIN_HOOK_NAMES
+    # Equality, not subset: every builtin hook must have a handler. The old
+    # subset assertion is how the unhandled "~ input" hook slipped through.
+    # "~ input" is the sole exception: the VM intercepts it and returns a
+    # TextInputPromptEvent instead of dispatching a HookEvent, so no stage
+    # handler is bound for it (its prompt flow is covered in VM tests).
+    assert bound == BUILTIN_HOOK_NAMES - {"input"}
 
 
 def test_e2e_screenplay_execution_and_stage_state() -> None:
@@ -900,3 +905,283 @@ def test_dialogue_controller_owns_dialogue_reveal_backlog_and_prompts() -> None:
     assert dlg.active_choice_prompt is choice_ev
     assert dlg.active_text_input is input_ev
     assert dlg.text_input_buffer == "Ada"
+
+
+def test_scene_hook_cancels_pending_hide_tween_for_reshown_character() -> None:
+    """I2: show -> hide(fade) -> ~scene -> re-show -> step past hide duration.
+
+    The orphaned RemoveElement from the fade-out hide must not delete the
+    resurrected character.
+    """
+    comp = StageCompositor(1920, 1080)
+    director = StageDirector(comp)
+    director.stage_ctrl.register_character("alice", asset_prefix="char/alice")
+
+    director.stage_ctrl.handle_show(parse_hook_args("alice happy with cut"))
+    char_layer = comp.stage.get_layer("characters")
+    assert char_layer is not None and char_layer.get_element("alice") is not None
+
+    director.stage_ctrl.handle_hide(parse_hook_args("alice with fade duration=1.0"))
+    # ~scene clears characters (via clear_layer, cancelling the fade tween)
+    director.stage_ctrl.handle_scene(parse_hook_args("forest with cut"))
+    assert char_layer.get_element("alice") is None
+
+    director.stage_ctrl.handle_show(parse_hook_args("alice happy with cut"))
+    assert char_layer.get_element("alice") is not None
+
+    comp.step(1.1)  # past the original hide fade duration
+    assert char_layer.get_element("alice") is not None
+    assert any(
+        it.asset_id == "char/alice/happy" and it.layer == "characters"
+        for it in comp.render_list()
+    )
+
+
+def test_expression_alias_normalization_matrix_and_voice_storage() -> None:
+    """I11/I17: alias keys/values normalized; happy/Happy/' happy ' resolve
+    identically across show, expr, dialogue, and director preload paths."""
+    from eager.core.types import CHARACTER_KNOWN_KEYS, CharacterConfig
+
+    comp = StageCompositor(1920, 1080)
+    director = StageDirector(comp)
+    disp = EventDispatcher()
+    director.bind(disp)
+
+    cfg = director.stage_ctrl.register_character(
+        "alice",
+        name="Alice",
+        asset_prefix="char/alice",
+        expressions={"  Happy  ": "  Joy  "},
+        voice_tag="alice_voice_tag",
+        text_sound="blip_alice.wav",
+    )
+    # I17: storage only (defaults ""), kept out of expression aliases
+    assert cfg.expressions == {"happy": "joy"}
+    assert cfg.voice_tag == "alice_voice_tag"
+    assert cfg.text_sound == "blip_alice.wav"
+    assert "voice_tag" in CHARACTER_KNOWN_KEYS
+    assert "text_sound" in CHARACTER_KNOWN_KEYS
+    plain = director.stage_ctrl.register_character("plain")
+    assert plain.voice_tag == ""
+    assert plain.text_sound == ""
+    assert CharacterConfig("direct").voice_tag == ""
+    assert CharacterConfig("direct").text_sound == ""
+    # Directly-constructed configs also resolve case/space-insensitively
+    assert CharacterConfig("d", expressions={"Happy": "Joy"}).resolve_expression(" happy ") == "joy"
+
+    assert cfg.resolve_expression("happy") == "joy"
+    assert cfg.resolve_expression("Happy") == "joy"
+    assert cfg.resolve_expression(" happy ") == "joy"
+    assert cfg.resolve_expression(" Unknown ") == "unknown"
+    assert cfg.resolve_expression("") == ""
+
+    char_layer = comp.stage.get_layer("characters")
+    assert char_layer is not None
+
+    # ~show path (hook tokens carry no spaces; case variants exercised here)
+    for raw in ("happy", "Happy", "HAPPY"):
+        director.stage_ctrl.handle_show(parse_hook_args(f"alice {raw} with cut"))
+        elem = char_layer.get_element("alice")
+        assert elem is not None and elem.asset_id == "char/alice/joy"
+
+    # ~expr path
+    for raw in ("happy", "Happy", "HAPPY"):
+        director.stage_ctrl.handle_expr(parse_hook_args(f"alice {raw}"))
+        elem = char_layer.get_element("alice")
+        assert elem is not None and elem.asset_id == "char/alice/joy"
+
+    # Dialogue path (emotion may carry case/spaces programmatically)
+    for emo in ("happy", "Happy", " happy "):
+        disp.dispatch(
+            DialogueEvent(
+                speaker="Alice", text="Hi!", voice=None, emotion=emo, line_number=1
+            )
+        )
+        elem = char_layer.get_element("alice")
+        assert elem is not None and elem.asset_id == "char/alice/joy"
+
+    # Director preload extraction for show/expr hooks
+    assert director._extract_assets_from_hook(
+        "show", parse_hook_args("alice Happy with cut")
+    ) == ["char/alice/joy"]
+    assert director._extract_assets_from_hook(
+        "expr", parse_hook_args("alice HAPPY")
+    ) == ["char/alice/joy"]
+
+
+def test_camera_pan_token_kwargs_and_unknown_positional_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """R2#4: `pan` + kwargs pans; unknown positionals warn instead of no-op silently."""
+    import logging
+
+    comp = StageCompositor(1920, 1080)
+    director = StageDirector(comp)
+
+    # pan token with kwargs works
+    director.stage_ctrl.handle_camera(
+        parse_hook_args("pan x=100 y=50 zoom=1.5 duration=0")
+    )
+    assert comp.camera_x == pytest.approx(100.0)
+    assert comp.camera_y == pytest.approx(50.0)
+    assert comp.camera_zoom == pytest.approx(1.5)
+
+    # Unknown positional warns, kwargs still apply
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="eager.stage.controllers"):
+        director.stage_ctrl.handle_camera(parse_hook_args("bogus x=200 duration=0"))
+    assert "Unknown ~camera positional" in caplog.text
+    assert "bogus" in caplog.text
+    assert comp.camera_x == pytest.approx(200.0)
+
+    # Positional-only pan coords are ignored (with a warning), kwargs win
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="eager.stage.controllers"):
+        director.stage_ctrl.handle_camera(parse_hook_args("pan 999 888 x=300 duration=0"))
+    assert "positional coordinates" in caplog.text
+    assert comp.camera_x == pytest.approx(300.0)
+    assert comp.camera_y == pytest.approx(50.0)
+
+
+def _sound_plays(backend: NullAudioBackend, channel: str) -> list[tuple[object, ...]]:
+    return [c for c in backend.calls if c[0] == "play" and len(c) > 2 and c[1] == channel]
+
+
+def test_voice_tag_default_explicit_wins_and_unknown_speaker() -> None:
+    """U3: voice_tag is the default voice; an explicit voice overrides it."""
+    backend = NullAudioBackend()
+    mixer = AudioMixer(backend=backend)
+    comp = StageCompositor(1920, 1080)
+    director = StageDirector(comp, audio=mixer)
+    disp = EventDispatcher()
+    director.bind(disp)
+    director.stage_ctrl.register_character("alice", name="Alice", voice_tag="alice_tag.ogg")
+
+    # No explicit voice -> speaker's voice_tag plays on the voice channel.
+    disp.dispatch(
+        DialogueEvent(speaker="Alice", text="Hello!", voice=None, emotion=None, line_number=1)
+    )
+    plays = _sound_plays(backend, "voice")
+    assert [(c[1], c[2]) for c in plays] == [("voice", "alice_tag.ogg")]
+
+    # Explicit voice wins over the tag.
+    backend.calls.clear()
+    disp.dispatch(
+        DialogueEvent(
+            speaker="Alice", text="Again.", voice="explicit.ogg", emotion=None, line_number=2
+        )
+    )
+    plays = _sound_plays(backend, "voice")
+    assert [(c[1], c[2]) for c in plays] == [("voice", "explicit.ogg")]
+
+    # Unknown speaker / no explicit voice -> exactly the old behaviour:
+    # no play, and the still-playing voice channel is stopped.
+    backend.calls.clear()
+    disp.dispatch(
+        DialogueEvent(speaker="Bob", text="Who?", voice=None, emotion=None, line_number=3)
+    )
+    assert _sound_plays(backend, "voice") == []
+    assert ("stop", "voice") in backend.calls
+
+
+def test_text_sound_plays_during_reveal_without_spam() -> None:
+    """U3: text_sound ticks on the sound channel as characters are revealed."""
+    backend = NullAudioBackend()
+    mixer = AudioMixer(backend=backend)
+    comp = StageCompositor(1920, 1080)
+    director = StageDirector(comp, audio=mixer, get_text_speed=lambda: 100.0)
+    disp = EventDispatcher()
+    director.bind(disp)
+    director.stage_ctrl.register_character("alice", name="Alice", text_sound="type.ogg")
+
+    disp.dispatch(
+        DialogueEvent(
+            speaker="Alice",
+            text="Hello there typed world",
+            voice=None,
+            emotion=None,
+            line_number=1,
+        )
+    )
+    assert _sound_plays(backend, "sound") == []
+
+    director.dialogue_ctrl.step_text_reveal(0.05)  # reveals ~5 chars
+    plays = _sound_plays(backend, "sound")
+    assert [(c[1], c[2]) for c in plays] == [("sound", "type.ogg")]
+
+    # Further steps that reveal more chars do not restart the still-playing
+    # clip, and a zero-dt step reveals nothing.
+    director.dialogue_ctrl.step_text_reveal(0.05)
+    director.dialogue_ctrl.step_text_reveal(0.0)
+    director.dialogue_ctrl.complete_text_reveal()
+    assert len(_sound_plays(backend, "sound")) == 1
+
+    # Narration has no speaker: it must not tick the previous speaker's sound.
+    backend.calls.clear()
+    disp.dispatch(NarrationEvent(text="Quiet narration here", line_number=2))
+    director.dialogue_ctrl.step_text_reveal(0.05)
+    assert _sound_plays(backend, "sound") == []
+
+
+def test_no_text_sound_for_character_without_one() -> None:
+    """Empty/absent text_sound keeps the previous (silent) reveal behaviour."""
+    backend = NullAudioBackend()
+    mixer = AudioMixer(backend=backend)
+    comp = StageCompositor(1920, 1080)
+    director = StageDirector(comp, audio=mixer, get_text_speed=lambda: 100.0)
+    disp = EventDispatcher()
+    director.bind(disp)
+    director.stage_ctrl.register_character("alice", name="Alice")
+
+    disp.dispatch(
+        DialogueEvent(speaker="Alice", text="Hello there", voice=None, emotion=None, line_number=1)
+    )
+    director.dialogue_ctrl.step_text_reveal(0.05)
+    assert _sound_plays(backend, "sound") == []
+    assert _sound_plays(backend, "voice") == []
+
+
+def test_stage_public_constants_and_checkpoint_accessors() -> None:
+    """C4: public tint/dispatcher exports; checkpoint entries prefer public accessors."""
+    from types import SimpleNamespace
+
+    from eager.stage import controllers
+    from eager.stage.director import StageDirector as _Director
+
+    assert "EventDispatcherLike" in controllers.__all__
+    assert "SPEAKER_DIM_TINT" in controllers.__all__
+    assert controllers.SPEAKER_DIM_TINT is controllers._SPEAKER_DIM_TINT
+
+    comp = StageCompositor(1920, 1080)
+    director = _Director(comp)
+    assert director.stage_ctrl.dim_color == controllers.SPEAKER_DIM_TINT
+
+    def cp(asset: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            visual={
+                "compositor": {
+                    "stage": {
+                        "layers": {
+                            "characters": {
+                                "elements": {"x": {"state": {"asset_id": asset}}}
+                            }
+                        }
+                    }
+                }
+            }
+        )
+
+    public_fake = SimpleNamespace(
+        history_entries=lambda: [cp("pub_hist.ogg")],
+        redo_entries=lambda: [cp("pub_redo.ogg")],
+        _history=[cp("priv_hist.ogg")],
+        _redo=[cp("priv_redo.ogg")],
+    )
+    assert director._collect_checkpoint_assets(public_fake) == ["pub_hist.ogg", "pub_redo.ogg"]
+
+    private_fake = SimpleNamespace(_history=[cp("priv_hist.ogg")], _redo=[cp("priv_redo.ogg")])
+    assert director._collect_checkpoint_assets(private_fake) == [
+        "priv_hist.ogg",
+        "priv_redo.ogg",
+    ]
+    assert director._collect_checkpoint_assets(None) == []

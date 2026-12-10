@@ -5,11 +5,12 @@ Official VS Code extension for authoring **Eager-Script (`.es`)** visual novel s
 ## Features
 
 - **Real-Time Language Server (LSP)**: Backed by `eager-script-lsp` via standard I/O.
-- **Diagnostics**: Resilient line parsing, link/target validation, asset linter, and i18n checks.
+- **Diagnostics**: Syntax errors, validator errors and warnings (undefined or duplicate scene labels, unreachable scenes, unknown hooks), and missing-asset warnings for referenced files.
 - **Auto-Completions**: Context-aware completions for scenes, characters, asset emotion sprites, engine hooks, and variables.
 - **Go to Definition & References**: Cross-file jumps, calls, choice targets, speaker definitions, and media files.
-- **Code Lenses ("Warp & Play")**: Click **"▶ Play from here"** directly above any scene header to launch and preview the scene immediately.
-- **Syntax Highlighting**: Built-in TextMate grammar and delta-encoded LSP Semantic Tokens.
+- **Outline**: Document symbols (`textDocument/documentSymbol`) feed the editor outline/Breadcrumbs with the file's scenes and nested declarations.
+- **Warp & Play**: The `Play from Here (Warp & Play)` command is wired to run the player at a scene in the editor terminal (`eager play "<file>" --backend <backend> --warp "<scene>" [--watch]`); it re-reads `eager.player.backend`/`eager.player.watch` on each invocation and falls back to the active editor/cursor scene when invoked from the Command Palette. Known limitation: the `eager play` CLI form is not yet implemented upstream, so this command currently fails in the terminal until `eager play` lands (see the IDE guide).
+- **Syntax Highlighting**: Built-in TextMate grammar plus LSP semantic tokens (full-document `textDocument/semanticTokens/full`).
 
 ## Installation
 

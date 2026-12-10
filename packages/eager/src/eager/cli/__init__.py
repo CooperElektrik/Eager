@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import logging
 import shutil
 import sys
@@ -52,6 +53,112 @@ def _create_audio_backend(backend: str, *, no_audio: bool = False) -> Any:
         return NullAudioBackend()
 
 
+_PYGLET_REQUIRED_HINT = 'Pyglet is required for the graphical player: pip install "eager[gui]"'
+
+
+def _script_mtimes(paths: Sequence[Path]) -> dict[Path, float | None]:
+    mtimes: dict[Path, float | None] = {}
+    for path in paths:
+        try:
+            mtimes[path] = path.stat().st_mtime
+        except OSError:
+            mtimes[path] = None
+    return mtimes
+
+
+def _poll_script_watch(paths: Sequence[Path], mtimes: dict[Path, float | None]) -> bool:
+    """Return True (and refresh *mtimes*) if any watched file changed on disk."""
+    changed = False
+    for path in paths:
+        try:
+            mtime: float | None = path.stat().st_mtime
+        except OSError:
+            mtime = None
+        if mtime != mtimes.get(path):
+            changed = True
+            mtimes[path] = mtime
+    return changed
+
+
+def _supports_watch_paths(player_cls: Any) -> bool:
+    try:
+        params = inspect.signature(player_cls).parameters
+    except (TypeError, ValueError):
+        return False
+    if "watch_paths" in params:
+        return True
+    return any(param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values())
+
+
+def _run_null_session(
+    session: Any,
+    *,
+    max_steps: int,
+    choice: int,
+    watch_paths: Sequence[Path] = (),
+) -> int:
+    from eager.backends.renderers.null import NullRenderer
+
+    renderer = NullRenderer()
+    watch_mtimes = _script_mtimes(watch_paths) if watch_paths else {}
+    steps = 0
+    while not session.is_finished and steps < max_steps:
+        if watch_paths and _poll_script_watch(watch_paths, watch_mtimes):
+            session.reload_script()
+        if session.active_choice_prompt is not None:
+            enabled = [o.index for o in session.active_choice_prompt.options if o.enabled]
+            session.choose(choice if choice in enabled else (enabled[0] if enabled else 0))
+        elif session.active_text_input is not None:
+            # @input: submit the prompt's default/empty value instead of
+            # spinning on advance(), which re-returns the pending prompt.
+            session.submit_text_input("")
+        else:
+            session.advance()
+        session.update(1.0 / 60.0)
+        session.draw(renderer, session.virtual_width, session.virtual_height)
+        steps += 1
+    print(f"Headless run completed: {steps} steps, ended={session.is_finished}.")
+    return 0 if session.is_finished else 1
+
+
+def _launch_pyglet_player(
+    session: Any,
+    cfg: ProjectConfig,
+    asset_dir: str | None,
+    args: argparse.Namespace,
+    *,
+    watch_paths: Sequence[Path] = (),
+) -> int:
+    from eager.core.types import ScaleMode
+
+    try:
+        from eager.ui.pyglet_player import PygletPlayer
+    except ImportError:
+        sys.stderr.write(f"Error: {_PYGLET_REQUIRED_HINT}\n")
+        return 1
+    raw_mode = getattr(args, "scale_mode", None) or cfg.scale_mode
+    scale_mode = ScaleMode.CROP if raw_mode == "cover" else ScaleMode(raw_mode)
+    player_kwargs: dict[str, Any] = {
+        "session": session,
+        "width": session.virtual_width or 1280,
+        "height": session.virtual_height or 720,
+        "title": cfg.title or "Eager Visual Novel",
+        "asset_dir": asset_dir,
+        "scale_mode": scale_mode,
+        "uncapped": getattr(args, "uncapped", False),
+    }
+    if watch_paths:
+        if _supports_watch_paths(PygletPlayer):
+            player_kwargs["watch_paths"] = [str(path) for path in watch_paths]
+        else:
+            sys.stderr.write(
+                "Warning: --watch needs PygletPlayer watch_paths support; "
+                "continuing without hot-reload.\n"
+            )
+    PygletPlayer(**player_kwargs).run()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the unified CLI argument parser."""
     from eager import __version__
@@ -77,6 +184,48 @@ def build_parser() -> argparse.ArgumentParser:
                     {"nargs": "?", "default": ".", "help": "Path to .es file or project dir"},
                 ),
                 (("--backend",), {"choices": ("pyglet", "null"), "default": "pyglet"}),
+                (("--asset-dir",), {"help": "Asset directory path"}),
+                (("--no-audio",), {"action": "store_true"}),
+                (
+                    ("--scale-mode",),
+                    {
+                        "choices": (
+                            "letterbox",
+                            "stretch",
+                            "crop",
+                            "fit_width",
+                            "fit_height",
+                            "cover",
+                        )
+                    },
+                ),
+                (("--skip-title",), {"action": "store_true"}),
+                (("--uncapped",), {"action": "store_true"}),
+                (("--max-steps",), {"type": int, "default": 2000}),
+                (("--choice",), {"type": int, "default": 0}),
+            ],
+        ),
+        (
+            "play",
+            "Play an Eager visual novel (.es script or project dir), optionally warping to a scene.",
+            _cmd_play,
+            [
+                (
+                    ("target",),
+                    {"nargs": "?", "default": ".", "help": "Path to .es file or project dir"},
+                ),
+                (("--backend",), {"choices": ("pyglet", "null"), "default": "pyglet"}),
+                (
+                    ("--warp",),
+                    {"metavar": "SCENE_ID", "help": "Jump directly to SCENE_ID after loading"},
+                ),
+                (
+                    ("--watch",),
+                    {
+                        "action": "store_true",
+                        "help": "Hot-reload the script when it changes on disk",
+                    },
+                ),
                 (("--asset-dir",), {"help": "Asset directory path"}),
                 (("--no-audio",), {"action": "store_true"}),
                 (
@@ -153,41 +302,54 @@ def _cmd_run(args: argparse.Namespace) -> int:
         config=cfg,
     )
     if args.backend == "null":
-        from eager.backends.renderers.null import NullRenderer
-
-        renderer = NullRenderer()
-        steps = 0
-        while not session.is_finished and steps < args.max_steps:
-            if session.active_choice_prompt is not None:
-                enabled = [o.index for o in session.active_choice_prompt.options if o.enabled]
-                session.choose(
-                    args.choice if args.choice in enabled else (enabled[0] if enabled else 0)
-                )
-            else:
-                session.advance()
-            session.update(1.0 / 60.0)
-            session.draw(renderer, session.virtual_width, session.virtual_height)
-            steps += 1
-        print(f"Headless run completed: {steps} steps, ended={session.is_finished}.")
-        return 0
+        return _run_null_session(session, max_steps=args.max_steps, choice=args.choice)
     if not getattr(args, "skip_title", False):
         session.screens.show("title", session)
         session.mode = "title"
-    from eager.core.types import ScaleMode
-    from eager.ui.pyglet_player import PygletPlayer
+    return _launch_pyglet_player(session, cfg, asset_dir, args)
 
-    raw_mode = getattr(args, "scale_mode", None) or cfg.scale_mode
-    scale_mode = ScaleMode.CROP if raw_mode == "cover" else ScaleMode(raw_mode)
-    PygletPlayer(
-        session=session,
-        width=session.virtual_width or 1280,
-        height=session.virtual_height or 720,
-        title=cfg.title or "Eager Visual Novel",
+
+def _cmd_play(args: argparse.Namespace) -> int:
+    from eager.session import GameSession
+
+    try:
+        script_path, cfg, asset_dir = _resolve_target(args.target, getattr(args, "asset_dir", None))
+    except FileNotFoundError as err:
+        sys.stderr.write(f"Error: {err}\n")
+        return 1
+    session = GameSession(
+        str(script_path),
+        backend=args.backend,
+        audio_backend=_create_audio_backend(
+            args.backend, no_audio=getattr(args, "no_audio", False)
+        ),
         asset_dir=asset_dir,
-        scale_mode=scale_mode,
-        uncapped=getattr(args, "uncapped", False),
-    ).run()
-    return 0
+        config=cfg,
+    )
+    warp = getattr(args, "warp", None)
+    if warp:
+        try:
+            # advance=False: replay_scene's own advance() would consume the
+            # warped scene's first beat before the player/null loop draws it.
+            # The loop's first advance()/player init advance() lands on it.
+            session.replay_scene(warp, advance=False)
+        except StoryRuntimeError as err:
+            sys.stderr.write(f"Error: {err}\n")
+            return 1
+    watch_paths: list[Path] = [script_path] if getattr(args, "watch", False) else []
+    if args.backend == "null":
+        return _run_null_session(
+            session,
+            max_steps=getattr(args, "max_steps", 2000),
+            choice=getattr(args, "choice", 0),
+            watch_paths=watch_paths,
+        )
+    # Warping lands directly in a scene, so the title screen must not
+    # intercept it (mirrors --skip-title handling in _cmd_run).
+    if not warp and not getattr(args, "skip_title", False):
+        session.screens.show("title", session)
+        session.mode = "title"
+    return _launch_pyglet_player(session, cfg, asset_dir, args, watch_paths=watch_paths)
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
@@ -213,8 +375,12 @@ def _cmd_check(args: argparse.Namespace) -> int:
     for e in res.errors:
         print(f"ERROR line {e.line_number}: {e.message}")
     asset_errors = 0
-    if getattr(args, "assets", False) and asset_dir:
-        rep = check_assets(graph, asset_dir)
+    if getattr(args, "assets", False):
+        # No assets/ dir resolved: check against the would-be assets/ path
+        # anyway — check_assets reports every reference missing when the dir
+        # does not exist (and passes cleanly if the script references none),
+        # instead of silently skipping the check and printing PASSED.
+        rep = check_assets(graph, asset_dir or (script_path.resolve().parent / "assets"))
         for m in rep.missing:
             print(f"MISSING ASSET: {m.message}")
             asset_errors += 1
@@ -244,6 +410,11 @@ def _step_path(
             break
         events += 1
         steps += 1
+        if vm.pending_text_input is not None:
+            # @input: submit the default/empty value so headless paths do
+            # not spin forever re-returning the pending prompt.
+            vm.submit_text_input("")
+            continue
         if vm.pending_choice is None:
             continue
         enabled = [opt.index for opt in vm.pending_choice.options if opt.enabled]
@@ -324,6 +495,12 @@ def run_test_run(args: argparse.Namespace) -> int:
         print(
             f"Test run completed: {total_steps} steps, {total_events} events dispatched, ended: {last_ended}."
         )
+    # Single-path mode: a story that never ended (steps exhausted, e.g. an
+    # unhandled @input spinning) is a failure for CI purposes. All-paths
+    # exploration keeps exit 0: cyclic branches legitimately terminate by
+    # step-cap/visited-state rather than by reaching an ending.
+    if not all_paths and not last_ended:
+        return 1
     return 0
 
 

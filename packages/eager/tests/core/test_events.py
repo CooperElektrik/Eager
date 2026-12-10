@@ -124,3 +124,26 @@ def test_keysym_normalization() -> None:
     assert normalize_keysym("ctrl") == "ctrl"
     assert normalize_keysym("SPACE") == "space"
     assert normalize_keysym("Escape") == "escape"
+
+
+def test_run_until_pause_stops_on_text_input() -> None:
+    # Regression: run_until_pause used to spin forever on @input because the
+    # VM re-returns the pending TextInputPromptEvent on every step().
+    from eager.core.events import TextInputPromptEvent
+
+    prompt = TextInputPromptEvent(var_name="name", prompt="Name?", default="", max_length=32)
+
+    class _FakeVM:
+        is_ended = False
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def step(self) -> TextInputPromptEvent:
+            self.calls += 1
+            return prompt
+
+    vm = _FakeVM()
+    result = EventDispatcher().run_until_pause(vm)  # type: ignore[arg-type]
+    assert result is prompt
+    assert vm.calls == 1

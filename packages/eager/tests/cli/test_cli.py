@@ -1,14 +1,17 @@
 """Unit tests for Eager CLI commands."""
 
 import io
+import os
+import sys
 import tempfile
+import types
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 
-from eager.cli import main
+from eager.cli import build_parser, main
 
 TEST_SCRIPT = """
 ## Courtyard --- courtyard
@@ -81,6 +84,7 @@ def test_cli_new_existing_dir() -> None:
 
 
 def test_cmd_run_passes_config() -> None:
+    pytest.importorskip("pyglet")
     with tempfile.TemporaryDirectory() as tmp_dir:
         proj_path = Path(tmp_dir) / "themed_proj"
         proj_path.mkdir()
@@ -229,6 +233,7 @@ def test_cli_test_run_handles_errors_and_entry_traversal(
 
 
 def test_cli_run_scale_mode_cover_and_crop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("pyglet")
     from eager.core.types import ScaleMode
 
     script = tmp_path / "main.es"
@@ -249,9 +254,51 @@ def test_cli_run_scale_mode_cover_and_crop(tmp_path: Path, monkeypatch: pytest.M
     assert captured_modes == [ScaleMode.CROP, ScaleMode.FIT_WIDTH]
 
 
+def test_cli_run_null_handles_text_input(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    script = tmp_path / "main.es"
+    script.write_text(
+        '## Start --- start\n@input name "Your name?"\nNarrator: Hi there.\n', encoding="utf-8"
+    )
+    code = main(["run", str(script), "--backend", "null", "--max-steps", "50"])
+    assert code == 0
+    assert "ended=True" in capsys.readouterr().out
+
+
+def test_cli_test_run_handles_text_input(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    script = tmp_path / "main.es"
+    script.write_text(
+        '## Start --- start\n@input name "Your name?"\nNarrator: Hi there.\n', encoding="utf-8"
+    )
+    code = main(["test-run", str(script)])
+    assert code == 0
+    assert "ended: True" in capsys.readouterr().out
+
+
+def test_cli_check_assets_missing_dir_reports_missing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    script = tmp_path / "main.es"
+    script.write_text("## Start --- start\n~ bg castle\nNarrator: Hi.\n", encoding="utf-8")
+    code = main(["check", str(script), "--assets"])
+    assert code == 1
+    out = capsys.readouterr().out
+    assert "MISSING ASSET" in out
+    assert "FAILED" in out
+
+
+def test_cli_check_assets_no_refs_no_dir_passes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    script = tmp_path / "main.es"
+    script.write_text("## Start --- start\nNarrator: Hi.\n", encoding="utf-8")
+    assert main(["check", str(script), "--assets"]) == 0
+    assert "PASSED" in capsys.readouterr().out
+
+
 def test_cli_run_passes_asset_dir_to_pyglet_player(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    pytest.importorskip("pyglet")
     asset_dir = tmp_path / "assets"
     asset_dir.mkdir()
     script = tmp_path / "main.es"
@@ -269,3 +316,170 @@ def test_cli_run_passes_asset_dir_to_pyglet_player(
     monkeypatch.setattr("eager.ui.pyglet_player.PygletPlayer", FakePlayer)
     assert main(["run", str(script), "--backend", "pyglet"]) == 0
     assert captured_asset_dirs == [str(asset_dir.resolve())]
+
+
+def test_cli_play_parser_accepts_warp_and_watch() -> None:
+    parser = build_parser()
+    args = parser.parse_args(
+        ["play", "story.es", "--backend", "null", "--warp", "courtyard", "--watch"]
+    )
+    assert args.command == "play"
+    assert args.target == "story.es"
+    assert args.backend == "null"
+    assert args.warp == "courtyard"
+    assert args.watch is True
+
+    defaults = parser.parse_args(["play", "story.es"])
+    assert defaults.backend == "pyglet"
+    assert defaults.warp is None
+    assert defaults.watch is False
+
+
+def test_cli_play_null_warp_enters_target_scene(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from eager.session import GameSession
+
+    script = tmp_path / "main.es"
+    script.write_text(
+        "## Start --- start\nNarrator: Beginning.\n> other\n\n"
+        "## Other --- other\nNarrator: Elsewhere.\n\n"
+        "## Target --- target\nNarrator: Warped here.\n",
+        encoding="utf-8",
+    )
+    instances: list[Any] = []
+
+    class RecordingSession(GameSession):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self.warped_to: list[str] = []
+            self.scene_after_warp: str | None = None
+            instances.append(self)
+
+        def replay_scene(self, scene_id: str, **kwargs: Any) -> Any:
+            result = super().replay_scene(scene_id, **kwargs)
+            self.warped_to.append(scene_id)
+            self.scene_after_warp = self.vm.current_scene_id
+            return result
+
+    monkeypatch.setattr("eager.session.GameSession", RecordingSession)
+    code = main(["play", str(script), "--backend", "null", "--warp", "target", "--watch"])
+    assert code == 0
+    assert len(instances) == 1
+    assert instances[0].warped_to == ["target"]
+    assert instances[0].scene_after_warp == "target"
+    assert "ended=True" in capsys.readouterr().out
+
+
+def test_cli_play_unknown_warp_exits_1(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    script = tmp_path / "main.es"
+    script.write_text("## Start --- start\nNarrator: Hi.\n", encoding="utf-8")
+    code = main(["play", str(script), "--backend", "null", "--warp", "missing_scene"])
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "Unknown scene" in err
+    assert "missing_scene" in err
+
+
+def test_cli_missing_pyglet_exits_1_with_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # No importorskip: simulate a missing pyglet install by making the
+    # pyglet_player module import raise ImportError (None in sys.modules).
+    script = tmp_path / "main.es"
+    script.write_text("## Start --- start\nNarrator: Hi.\n", encoding="utf-8")
+    monkeypatch.setitem(sys.modules, "eager.ui.pyglet_player", None)
+
+    assert main(["run", str(script), "--backend", "pyglet"]) == 1
+    err = capsys.readouterr().err
+    assert 'pip install "eager[gui]"' in err
+    assert "Traceback" not in err
+
+    assert main(["play", str(script), "--backend", "pyglet", "--warp", "start"]) == 1
+    err = capsys.readouterr().err
+    assert 'pip install "eager[gui]"' in err
+    assert "Traceback" not in err
+
+
+def test_cli_watch_poll_detects_mtime_change(tmp_path: Path) -> None:
+    from eager.cli import _poll_script_watch, _script_mtimes
+
+    script = tmp_path / "main.es"
+    script.write_text("## Start --- start\nNarrator: Hi.\n", encoding="utf-8")
+    paths = [script]
+    mtimes = _script_mtimes(paths)
+    assert _poll_script_watch(paths, mtimes) is False
+    stat = script.stat()
+    os.utime(script, (stat.st_atime, stat.st_mtime + 10))
+    assert _poll_script_watch(paths, mtimes) is True
+    assert _poll_script_watch(paths, mtimes) is False
+
+
+def _install_fake_player_module(
+    monkeypatch: pytest.MonkeyPatch, player_cls: Any
+) -> types.ModuleType:
+    import eager.ui as ui_pkg
+
+    fake_module = types.ModuleType("eager.ui.pyglet_player")
+    fake_module.__dict__["PygletPlayer"] = player_cls
+    monkeypatch.setitem(sys.modules, "eager.ui.pyglet_player", fake_module)
+    monkeypatch.setattr(ui_pkg, "pyglet_player", fake_module, raising=False)
+    return fake_module
+
+
+def test_cli_play_pyglet_forwards_watch_paths_when_supported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = tmp_path / "main.es"
+    script.write_text("## Start --- start\nNarrator: Hi.\n", encoding="utf-8")
+    captured: dict[str, Any] = {}
+
+    class FakePlayer:
+        def __init__(self, **kwargs: Any) -> None:
+            captured["kwargs"] = kwargs
+
+        def run(self) -> None:
+            pass
+
+    _install_fake_player_module(monkeypatch, FakePlayer)
+    assert main(["play", str(script), "--backend", "pyglet", "--warp", "start", "--watch"]) == 0
+    watch_paths = captured["kwargs"]["watch_paths"]
+    assert len(watch_paths) == 1
+    assert Path(watch_paths[0]).resolve() == script.resolve()
+
+    # Without --watch the player must not receive watch_paths at all.
+    captured.clear()
+    assert main(["play", str(script), "--backend", "pyglet", "--warp", "start"]) == 0
+    assert "watch_paths" not in captured["kwargs"]
+
+
+def test_cli_play_pyglet_watch_unsupported_warns_and_continues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    script = tmp_path / "main.es"
+    script.write_text("## Start --- start\nNarrator: Hi.\n", encoding="utf-8")
+
+    class LegacyPlayer:
+        # Mirrors the pre-watch_paths PygletPlayer signature (no **kwargs).
+        def __init__(
+            self,
+            *,
+            session: Any,
+            width: int = 1280,
+            height: int = 720,
+            title: str = "Eager Visual Novel (Pyglet)",
+            asset_dir: str | Path | None = None,
+            scale_mode: Any = None,
+            uncapped: bool = False,
+        ) -> None:
+            pass
+
+        def run(self) -> None:
+            pass
+
+    _install_fake_player_module(monkeypatch, LegacyPlayer)
+    code = main(["play", str(script), "--backend", "pyglet", "--warp", "start", "--watch"])
+    assert code == 0
+    err = capsys.readouterr().err
+    assert "Warning: --watch" in err
+    assert "watch_paths" in err

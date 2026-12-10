@@ -27,8 +27,11 @@ classifiers = [
 keywords = ["screenplay", "lsp", "language-server", "visual-novel", "eager"]
 
 dependencies = [
-    "pygls >= 1.3.0",
-    "lsprotocol >= 2023.0.0",
+    # The server subclasses pygls 2.x internals (LanguageServerProtocol,
+    # _request_futures, fm.features); pygls 1.x is incompatible. pygls 2.1.x
+    # requires lsprotocol==2025.0.0 exactly (see pygls 2.1.1 metadata).
+    "pygls>=2.1,<3",
+    "lsprotocol==2025.0.0",
     "eager >= 0.9.0",
 ]
 
@@ -43,6 +46,9 @@ eager-script-lsp = "eager_script_lsp.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+eager_script_lsp = ["py.typed"]
 
 [tool.ruff]
 line-length = 100

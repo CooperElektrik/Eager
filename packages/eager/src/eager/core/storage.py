@@ -220,7 +220,13 @@ class PersistentData(collections.abc.MutableMapping[str, Any]):
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):
             raise AttributeError(name)
-        return self._data.get(name)
+        try:
+            data = object.__getattribute__(self, "_data")
+        except AttributeError:
+            raise AttributeError(name) from None
+        if name in data:
+            return data[name]
+        raise AttributeError(name)
 
     def __setattr__(self, name: str, value: Any) -> None:
         if name.startswith("_"):

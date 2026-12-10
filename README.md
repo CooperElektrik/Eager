@@ -44,8 +44,6 @@ uv run eager check examples/demo_story.es --assets
 # Simulate a headless playthrough across all choice paths
 uv run eager test-run examples/demo_story.es --all-paths
 
-# Headless batch diagnostic check via language server
-uv run eager-script-lsp --check examples/demo_story.es
 ```
 
 ---

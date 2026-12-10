@@ -1,6 +1,6 @@
 # eager-script-lsp
 
-Full-featured Language Server Protocol (LSP 3.17+) server for Eager-Script (`.es`) screenplays. Provides real-time diagnostics, autocompletion, hover previews, navigation, and a headless batch diagnostic checker.
+Full-featured Language Server Protocol (LSP 3.17+) server for Eager-Script (`.es`) screenplays. Provides real-time diagnostics, autocompletion, hover previews, and navigation. It runs as a stdio server only (`eager-script-lsp --stdio`); batch checking is done with the `eager` CLI (`eager check` / `eager test-run`).
 
 ## Architecture & Conventions
 
@@ -8,8 +8,7 @@ All primitives must be imported directly from their defining submodule. Root re-
 
 ```python
 from eager_script_lsp.server import EagerLanguageServer
-from eager_script_lsp.workspace import Workspace
-from eager_script_lsp.document import Document
+from eager_script_lsp.workspace import WorkspaceIndex, ScriptDocument
 ```
 
 ## Modules
@@ -18,8 +17,9 @@ from eager_script_lsp.document import Document
 |--------|-------------|
 | [server](server.md) | Language server implementation (`EagerLanguageServer`) and pygls JSON-RPC protocol handling. |
 | [workspace](workspace.md) | Workspace management (`WorkspaceIndex`, `ScriptDocument`) and multi-file cross-referencing index. |
-| [cli](cli.md) | Command-line interface (`eager-lsp`) and batch diagnostic checker (`--check`). |
+| [features](features/index.md) | LSP feature providers (`compute_*` functions in `eager_script_lsp.features`): completion, diagnostics, hover, navigation, semantic tokens, folding ranges, and document links. |
+| [cli](cli.md) | Command-line interface for the `eager-script-lsp` binary (`--stdio` / `--version` only). |
 
 ## Language Features
 
-- [Language Features Overview](features/index.md): Real-time analysis and editor capabilities (completion, diagnostics, hover, navigation, and semantic tokens).
+- [Language Features Overview](features/index.md): Real-time analysis and editor capabilities (completion, diagnostics, hover, navigation, workspace symbols, semantic tokens, folding ranges, and document links).

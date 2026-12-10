@@ -143,7 +143,8 @@ def test_dirty_flag_measure_caching_and_subtree_reuse(monkeypatch: pytest.Monkey
     partial = reconcile_subtree(tree1, tree3)
     assert partial is tree1
     assert partial.children[0] is tree1.children[0]
-    assert partial.children[1].text == "Updated"  # type: ignore[attr-defined]
+    assert isinstance(partial.children[1], LabelNode)
+    assert partial.children[1].text == "Updated"
 
 
 def test_null_renderer_layout_snapshots() -> None:

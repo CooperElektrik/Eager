@@ -739,3 +739,66 @@ Alice: Hello.
     raw = json.loads((tmp_path / "saves" / "compact.json").read_text(encoding="utf-8"))
     assert "history" not in raw
 
+
+def test_locked_choice_choose_after_rollforward_returns_restored_event(
+    tmp_path: Path,
+) -> None:
+    """U10: choosing a locked (pre-``@rollback fix``) choice returns the restored event.
+
+    Regression: ``GameSession.choose`` returned the stale ``_last_event``
+    from before the rollback ("Reached X.") even though roll-forward had
+    restored the "You chose red." checkpoint.
+    """
+    script = """
+## Start --- start
+Alice: Before choice.
+? Choose Red (red)
+? Choose Blue (blue)
+
+## Red --- red
+Alice: You chose red.
+@rollback fix
+Alice: Point of no return for prior choices.
+? Second choice X (end_x)
+? Second choice Y (end_y)
+
+## Blue --- blue
+Alice: You chose blue.
+
+## End X --- end_x
+Alice: Reached X.
+
+## End Y --- end_y
+Alice: Reached Y.
+"""
+    session = GameSession(eager.script.parse_graph(script), save_dir=tmp_path, headless=True)
+    session.advance()  # Before choice.
+    session.advance()  # First choice
+    session.choose(0)  # Red -> "You chose red."
+    session.advance()  # crosses @rollback fix -> "Point of no return..."
+    session.advance()  # Second choice
+    session.choose(0)  # End X -> "Reached X."
+    reached_event = session._last_event
+    assert isinstance(reached_event, DialogueEvent)
+    assert reached_event.text == "Reached X."
+
+    # Roll back past the fix to the first (now locked) choice.
+    assert session.rollback() is True  # Second choice
+    assert session.rollback() is True  # Point of no return
+    assert session.rollback() is True  # You chose red.
+    assert session.rollback() is True  # First choice (locked)
+    locked_prompt = session.active_choice_prompt
+    assert locked_prompt is not None
+    assert locked_prompt.locked is True
+    assert locked_prompt.roll_forward_index == 0
+    # The restored prompt, not the pre-rollback event, is now the last event.
+    assert session._last_event is locked_prompt
+
+    returned = session.choose(0)
+    assert returned is not reached_event
+    assert isinstance(returned, DialogueEvent)
+    assert returned.text == "You chose red."
+    assert returned.speaker == "Alice"
+    assert session.ui_state.text == "You chose red."
+    assert session._last_event is returned
+    assert session.has_started is True

@@ -6,6 +6,7 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
 from lsprotocol import types
 from pygls.exceptions import JsonRpcRequestCancelled
 from pygls.feature_manager import is_thread_function
@@ -19,7 +20,7 @@ from eager_script_lsp.features import (
     compute_semantic_tokens,
 )
 from eager_script_lsp.server import create_server
-from eager_script_lsp.workspace import ScriptDocument, WorkspaceIndex
+from eager_script_lsp.workspace import AssetIndex, ScriptDocument, WorkspaceIndex
 
 
 def _init_server(server, root_path: Path, *, pull_diag: bool = False) -> None:
@@ -50,7 +51,7 @@ def test_server_pull_diagnostics_and_unchanged_report(tmp_path: Path) -> None:
     (tmp_path / "main.es").write_text("## Start --- start\n> missing_target\n", encoding="utf-8")
     s = create_server()
     published: list[types.PublishDiagnosticsParams] = []
-    s.text_document_publish_diagnostics = published.append  # type: ignore[method-assign]
+    s.__dict__["text_document_publish_diagnostics"] = published.append
     _init_server(s, tmp_path, pull_diag=True)
 
     uri = (tmp_path / "main.es").as_uri()
@@ -173,7 +174,7 @@ def test_server_debounced_did_change_supersedes_stale_validation(tmp_path: Path)
     s = create_server()
     s._debounce_delay = 0.04
     published: list[types.PublishDiagnosticsParams] = []
-    s.text_document_publish_diagnostics = published.append  # type: ignore[method-assign]
+    s.__dict__["text_document_publish_diagnostics"] = published.append
     _init_server(s, tmp_path, pull_diag=False)
 
     uri = (tmp_path / "rapid.es").as_uri()
@@ -277,7 +278,7 @@ def test_server_watched_files_only_revalidates_affected_open_docs(tmp_path: Path
 
     s = create_server()
     published: list[types.PublishDiagnosticsParams] = []
-    s.text_document_publish_diagnostics = published.append  # type: ignore[method-assign]
+    s.__dict__["text_document_publish_diagnostics"] = published.append
     _init_server(s, tmp_path, pull_diag=False)
 
     uri_a = (tmp_path / "a.es").as_uri()
@@ -380,3 +381,55 @@ def test_incremental_workspace_reindex_benchmark(tmp_path: Path) -> None:
     )
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     assert elapsed_ms < 200.0, f"Incremental re-index took {elapsed_ms:.1f} ms"
+
+
+def test_asset_index_invalidate_one_png_does_not_rescan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """invalidate_asset_files updates one PNG incrementally: no scan_assets, no rglob (U13/C11)."""
+    assets_dir = tmp_path / "assets"
+    (assets_dir / "bg").mkdir(parents=True)
+    (assets_dir / "bg" / "park.png").write_bytes(b"PNG")
+    (assets_dir / "bg" / "forest.png").write_bytes(b"PNG")
+
+    idx = AssetIndex()
+    idx.scan_assets(assets_dir)
+    assert set(idx.backgrounds) == {"park", "forest"}
+
+    scan_calls: list[Path] = []
+    orig_scan_assets = idx.scan_assets
+
+    def _counting_scan_assets(asset_dir: Path) -> None:
+        scan_calls.append(asset_dir)
+        orig_scan_assets(asset_dir)
+
+    monkeypatch.setattr(idx, "scan_assets", _counting_scan_assets)
+
+    rglob_calls: list[str] = []
+    orig_rglob = Path.rglob
+
+    def _counting_rglob(self: Path, pattern: str) -> object:
+        rglob_calls.append(pattern)
+        return orig_rglob(self, pattern)
+
+    monkeypatch.setattr(Path, "rglob", _counting_rglob)
+
+    # Created PNG: affected keys identical to the former full-rescan behaviour.
+    beach = assets_dir / "bg" / "beach.png"
+    beach.write_bytes(b"PNG")
+    keys = idx.invalidate_asset_files([beach])
+    assert keys == {"beach", "bg/beach", "bg/beach.png"}
+    assert scan_calls == []
+    assert rglob_calls == []
+    assert "beach" in idx.backgrounds
+    assert idx.resolve_asset_path("background", "beach") == beach.resolve()
+
+    # Deleted PNG: removed from the cached inventory, still no rescan.
+    (assets_dir / "bg" / "park.png").unlink()
+    keys = idx.invalidate_asset_files([assets_dir / "bg" / "park.png"])
+    assert keys == {"park", "bg/park", "bg/park.png"}
+    assert scan_calls == []
+    assert rglob_calls == []
+    assert "park" not in idx.backgrounds
+    assert "forest" in idx.backgrounds
+    assert idx.resolve_asset_path("background", "park") is None

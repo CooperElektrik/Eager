@@ -698,13 +698,20 @@ class ScreenplayParser:
         return list(build_ast_tree(items))
 
     def parse_iter(self, text: str) -> Iterator[ParsedItem]:
+        """Return an iterator over the parsed items for *text*.
+
+        Note: this is eager, not streaming/incremental. The whole input is
+        lexed and parsed and ``build_ast_tree`` is folded over it before the
+        first item is yielded; the returned iterator simply walks the
+        resulting list. Equivalent to ``iter(self.parse(text))``.
+        """
         return iter(self.parse(text))
 
     def parse_with_tokens(self, text: str) -> ParseResult:
         tokens = lex(text)
         items, _ = self._parse_stream(tokens, 0, is_inline=False)
         ast_items = list(build_ast_tree(items))
-        return ParseResult(items=ast_items, spans=collect_tokens(text, ast_items, lex_tokens=tokens))
+        return ParseResult(items=ast_items, spans=collect_tokens(text, lex_tokens=tokens))
 
 
 def parse(text: str, *, recovery: bool = False) -> list[ParsedItem]:
@@ -712,6 +719,12 @@ def parse(text: str, *, recovery: bool = False) -> list[ParsedItem]:
 
 
 def parse_iter(text: str, *, recovery: bool = False) -> Iterator[ParsedItem]:
+    """Return an iterator over the parsed items for *text*.
+
+    Note: this is eager, not streaming/incremental. The whole input is
+    parsed (including ``build_ast_tree``) before the first item is yielded;
+    see :meth:`ScreenplayParser.parse_iter`.
+    """
     return ScreenplayParser(recovery=recovery).parse_iter(text)
 
 
@@ -729,8 +742,11 @@ __all__ = [
     "END_PATTERN",
     "IF_PATTERN",
     "INCLUDE_PATTERN",
+    "INPUT_PATTERN",
+    "ROLLBACK_PATTERN",
     "SET_PATTERN",
     "SPEAKER_PATTERN",
+    "ParseError",
     "ParseResult",
     "ScreenplayParser",
     "TokenSpan",

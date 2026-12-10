@@ -30,6 +30,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default=True,
         help="Run language server over standard I/O (default).",
     )
+    parser.add_argument(
+        "--asset-dir",
+        default=None,
+        help=(
+            "Assets directory for missing-asset diagnostics "
+            "(default: <workspace>/assets; relative paths resolve against the workspace root)."
+        ),
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -42,9 +50,9 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def run_cli(_args: argparse.Namespace) -> int:
+def run_cli(args: argparse.Namespace) -> int:
     """Execute LSP server over stdio."""
-    server = create_server()
+    server = create_server(asset_dir=getattr(args, "asset_dir", None))
     server.start_io()
     return 0
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import inspect
+
 import pytest
 
 from eager.script import ParsedError, ParseError, ScreenplayParser, parse, parse_with_tokens
@@ -41,7 +43,6 @@ def test_collect_tokens_matches_parse_with_tokens_across_constructs() -> None:
     assert res_func.items == parse(script)
     assert res_method == res_func
     assert res_func.spans == standalone_spans
-    assert collect_tokens(script, res_func.items) == standalone_spans
 
     by_kind: dict[str, list[tuple[int, int, int, str]]] = {}
     for s in standalone_spans:
@@ -124,3 +125,55 @@ def test_parse_with_tokens_strict_raises_and_recovery_collects_tokens() -> None:
     assert any(isinstance(it, ParsedError) for it in recovered.items)
     assert any(s.kind == "directive" and s.value == "@unknown_cmd foo" for s in recovered.spans)
     assert any(s.kind == "speaker" and s.value == "Alice" for s in recovered.spans)
+
+
+def test_collect_tokens_signature_has_no_items_parameter() -> None:
+    assert "items" not in inspect.signature(collect_tokens).parameters
+    script = "## S --- s\nAlice: Hi [score]\n"
+    assert collect_tokens(script) == parse_with_tokens(script).spans
+
+
+def test_escaped_brackets_are_not_variable_reads() -> None:
+    # Runtime ``_interpolate`` treats ``[[``/``]]`` as literal brackets, so
+    # ``[[gold]]`` must not produce a variable span, while a real ``[score]``
+    # alongside it must. ``[[[gold]]]`` is escaped ``[``, a real ``[gold]``
+    # read, and escaped ``]`` — matching the runtime's left-to-right scan.
+    script = (
+        "## S --- s\n"
+        "Alice: Escaped [[gold]] and real [score], triple [[[gold]]] end\n"
+        "Plain narration [[silver]] and [copper].\n"
+        "? Escaped [[gold]] choice [score] (buy)\n"
+        "~ show alice happy speed=[[gold]] pace=[score]\n"
+    )
+    variables = [s.value for s in collect_tokens(script) if s.kind == "variable"]
+    assert variables == ["score", "gold", "copper", "score", "score"]
+    assert "silver" not in variables
+
+
+def test_voice_tag_spans_only_for_leading_dialogue_tag() -> None:
+    # Parser ``_parse_dialogue`` only extracts a leading ``{voice:...}`` on
+    # speaker lines; mid-line / non-dialogue occurrences are ordinary text.
+    script = (
+        "## S --- s\n"
+        "Alice: Hello {voice:alice/mid.ogg} world\n"
+        "Bob: {voice:bob/lead.ogg} Leading\n"
+        "Carol:   {voice:carol/lead.ogg} Spaced lead\n"
+        "Dave: {voice: } Empty path\n"
+        "{voice:plain.ogg} Plain narration line\n"
+        "- {voice:append.ogg} Appended line\n"
+        "? {voice:choice.ogg} Choice text (buy)\n"
+    )
+    spans = collect_tokens(script)
+    assert [s.value for s in spans if s.kind == "voice_path"] == [
+        "bob/lead.ogg",
+        "carol/lead.ogg",
+    ]
+    assert [s.value for s in spans if s.kind == "voice_tag"] == [
+        "{voice:bob/lead.ogg}",
+        "{voice:carol/lead.ogg}",
+    ]
+    text_tags = [s.value for s in spans if s.kind == "text_tag"]
+    assert "{voice:alice/mid.ogg}" in text_tags
+    assert "{voice:plain.ogg}" in text_tags
+    assert "{voice:append.ogg}" in text_tags
+    assert "{voice:choice.ogg}" in text_tags

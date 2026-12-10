@@ -7,11 +7,11 @@ Eager's API is organized into two packages: **`eager`** (the unified visual nove
 | Package | Import Root | Description |
 |---------|-------------|-------------|
 | [**eager**](eager/index.md) | `eager` | Unified engine: `eager.core`, `eager.script`, `eager.vm`, `eager.stage`, `eager.ui`, `eager.session`, `eager.backends`, and `eager.cli`. |
-| [**eager-script-lsp**](eager-script-lsp/index.md) | `eager_script_lsp` | Language Server Protocol (LSP 3.17+) server: autocompletion, diagnostics, hover, navigation, and CLI diagnostics. |
+| [**eager-script-lsp**](eager-script-lsp/index.md) | `eager_script_lsp` | Language Server Protocol (LSP 3.17+) server: autocompletion, diagnostics, hover, and navigation. |
 
 ## Import Conventions
 
-All primitives must be imported directly from their defining submodule. Root re-export shims are strictly forbidden:
+Direct submodule imports are preferred — import primitives from their defining submodule. Some package-level names also exist and are importable (for example `eager.script.compile_expr`/`ExprError`, `eager.backends.Frame`, `eager.ui.UIOverlay`, and `eager.stage.CharacterConfig`), but the submodule form below is the canonical spelling:
 
 ```python
 # eager.core

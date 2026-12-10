@@ -10,6 +10,7 @@ from typing import Any
 from eager.core.assets import (
     AUDIO_EXTENSIONS,
     IMAGE_EXTENSIONS,
+    VIDEO_EXTENSIONS,
     AssetCatalog,
     AssetKind,
     AssetReference,
@@ -150,15 +151,15 @@ def extract_asset_references(
             if not hook_name or (spec := HOOK_SCHEMA.get(hook_name)) is None or spec.asset_kind is None:
                 continue
             pos, kw = parsed.positional, parsed.kwargs
-            if spec.asset_kind in ("background", "image"):
+            if spec.asset_kind in ("background", "image", "video"):
                 if len(pos) > spec.asset_arg_index:
                     ident = pos[spec.asset_arg_index].strip()
                     if ident and ident.lower() != "none" and not has_interpolation(ident):
-                        kind = (
-                            AssetKind.BACKGROUND
-                            if spec.asset_kind == "background"
-                            else AssetKind.IMAGE
-                        )
+                        kind = {
+                            "background": AssetKind.BACKGROUND,
+                            "image": AssetKind.IMAGE,
+                            "video": AssetKind.VIDEO,
+                        }[spec.asset_kind]
                         references.append(
                             AssetReference(kind, ident, item.line_number, scene_id=scene_id)
                         )
@@ -297,7 +298,7 @@ def check_assets(
             )
     unused_list: list[str] = []
     if check_unused:
-        known_ext = (set(IMAGE_EXTENSIONS) | set(AUDIO_EXTENSIONS)) - {""}
+        known_ext = (set(IMAGE_EXTENSIONS) | set(AUDIO_EXTENSIONS) | set(VIDEO_EXTENSIONS)) - {""}
         for rel, f in active_catalog.scan().raw_files.items():
             if f.suffix.lower() in known_ext and f.resolve() not in used_files:
                 unused_list.append(rel)

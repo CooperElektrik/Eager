@@ -1,4 +1,4 @@
-"""Pyglet-based audio playback backend for Eager-Graphics."""
+"""Pyglet-based audio playback backend for Eager."""
 
 from __future__ import annotations
 

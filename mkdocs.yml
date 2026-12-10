@@ -94,6 +94,8 @@ nav:
     - Architecture & Design:
       - Architecture: guides/architecture.md
       - Import Conventions: guides/import-conventions.md
+      - Embedding & Runtime: guides/embedding-and-runtime.md
+      - Conventions & Sharp Edges: guides/conventions.md
     - Screenplay & DSL:
       - Expression Evaluation: guides/expression-evaluation.md
       - Hook Parsing: guides/hook-parsing.md
@@ -116,6 +118,8 @@ nav:
         - Assets: api/eager/script/assets.md
         - AST: api/eager/script/ast.md
         - Expressions: api/eager/script/expr.md
+        - IR: api/eager/script/ir.md
+        - Lexer: api/eager/script/lexer.md
         - Scene Graph: api/eager/script/graph.md
         - Includes: api/eager/script/includes.md
         - Parser: api/eager/script/parser.md
@@ -123,18 +127,23 @@ nav:
         - Validator: api/eager/script/validator.md
       - VM:
         - Story VM: api/eager/vm/runtime.md
+        - Store: api/eager/vm/store.md
       - Stage:
         - Compositor: api/eager/stage/compositor.md
+        - Controllers: api/eager/stage/controllers.md
         - Director: api/eager/stage/director.md
       - UI:
         - Components: api/eager/ui/components.md
+        - Layout: api/eager/ui/layout.md
         - Pyglet Player: api/eager/ui/pyglet_player.md
         - Screens:
           - Overview: api/eager/ui/screens/index.md
+        - Theme: api/eager/ui/theme.md
       - Session:
         - GameSession: api/eager/session/index.md
         - Input Router: api/eager/session/input_router.md
         - Playback Pacer: api/eager/session/pacing.md
+        - Saves: api/eager/session/saves.md
       - Backends:
         - Types & Protocols: api/eager/backends/types.md
         - Renderers:

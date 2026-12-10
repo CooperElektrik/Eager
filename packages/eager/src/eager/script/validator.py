@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from eager.script.ast import ParsedItem
@@ -66,6 +66,7 @@ def validate(
     from eager.script.ast import (
         EagerScriptError,
         IfBlockNode,
+        ParsedAppend,
         ParsedCall,
         ParsedCharacter,
         ParsedChoiceSet,
@@ -75,7 +76,9 @@ def validate(
         ParsedElse,
         ParsedEnd,
         ParsedError,
+        ParsedFreshBox,
         ParsedHook,
+        ParsedInput,
         ParsedJump,
         ParsedLabel,
         ParsedNarration,
@@ -90,6 +93,7 @@ def validate(
     warnings: list[ValidationError] = []
     allowed_hooks: frozenset[str] = BUILTIN_HOOK_NAMES | frozenset(known_hooks or ())
     labels: dict[str, int] = {}
+    character_ids: dict[str, int] = {}
     references: list[tuple[str, int, str]] = []
     has_return = has_call = current_label_seen = False
     first_call_line = 0
@@ -108,7 +112,7 @@ def validate(
         except ExprError as e:
             _err(f"{prefix}{context}: {e}", line, code="E_INVALID_EXPR")
 
-    _PREAMBLE_MSGS = {
+    _PREAMBLE_MSGS: dict[type[Any], str] = {
         ParsedJump: "Jump statement ('>') must appear inside a scene, not in preamble",
         ParsedCall: "Call statement ('>>') must appear inside a scene, not in preamble",
         ParsedReturn: "Return statement ('<<') must appear inside a scene, not in preamble",
@@ -117,6 +121,9 @@ def validate(
         ParsedChoiceSet: "Choice menu ('?') must appear inside a scene, not in preamble",
         ParsedSet: "Variable set statement ('$') must appear inside a scene, not in preamble",
         ParsedRollback: "@rollback directive must appear inside a scene, not in preamble",
+        ParsedInput: "@input directive must appear inside a scene, not in preamble",
+        ParsedAppend: "Append statement ('-') must appear inside a scene, not in preamble",
+        ParsedFreshBox: "Fresh-box statement ('/') must appear inside a scene, not in preamble",
     }
 
     def _validate_block(
@@ -276,6 +283,16 @@ def validate(
             elif isinstance(item, ParsedDefault):
                 if item.expr_src:
                     _check_expr(item.expr_src, item.line_number, "@default")
+            elif isinstance(item, ParsedCharacter):
+                char_key = item.id.lower()
+                if char_key in character_ids:
+                    _warn(
+                        f"Duplicate @character id '{item.id}' (previously defined at line {character_ids[char_key]}); the later definition wins",
+                        item.line_number,
+                        code="W_DUPLICATE_CHARACTER",
+                    )
+                else:
+                    character_ids[char_key] = item.line_number
 
     _validate_block(items, is_inline=False)
     for target, line_num, ref_type in references:

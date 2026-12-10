@@ -29,10 +29,17 @@ from eager_script_lsp.features import (
 )
 from eager_script_lsp.workspace import ScriptDocument, WorkspaceIndex, normalize_uri, uri_to_path
 
-try:
-    _SERVER_VERSION: str = importlib.metadata.version("eager-script-lsp")
-except (importlib.metadata.PackageNotFoundError, ImportError):
-    _SERVER_VERSION = "0.9.0"
+_FALLBACK_SERVER_VERSION = "0.9.0"
+
+
+def _detect_server_version() -> str:
+    try:
+        return importlib.metadata.version("eager-script-lsp")
+    except (importlib.metadata.PackageNotFoundError, ImportError):
+        return _FALLBACK_SERVER_VERSION
+
+
+_SERVER_VERSION = _detect_server_version()
 
 logger = logging.getLogger(__name__)
 __all__ = ["EagerLanguageServer", "EagerLanguageServerProtocol", "create_server"]
@@ -97,10 +104,25 @@ class EagerLanguageServerProtocol(LanguageServerProtocol):
 class EagerLanguageServer(LanguageServer):
     """Eager-Script Language Server."""
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, *args: Any, asset_dir: str | None = None, **kwargs: Any) -> None:
         kwargs.setdefault("protocol_cls", EagerLanguageServerProtocol)
         super().__init__("eager-script-lsp", _SERVER_VERSION, *args, **kwargs)
-        self.workspace_index: WorkspaceIndex = WorkspaceIndex(Path.cwd())
+        self._asset_dir: str | None = asset_dir
+        self.workspace_index: WorkspaceIndex = WorkspaceIndex(Path.cwd(), asset_dir=asset_dir)
+        # Intentionally global (U15): most compute_* handlers traverse the
+        # shared WorkspaceIndex aggregates (labels/characters/variables/
+        # references/asset_index), which mutations rebuild *in place*
+        # (WorkspaceIndex._rebuild_symbols clears and repopulates those
+        # dicts, flush_graphs mutates graph caches, and merged_graph may
+        # flush lazily during a read). Read handlers are not pure either:
+        # _get_or_sync_doc can call update_document. A per-document lock
+        # alone would therefore still race cross-document reads, and
+        # snapshotting the whole index per request is not yet implemented.
+        # The one safe narrowing: ScriptDocuments are replaced wholesale
+        # by update_document and never mutated after construction, so
+        # document-only handlers (document symbols, semantic tokens,
+        # folding ranges) snapshot the doc reference under this lock and
+        # compute outside it (see the registration loop in create_server).
         self._lock = threading.RLock()
         self._uri_generations: dict[str, int] = {}
         self._workspace_generation: int = 0
@@ -158,9 +180,9 @@ class EagerLanguageServer(LanguageServer):
         return bool(getattr(diag, "refresh_support", False))
 
 
-def create_server() -> EagerLanguageServer:
+def create_server(asset_dir: str | None = None) -> EagerLanguageServer:
     """Create and configure an EagerLanguageServer instance with all LSP features."""
-    server = EagerLanguageServer()
+    server = EagerLanguageServer(asset_dir=asset_dir)
 
     def _get_or_sync_doc(uri: str) -> ScriptDocument | None:
         with server._lock:
@@ -262,7 +284,7 @@ def create_server() -> EagerLanguageServer:
             )
         )
         with server._lock:
-            server.workspace_index = WorkspaceIndex(root)
+            server.workspace_index = WorkspaceIndex(root, asset_dir=server._asset_dir)
             server.workspace_index.initialize()
             server._workspace_generation += 1
 
@@ -414,18 +436,26 @@ def create_server() -> EagerLanguageServer:
         server.raise_if_cancelled()
         return res
 
-    for feat, opts, fn, default in (
+    # The trailing flag marks document-only handlers: their compute_*
+    # functions read only the ScriptDocument, which update_document
+    # replaces wholesale (never mutates), so the doc reference fetched
+    # under the lock is a safe snapshot and they may compute outside it.
+    # All other handlers read shared WorkspaceIndex state and keep the
+    # global lock for the whole compute (see the _lock comment above).
+    for feat, opts, fn, default, doc_only in (
         (
             types.TEXT_DOCUMENT_HOVER,
             None,
             lambda d, p: compute_hover(d, server.workspace_index, p.position),
             None,
+            False,
         ),
         (
             types.TEXT_DOCUMENT_DEFINITION,
             None,
             lambda d, p: compute_definition(d, server.workspace_index, p.position),
             None,
+            False,
         ),
         (
             types.TEXT_DOCUMENT_REFERENCES,
@@ -437,32 +467,54 @@ def create_server() -> EagerLanguageServer:
                 include_declaration=p.context.include_declaration,
             ),
             [],
+            False,
         ),
-        (types.TEXT_DOCUMENT_DOCUMENT_SYMBOL, None, lambda d, _p: compute_document_symbols(d), []),
+        (
+            types.TEXT_DOCUMENT_DOCUMENT_SYMBOL,
+            None,
+            lambda d, _p: compute_document_symbols(d),
+            [],
+            True,
+        ),
         (
             types.TEXT_DOCUMENT_SEMANTIC_TOKENS_FULL,
             LEGEND,
             lambda d, _p: compute_semantic_tokens(d),
             types.SemanticTokens(data=[]),
+            True,
         ),
-        (types.TEXT_DOCUMENT_FOLDING_RANGE, None, lambda d, _p: compute_folding_ranges(d), []),
+        (types.TEXT_DOCUMENT_FOLDING_RANGE, None, lambda d, _p: compute_folding_ranges(d), [], True),
         (
             types.TEXT_DOCUMENT_DOCUMENT_LINK,
             types.DocumentLinkOptions(resolve_provider=False),
             lambda d, _p: compute_document_links(d, server.workspace_index),
             [],
+            False,
         ),
     ):
 
-        def _reg(f: str = feat, o: Any = opts, handler: Any = fn, dflt: Any = default) -> None:
+        def _reg(
+            f: str = feat,
+            o: Any = opts,
+            handler: Any = fn,
+            dflt: Any = default,
+            doc_snapshot: bool = doc_only,
+        ) -> None:
             @server.feature(f, o)
             @server.thread()
             def _h(params: Any) -> Any:
                 server.raise_if_cancelled()
-                with server._lock:
-                    if (doc := _get_or_sync_doc(params.text_document.uri)) is None:
+                if doc_snapshot:
+                    with server._lock:
+                        doc = _get_or_sync_doc(params.text_document.uri)
+                    if doc is None:
                         return dflt
                     res = handler(doc, params)
+                else:
+                    with server._lock:
+                        if (doc := _get_or_sync_doc(params.text_document.uri)) is None:
+                            return dflt
+                        res = handler(doc, params)
                 server.raise_if_cancelled()
                 return res
 

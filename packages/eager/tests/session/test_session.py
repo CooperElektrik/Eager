@@ -20,6 +20,7 @@ from eager.core.state import Checkpoint
 from eager.core.storage import PersistentData
 from eager.core.types import Color
 from eager.session import GameSession
+from eager.vm.runtime import StoryRuntimeError
 
 SAMPLE_STORY = """
 ## Intro --- intro
@@ -1415,3 +1416,142 @@ Narrator: Done.
     session.advance()
     assert session.active_choice_prompt is session.dialogue.active_choice_prompt
     assert session.active_choice_prompt is not None
+
+
+def test_game_session_path_loads_game_toml(tmp_path: Path) -> None:
+    # I21: GameSession(path) must honour sibling game.toml, not discard it.
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "game.toml").write_text(
+        '[game]\ntitle = "Toml Title"\nentry_script = "main.es"\n\n'
+        "[window]\nwidth = 800\nheight = 600\n",
+        encoding="utf-8",
+    )
+    (proj / "main.es").write_text("## Start --- start\nNarrator: Hi.\n", encoding="utf-8")
+    session = GameSession(proj, save_dir=tmp_path / "saves")
+    assert session.config is not None
+    assert session.config.title == "Toml Title"
+    assert session.virtual_width == 800
+    assert session.virtual_height == 600
+
+
+def test_replay_scene_unknown_id_preserves_state(tmp_path: Path) -> None:
+    # I12: a failed replay must not clear dialogue/stage first.
+    graph = eager.script.parse_graph(SAMPLE_STORY)
+    session = GameSession(graph, save_dir=tmp_path)
+    session.advance()
+    assert session.director.ui_state.text == "Hello traveler!"
+    with pytest.raises(StoryRuntimeError):
+        session.replay_scene("nope")
+    assert session.director.ui_state.text == "Hello traveler!"
+
+
+def test_reload_script_clamps_to_instructions(tmp_path: Path) -> None:
+    # I13: an @if scene compiles 1 body item to several IR instructions;
+    # beat_index must clamp to len(instructions), not len(body).
+    script = tmp_path / "story.es"
+    script.write_text(
+        "## Start --- start\n@if true\nNarrator: A.\n@else\nNarrator: B.\n@end\nNarrator: C.\n",
+        encoding="utf-8",
+    )
+    session = GameSession(script, save_dir=tmp_path / "saves")
+    node = session.graph.nodes["start"]
+    assert len(node.instructions) > len(node.body)
+    session.advance()
+    session.advance()
+    assert session.reload_script() is True
+    # Still on a valid beat inside the same scene (no rewind to beat 0/1).
+    assert session.vm.current_scene_id == "start"
+
+
+def test_suspended_session_refuses_save_and_choose(tmp_path: Path) -> None:
+    # I6 (interim guard): suspend state is not in the checkpoint schema, so
+    # save/choose must be refused while suspended rather than losing state.
+    graph = eager.script.parse_graph(SAMPLE_STORY)
+    session = GameSession(graph, save_dir=tmp_path)
+    session.advance()
+    session.suspend("test")
+    try:
+        assert session.save_game("slot1") is None
+        assert session.load_game("slot1") is False
+        assert session.choose(0) is None
+        assert session.rollback() is False
+    finally:
+        session.resume()
+    assert session.save_game("slot1") is not None
+
+
+def test_game_session_pyglet_backend_selects_pyglet_audio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # C4: backend="pyglet" must not silently use NullAudioBackend.
+    pytest.importorskip("pyglet")
+    import eager.backends.audio.pyglet as pyglet_audio
+
+    created: list[str] = []
+
+    class _FakePygletAudio(NullAudioBackend):
+        def __init__(self) -> None:
+            super().__init__()
+            created.append("fake")
+
+    monkeypatch.setattr(pyglet_audio, "PygletAudioBackend", _FakePygletAudio)
+    graph = eager.script.parse_graph(SAMPLE_STORY)
+    session = GameSession(graph, backend="pyglet", save_dir=tmp_path)
+    assert created == ["fake"]
+    assert isinstance(session.audio.backend, _FakePygletAudio)
+
+
+def test_load_slot_into_fresh_session_marks_started_and_quit_autosaves(
+    tmp_path: Path,
+) -> None:
+    """U10/C10: restoring a slot into a fresh session must restore ``_last_event``.
+
+    Regression: ``SaveController.restore_checkpoint`` left ``_last_event``
+    as ``None``, so ``has_started`` was False after a load and quitting
+    immediately skipped the quit autosave.
+    """
+    graph = eager.script.parse_graph("## Intro --- intro\nAlice: Hello!\nAlice: Second line.\n")
+    session1 = GameSession(graph, save_dir=tmp_path, headless=True)
+    session1.advance()  # "Hello!"
+    assert session1.save_game("greeting") is not None
+
+    session2 = GameSession(graph, save_dir=tmp_path, headless=True)
+    assert session2.has_started is False
+    assert session2.load_game("greeting") is True
+    assert session2.has_started is True
+    assert isinstance(session2._last_event, DialogueEvent)
+    assert session2._last_event.text == "Hello!"
+    assert session2.ui_state.text == "Hello!"
+
+    session2.save_manager.autosave = MagicMock()
+    quit_calls: list[bool] = []
+    session2.set_window_hooks(on_quit=lambda: quit_calls.append(True))
+    session2.preferences.autosave_enabled = True
+    assert session2.request_quit() is True
+    session2.save_manager.autosave.assert_called_once()
+    assert quit_calls == [True]
+
+
+def test_load_slot_at_choice_prompt_into_fresh_session_restores_prompt_event(
+    tmp_path: Path,
+) -> None:
+    """U10/C10: a slot saved at a choice prompt restores that prompt as last event."""
+    graph = eager.script.parse_graph(SAMPLE_STORY)
+    session1 = GameSession(graph, save_dir=tmp_path, headless=True)
+    session1.advance()  # Alice
+    session1.advance()  # Bob
+    prompt = session1.advance()
+    assert isinstance(prompt, ChoicePromptEvent)
+    assert session1.save_game("at_choice") is not None
+
+    session2 = GameSession(graph, save_dir=tmp_path, headless=True)
+    assert session2.has_started is False
+    assert session2.load_game("at_choice") is True
+    assert session2.has_started is True
+    assert isinstance(session2._last_event, ChoicePromptEvent)
+    assert session2._last_event is session2.active_choice_prompt
+    assert [opt.text for opt in session2._last_event.options] == [
+        "Ask about castle",
+        "Ask about forest",
+    ]

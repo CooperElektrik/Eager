@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- Removed features dropped during consolidation and not present in the current server (the 0.4.0/0.5.0 entries describing them are historical): project-wide rename refactoring, code actions/quick fixes, inlay hints (`compute_inlay_hints()`), the color picker/decorator provider, and "Warp & Play" code lenses. `features.py` currently exposes only `compute_hover`, `compute_definition`, `compute_references`, `compute_document_symbols`, `compute_workspace_symbols`, `compute_diagnostics`, `compute_completions`, `compute_semantic_tokens`, `compute_folding_ranges`, and `compute_document_links`.
+
 ## [0.9.0] - 2026-11-09
 
 ### Changed

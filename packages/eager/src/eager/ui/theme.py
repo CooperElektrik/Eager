@@ -126,7 +126,7 @@ class ThemeSpec:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ThemeSpec:
-        """Build a :class:`ThemeSpec` from a dictionary (e.g., parsed from ``game.toml``)."""
+        """Build a :class:`ThemeSpec` from a mapping of overrides, falling back to defaults for missing or invalid values."""
         d = cls()
         return cls(
             bg_color=_parse_color(data.get("bg_color"), d.bg_color),

@@ -1,4 +1,4 @@
-"""Pyglet rendering backend and interactive player for Eager-Graphics."""
+"""Pyglet rendering backend and interactive player for Eager."""
 
 from __future__ import annotations
 
@@ -43,6 +43,7 @@ _OVERSAMPLE_SUFFIXES: tuple[tuple[str, float], ...] = (
     ("@3x", 3.0),
     ("@2x", 2.0),
 )
+_FONT_EXTENSIONS = frozenset({".ttf", ".otf", ".ttc", ".woff", ".woff2"})
 
 
 class LayerGroup(Group):
@@ -367,6 +368,11 @@ class PygletRenderer(Renderer):
         ui_batch: Batch | None = None,
     ) -> None:
         self.asset_resolver = PygletAssetResolver(asset_dir)
+        self._bundled_font_paths: list[Path] = []
+        self._registered_font_paths: set[Path] = set()
+        self._bundled_font_family: str | None = None
+        if asset_dir is not None:
+            self.register_bundled_fonts(asset_dir)
         self.scale_mode, self.window = scale_mode, window
         self.width: int = window.width if window is not None else width
         self.height: int = window.height if window is not None else height
@@ -621,6 +627,8 @@ class PygletRenderer(Renderer):
         texture = self.asset_resolver.get_texture(
             item.asset_id, 1920 if is_bg else 400, 1080 if is_bg else 800
         )
+        if texture is None:
+            return
         oversample = self.asset_resolver.get_oversample(item.asset_id)
         fx, fy = item.anchor.get_offset_factor()
 
@@ -710,6 +718,10 @@ class PygletRenderer(Renderer):
             self.window.projection = cfg["ui_proj"]
         else:
             self._stage_batch.draw()
+        # Video blits immediately, so it must paint after the queued stage
+        # batch above and before the UI batch flush below. In dual-pass mode
+        # the viewport/projection have already switched to the UI pass here.
+        self.draw_video()
         if not self._ui_flushed and (
             self._rect_pool_obj.cursor
             or self._box_pool_obj.cursor
@@ -768,7 +780,7 @@ class PygletRenderer(Renderer):
         self.last_frame = items
         for item in items:
             self.draw_item(item)
-        self.draw_video()
+        # end_frame draws the stage batch, then the video, then flushes UI.
         self.end_frame()
 
     def _resolve_video_path(self, asset_id: str) -> Path | None:
@@ -1130,6 +1142,8 @@ class PygletRenderer(Renderer):
         texture = self.asset_resolver.get_texture(
             f.asset_id, max(1, round(f.width * os_val)), max(1, round(f.height * os_val))
         )
+        if texture is None:
+            return
         tex = texture.get_texture()
         patches = compute_nine_slice_patches(
             f.x,
@@ -1224,8 +1238,86 @@ class PygletRenderer(Renderer):
             self._frame_pool.append((vlist, target_group, mode))
         self._frame_cursor += 1
 
+    def register_bundled_fonts(self, asset_dir: str | Path | None) -> list[Path]:
+        """Register bundled font files under *asset_dir* with Pyglet.
+
+        Scans ``<asset_dir>/fonts`` first, then ``<asset_dir>/assets/fonts``
+        (packaging stages fonts to the latter under an export root, while a
+        loose ``assets`` directory carries them under the former). Each font
+        file is passed to ``pyglet.font.add_file``; files Pyglet cannot load
+        are logged and skipped. Returns the paths newly registered by this
+        call (already-registered files are not registered twice).
+        """
+        if asset_dir is None:
+            return []
+        if not hasattr(self, "_registered_font_paths"):
+            self._registered_font_paths = set()
+        if not hasattr(self, "_bundled_font_paths"):
+            self._bundled_font_paths = []
+        if not hasattr(self, "_bundled_font_family"):
+            self._bundled_font_family = None
+        base = Path(asset_dir)
+        search_dirs = [base / "fonts", base / "assets" / "fonts"]
+        if base.name.lower() == "fonts":
+            search_dirs.append(base)
+        candidates: list[Path] = []
+        seen_paths: set[Path] = set()
+        for font_dir in search_dirs:
+            if not font_dir.is_dir():
+                continue
+            for font_path in sorted(font_dir.rglob("*")):
+                if not font_path.is_file() or font_path.suffix.lower() not in _FONT_EXTENSIONS:
+                    continue
+                try:
+                    key = font_path.resolve()
+                except OSError:
+                    key = font_path
+                if key in seen_paths:
+                    continue
+                seen_paths.add(key)
+                candidates.append(font_path)
+        registered: list[Path] = []
+        for font_path in candidates:
+            try:
+                key = font_path.resolve()
+            except OSError:
+                key = font_path
+            if key in self._registered_font_paths:
+                continue
+            try:
+                pyglet.font.add_file(str(font_path))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to register bundled font %s: %s", font_path, exc)
+                continue
+            self._registered_font_paths.add(key)
+            self._bundled_font_paths.append(font_path)
+            registered.append(font_path)
+            if self._bundled_font_family is None:
+                self._bundled_font_family = self._discover_bundled_font_family(font_path)
+        return registered
+
+    @staticmethod
+    def _discover_bundled_font_family(font_path: Path) -> str:
+        """Best-effort face-family lookup for *font_path*, falling back to its stem."""
+        try:
+            from pyglet.font.freetype import FreeTypeFace
+
+            face = FreeTypeFace.from_file(str(font_path))
+            family = str(getattr(face, "family_name", "") or "").strip()
+            if family:
+                return family
+        except Exception:  # noqa: BLE001, S110
+            pass
+        return font_path.stem
+
+    @property
+    def font_family(self) -> str:
+        """UI font family (first bundled font's family, else ``"sans-serif"``)."""
+        return self._ui_font_name()
+
     def _ui_font_name(self) -> str:
-        return "sans-serif"
+        family: str | None = getattr(self, "_bundled_font_family", None)
+        return family or "sans-serif"
 
     def measure_text(
         self,

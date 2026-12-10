@@ -26,10 +26,21 @@ jobs:
         run: uv run lint-imports
       - name: Type check (basedpyright)
         run: |
-          (cd packages/eager && uvx basedpyright)
-          (cd packages/eager-script-lsp && uvx basedpyright)
+          (cd packages/eager && uv run basedpyright)
+          (cd packages/eager-script-lsp && uv run basedpyright)
+          uv run basedpyright
       - name: Docs build
-        run: uv run mkdocs build
+        run: uv run mkdocs build --strict
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+      - name: VS Code extension compile
+        working-directory: editors/vscode
+        run: |
+          npm ci
+          npm run compile
 
   test:
     name: Test (Python ${{ matrix.python-version }})
@@ -83,8 +94,8 @@ jobs:
           .venv/bin/python -c "import importlib.util; assert importlib.util.find_spec('pyglet') is None; assert importlib.util.find_spec('PIL') is None"
       - name: Run headless test suite
         run: |
-          # Exclude the 3 CLI mock tests that import eager.ui.pyglet_player without importorskip("pyglet").
-          .venv/bin/pytest packages/ -q --tb=short -k "not (test_cmd_run_passes_config or test_cli_run_scale_mode_cover_and_crop or test_cli_run_passes_asset_dir_to_pyglet_player)"
+          # Tests needing pyglet skip themselves via pytest.importorskip("pyglet").
+          .venv/bin/pytest packages/ -q --tb=short
       - name: Type check headless (basedpyright)
         run: |
           (cd packages/eager && ../../.venv/bin/basedpyright)

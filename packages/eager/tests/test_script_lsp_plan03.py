@@ -1,4 +1,9 @@
-"""Plan 03 tests: strict unaligned DEDENT, parser recovery, fuzz/corpus, and interpolation-aware schemas."""
+"""Plan 03 tests: strict unaligned DEDENT, parser recovery, fuzz/corpus, and interpolation-aware schemas.
+
+Despite the historical ``script_lsp`` filename, these exercise the
+``eager.script``/``eager.core.hooks`` layers directly (no LSP server imports);
+LSP-server tests live in ``packages/eager-script-lsp/tests/``.
+"""
 
 from __future__ import annotations
 

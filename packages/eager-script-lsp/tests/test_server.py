@@ -146,3 +146,95 @@ def test_did_change_defers_graph_merge_until_did_save(tmp_path: Path) -> None:
     did_save = s.protocol.fm.features[types.TEXT_DOCUMENT_DID_SAVE]
     did_save(types.DidSaveTextDocumentParams(text_document=types.TextDocumentIdentifier(uri=uri)))
     assert s.workspace_index._merged_graph_dirty is False
+
+
+def _drive_initialize(s, tmp_path: Path) -> types.InitializeResult:
+    """Run the pygls initialize handshake and capture the InitializeResult."""
+    gen = s.protocol.lsp_initialize(
+        types.InitializeParams(capabilities=types.ClientCapabilities(), root_uri=tmp_path.as_uri())
+    )
+    try:
+        func, args, kwargs = next(gen)
+        gen.send(func(*args, **(kwargs or {})))
+    except StopIteration as exc:
+        result = exc.value
+        assert isinstance(result, types.InitializeResult)
+        s.protocol.lsp_initialized(types.InitializedParams())
+        return result
+    raise AssertionError("lsp_initialize generator did not terminate with an InitializeResult")
+
+
+def test_initialize_advertises_registered_capabilities(tmp_path: Path) -> None:
+    """InitializeResult capabilities must advertise each feature create_server registers (T12)."""
+    s = create_server()
+    caps = _drive_initialize(s, tmp_path).capabilities
+
+    assert caps.completion_provider is not None
+    triggers = caps.completion_provider.trigger_characters or []
+    for ch in (">", "?", "~", "@", "$", "[", "{", "(", ":", " ", "=", "/"):
+        assert ch in triggers
+
+    assert caps.hover_provider is not None
+    assert caps.definition_provider is not None
+    assert caps.references_provider is not None
+    assert caps.document_symbol_provider is not None
+
+    assert caps.diagnostic_provider is not None
+    assert caps.diagnostic_provider.inter_file_dependencies is True
+
+    assert caps.semantic_tokens_provider is not None
+    assert caps.semantic_tokens_provider.full
+    legend_types = caps.semantic_tokens_provider.legend.token_types
+    assert "namespace" in legend_types and "comment" in legend_types
+
+    assert caps.folding_range_provider is not None
+    assert caps.document_link_provider is not None
+    assert caps.workspace_symbol_provider is not None
+
+
+def test_initialize_does_not_advertise_unimplemented_capabilities(tmp_path: Path) -> None:
+    """Decision pin (T13): inlay hints, rename, code actions, and code lens stay unadvertised."""
+    s = create_server()
+    caps = _drive_initialize(s, tmp_path).capabilities
+
+    assert caps.inlay_hint_provider is None
+    assert caps.rename_provider is None
+    assert caps.code_action_provider is None
+    assert caps.code_lens_provider is None
+
+    features = s.protocol.fm.features
+    assert types.TEXT_DOCUMENT_INLAY_HINT not in features
+    assert types.TEXT_DOCUMENT_RENAME not in features
+    assert types.TEXT_DOCUMENT_CODE_ACTION not in features
+    assert types.TEXT_DOCUMENT_CODE_LENS not in features
+
+
+def test_initialize_then_hover_round_trip(tmp_path: Path) -> None:
+    """Smoke (T14): create_server + initialize + one hover round-trip."""
+    s = create_server()
+    result = _drive_initialize(s, tmp_path)
+    assert result.capabilities.hover_provider is not None
+
+    uri = (tmp_path / "scene.es").as_uri()
+    text = (
+        '@character alice "Alice Wonderland"\n'
+        "@default fade_t = 0.5\n"
+        "## Surface Title --- surface_id\n"
+        "@rollback block\n"
+        "Alice Wonderland: Hello\n"
+    )
+    s.workspace.put_text_document(
+        types.TextDocumentItem(uri=uri, language_id="eager-script", version=1, text=text)
+    )
+    s.workspace_index.update_document(uri, text, is_open=True)
+
+    hover_handler = s.protocol.fm.features[types.TEXT_DOCUMENT_HOVER]
+    hover = hover_handler(
+        types.HoverParams(
+            text_document=types.TextDocumentIdentifier(uri=uri),
+            position=types.Position(line=3, character=3),
+        )
+    )
+    assert hover is not None
+    assert isinstance(hover.contents, types.MarkupContent)
+    assert "@rollback" in hover.contents.value

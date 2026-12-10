@@ -23,6 +23,9 @@ __all__ = [
     "validate_hook_args",
 ]
 _VAR_INTERP_RE = re.compile(r"\[[A-Za-z_][A-Za-z0-9_.]*\]")
+# Combined scan mirroring runtime interpolation: [[ and ]] are escaped
+# literals, only a bare [name] is a variable read (group 1).
+_VAR_INTERP_SCAN_RE = re.compile(r"\[\[|\]\]|\[([A-Za-z_][A-Za-z0-9_.]*)\]")
 
 
 def extract_hook_interpolations(raw: str) -> list[str]:
@@ -63,7 +66,11 @@ def extract_hook_interpolations(raw: str) -> list[str]:
 
 def has_interpolation(value: str) -> bool:
     """Return True if *value* contains ``{expr}`` or ``[var]`` dynamic interpolation."""
-    return bool(extract_hook_interpolations(value) or _VAR_INTERP_RE.search(value))
+    if extract_hook_interpolations(value):
+        return True
+    # [[ / ]] are escaped literals (mirrors runtime _interpolate), so
+    # [[gold]] is not a variable read.
+    return any(m.group(1) is not None for m in _VAR_INTERP_SCAN_RE.finditer(value))
 
 
 def _split_hook_tokens(raw_args: str) -> list[str]:
@@ -325,7 +332,7 @@ _BASE_HOOKS: tuple[HookSpec, ...] = (
     HookSpec(
         "show",
         "Show character sprite with emotion, position, and transition",
-        "`~ show <char_id> [<emotion>] [at <position>] [with <transition>] [duration=<seconds>]`",
+        "`~ show <char_id> [<emotion>] [at <position>] [with <transition>] [duration=<seconds>] [expression=<emotion>] [pos=<position>]`",
         "character",
         0,
         positional_params=(
@@ -335,6 +342,10 @@ _BASE_HOOKS: tuple[HookSpec, ...] = (
         contextual=frozenset({"at", "with"}),
         kwargs_spec=_kw(
             duration="float",
+            expression="emotion",
+            emotion="emotion",
+            pos="str",
+            position="str",
             z="int",
             flip_h="bool",
             flip_v="bool",
@@ -363,7 +374,7 @@ _BASE_HOOKS: tuple[HookSpec, ...] = (
             HookParamSpec("position", "position", optional=True),
         ),
         contextual=frozenset({"to", "at"}),
-        kwargs_spec=_kw(duration="float", easing="easing"),
+        kwargs_spec=_kw(duration="float", easing="easing", pos="str", position="str"),
     ),
     HookSpec(
         "expr",
@@ -379,24 +390,32 @@ _BASE_HOOKS: tuple[HookSpec, ...] = (
     HookSpec(
         "image",
         "Display overlay image",
-        "`~ image <name> <asset> [at <pos>] [z=<z>] [opacity=<float>] [duration=<seconds>] [tint=#hex]`",
+        "`~ image <elem_id> <asset_id> [at <pos>] [layer=<layer>] [anchor=<anchor>] [z=<z>] [opacity=<float>] [duration=<seconds>] [tint=#hex]`",
         "image",
         1,
         positional_params=(HookParamSpec("name", "str"), HookParamSpec("asset", "asset:image")),
         contextual=frozenset({"at"}),
-        kwargs_spec=_kw(z="int", opacity="float", duration="float", tint="color"),
+        kwargs_spec=_kw(
+            layer="str",
+            pos="str",
+            anchor="str",
+            z="int",
+            opacity="float",
+            duration="float",
+            tint="color",
+        ),
     ),
     HookSpec(
         "hide_image",
         "Hide overlay image",
         "`~ hide_image <name> [duration=<seconds>] [layer=<layer>]`",
-        kwargs_spec=_kw(duration="float"),
+        kwargs_spec=_kw(duration="float", layer="str"),
     ),
     HookSpec(
         "hide_element",
         "Hide element on layer",
-        "`~ hide_element [layer] <name> [duration=<seconds>]`",
-        kwargs_spec=_kw(duration="float"),
+        "`~ hide_element [layer] <name> [duration=<seconds>] [layer=<layer>]`",
+        kwargs_spec=_kw(duration="float", layer="str"),
     ),
     HookSpec(
         "scene_bg",
@@ -438,13 +457,15 @@ _BASE_HOOKS: tuple[HookSpec, ...] = (
     HookSpec(
         "camera",
         "Pan or zoom 2D stage camera",
-        "`~ camera pan [x=<px>] [y=<px>] [zoom=<float>] [duration=<sec>]` or `~ camera reset [duration=<sec>]`",
+        "`~ camera [x=<px>] [y=<px>] [zoom=<float>] [duration=<sec>] [easing=<func>]` or `~ camera reset [duration=<sec>] [easing=<func>]`",
         kwargs_spec=_kw(x="float", y="float", zoom="float", duration="float", easing="easing"),
     ),
     HookSpec(
         "video",
         "Play cutscene video",
         "`~ video <asset_id> [skippable=true/false]`",
+        "video",
+        0,
         positional_params=(HookParamSpec("asset_id", "asset:video"),),
         kwargs_spec=_kw(skippable="bool"),
     ),
@@ -458,6 +479,9 @@ _BASE_HOOKS: tuple[HookSpec, ...] = (
         "crossfade_bgm",
         "Crossfade background music to a new track",
         "`~ crossfade_bgm <track> [duration=<seconds>] [volume=<float>]`",
+        "audio",
+        0,
+        "music",
         positional_params=(HookParamSpec("track", "asset:audio"),),
         kwargs_spec=_kw(
             duration="float", volume="float", loop="bool", loop_start="float", loop_end="float"
@@ -466,10 +490,12 @@ _BASE_HOOKS: tuple[HookSpec, ...] = (
     HookSpec(
         "play",
         "Play audio track on specified channel",
-        "`~ play [channel] <track> [fade=<seconds>] [volume=<float>] [loop=true/false]`",
+        "`~ play [channel] <track> | [channel=<channel>] track=<track> [fade=<seconds>] [volume=<float>] [loop=true/false]`",
         "audio",
         1,
         kwargs_spec=_kw(
+            channel="str",
+            track="str",
             fade="float",
             fade_in="float",
             volume="float",
@@ -479,29 +505,44 @@ _BASE_HOOKS: tuple[HookSpec, ...] = (
         ),
     ),
     HookSpec(
-        "pause", "Pause audio playback on specified channel or all channels", "`~ pause [channel]`"
+        "pause",
+        "Pause audio playback on specified channel or all channels",
+        "`~ pause [channel] [channel=<channel>]`",
+        kwargs_spec=_kw(channel="str"),
     ),
     HookSpec(
         "resume",
         "Resume audio playback on specified channel or all channels",
-        "`~ resume [channel]`",
+        "`~ resume [channel] [channel=<channel>]`",
+        kwargs_spec=_kw(channel="str"),
     ),
     HookSpec(
         "stop",
         "Stop audio playback on channel",
-        "`~ stop [channel] [fade=<seconds>]`",
-        kwargs_spec=_kw(fade="float", fade_out="float"),
+        "`~ stop [channel] [fade=<seconds>] [channel=<channel>]`",
+        kwargs_spec=_kw(fade="float", fade_out="float", channel="str"),
     ),
-    HookSpec("volume", "Adjust channel volume", "`~ volume <channel|master> <level>`"),
-    HookSpec("volume_master", "Set master audio volume", "`~ volume_master <level>`"),
+    HookSpec(
+        "volume",
+        "Adjust channel volume",
+        "`~ volume <channel|master> <level> | [channel=<channel>] volume=<level>`",
+        kwargs_spec=_kw(channel="str", volume="float"),
+    ),
+    HookSpec(
+        "volume_master",
+        "Set master audio volume",
+        "`~ volume_master <level> | volume=<level>`",
+        kwargs_spec=_kw(volume="float"),
+    ),
     HookSpec(
         "input",
         "Prompt user for text input into variable",
-        "`~ input <var_name> [<prompt>]`",
+        "`~ input <var_name> [<prompt>] [default=<value>] [max_length=<int>]`",
         positional_params=(
             HookParamSpec("var_name", "variable"),
             HookParamSpec("prompt", "str", optional=True),
         ),
+        kwargs_spec=_kw(default="str", max_length="int"),
     ),
 )
 
@@ -522,6 +563,7 @@ for _ch, _desc, _chan in _AUDIO_CHANNELS:
                 0,
                 _chan,
                 kwargs_spec=_kw(
+                    track="str",
                     fade="float",
                     fade_in="float",
                     volume="float",
@@ -544,8 +586,9 @@ for _ch, _desc, _chan in _AUDIO_CHANNELS:
             HookSpec(
                 f"volume_{_ch}",
                 f"Set {_chan} channel volume",
-                f"`~ volume_{_ch} <level>`",
+                f"`~ volume_{_ch} <level> | volume=<level>`",
                 channel=_chan,
+                kwargs_spec=_kw(volume="float"),
             ),
         )
     )

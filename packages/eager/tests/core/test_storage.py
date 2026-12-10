@@ -3,7 +3,12 @@ from pathlib import Path
 
 import pytest
 
-from eager.core.storage import atomic_write_json, get_default_save_dir, safe_read_json
+from eager.core.storage import (
+    PersistentData,
+    atomic_write_json,
+    get_default_save_dir,
+    safe_read_json,
+)
 from eager.core.types import StorageError
 
 
@@ -79,3 +84,128 @@ def test_get_default_save_dir_rejects_traversal(monkeypatch: pytest.MonkeyPatch,
     for bad_name in ("", ".", "..", "../evil", "a/b", "a\\b", "/tmp/evil"):
         with pytest.raises(StorageError):
             get_default_save_dir(bad_name)
+
+
+# ---------------------------------------------------------------------------
+# PersistentData attribute contract (U12/T11)
+# ---------------------------------------------------------------------------
+
+
+def test_persistent_data_missing_attribute_raises_and_hasattr_is_false() -> None:
+    p = PersistentData()
+    assert hasattr(p, "missing") is False
+    assert hasattr(p, "_missing_private") is False
+    sentinel = object()
+    assert getattr(p, "missing", sentinel) is sentinel
+    with pytest.raises(AttributeError):
+        _ = p.missing
+    # Mapping-style access is unaffected.
+    assert p.get("missing") is None
+    assert "missing" not in p
+
+
+def test_persistent_data_stored_key_attribute_round_trips() -> None:
+    p = PersistentData()
+    p["coins"] = 10
+    assert p.coins == 10
+    assert hasattr(p, "coins") is True
+
+    p.coins = 15
+    assert p["coins"] == 15
+    assert p.to_dict() == {"coins": 15}
+
+    # A stored None is a present attribute, distinct from a missing one.
+    p["maybe"] = None
+    assert hasattr(p, "maybe") is True
+    assert p.maybe is None
+
+
+def test_persistent_data_to_dict_save_load_round_trip(tmp_path: Path) -> None:
+    path = tmp_path / "persistent.json"
+    p = PersistentData(path)
+    p["ending_a"] = True
+    p["runs"] = 3
+    p.save()
+
+    reloaded = PersistentData(path)
+    assert reloaded.to_dict() == {"ending_a": True, "runs": 3}
+    assert reloaded.ending_a is True
+    assert hasattr(reloaded, "missing") is False
+    # Serialized schema is unchanged: a plain JSON object of the stored keys.
+    import json
+
+    assert json.loads(path.read_text(encoding="utf-8")) == {"ending_a": True, "runs": 3}
+
+
+def test_audio_ui_channel_is_transient_and_excluded_from_save_state() -> None:
+    from eager.core.audio import AudioMixer, NullAudioBackend
+
+    assert "ui" in AudioMixer.TRANSIENT_CHANNELS
+    mixer = AudioMixer(backend=NullAudioBackend())
+    mixer.play("ui", "click.ogg")
+    assert mixer.channels["ui"].restorable is False
+    mixer.play("music", "theme.ogg")
+    state = mixer.save_state()
+    assert "ui" not in state["channels"]
+    assert "music" in state["channels"]
+
+
+def test_checkpoint_history_entries_accessors_return_copies() -> None:
+    from eager.core.state import Checkpoint, CheckpointHistory
+
+    def cp(i: int) -> Checkpoint:
+        return Checkpoint(story={"i": i}, visual={}, audio={}, backlog_len=i, ui={})
+
+    ch = CheckpointHistory(max_history=5)
+    assert ch.history_entries() == ()
+    assert ch.redo_entries() == ()
+
+    cp1, cp2, cp3 = cp(1), cp(2), cp(3)
+    for item in (cp1, cp2, cp3):
+        ch.push(item)
+
+    entries = ch.history_entries()
+    assert isinstance(entries, tuple)
+    assert entries == (cp1, cp2, cp3)
+
+    assert ch.step_back() == cp2
+    assert ch.history_entries() == (cp1, cp2)
+    assert ch.redo_entries() == (cp3,)
+    # Earlier snapshot is a copy: later mutations do not affect it.
+    assert entries == (cp1, cp2, cp3)
+
+    assert ch.step_forward() == cp3
+    assert ch.history_entries() == (cp1, cp2, cp3)
+    assert ch.redo_entries() == ()
+
+
+def test_after_load_hook_in_saves_all() -> None:
+    from eager.core import saves
+
+    assert "AfterLoadHook" in saves.__all__
+    assert saves.AfterLoadHook is not None
+
+
+def test_find_index_for_effective_cursor_prefers_backlog_cursor() -> None:
+    from eager.core.state import Checkpoint, CheckpointHistory
+
+    def cp(backlog_len: int, backlog_cursor: int | None = None) -> Checkpoint:
+        return Checkpoint(
+            story={}, visual={}, audio={}, backlog_len=backlog_len, ui={},
+            backlog_cursor=backlog_cursor,
+        )
+
+    ch = CheckpointHistory(max_history=5)
+    # Capped checkpoints: same backlog_len, different effective cursors.
+    ch.push(cp(backlog_len=2, backlog_cursor=5))
+    ch.push(cp(backlog_len=2, backlog_cursor=7))
+    ch.push(cp(backlog_len=3))
+
+    assert ch.find_index_for_effective_cursor(7) == 1
+    assert ch.find_index_for_effective_cursor(5) == 0
+    # backlog_cursor=None falls back to backlog_len.
+    assert ch.find_index_for_effective_cursor(3) == 2
+    # The capped length alone must not match once cursors are recorded.
+    assert ch.find_index_for_effective_cursor(2) is None
+    # Legacy lookup unchanged.
+    assert ch.find_index_for_backlog_len(2) == 1

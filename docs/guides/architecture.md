@@ -21,14 +21,14 @@ eager.core ──▶ eager.script ──▶ eager.vm ──▶ eager.stage ─�
 `eager.vm` and `eager.session` run headlessly with `NullRenderer` / `NullAudioBackend`.
 
 ### Direct submodule imports
-All primitives are imported directly from submodules (`from eager.core.<module> import ...`); root re-export shims are forbidden.
+Primitives are imported directly from submodules (`from eager.core.<module> import ...`) by preference. A few package-level names also exist (e.g. `eager.script.compile_expr`, `eager.backends.Frame`, `eager.ui.UIOverlay`, `eager.stage.CharacterConfig`); only the top-level `eager` and `eager.core` packages are bare.
 
 ### Safe expressions
 Expression compilation (`compile_expr`) uses whitelisted AST evaluation with zero calls to Python's `eval()` or `exec()`.
 
 ## Script lowering
 
-`@if` blocks are flattened into local-jump nodes. Inline choices are lowered into anonymous scenes formatted as `<scene_id>__anon_<line>` with `SceneNode.is_anonymous = True`. `StoryVM.choose` pushes an `inline` `CallFrame`; jumping out of an anonymous scene discards this frame instead of returning.
+`@if` blocks are flattened into local-jump nodes. Inline choices are lowered into anonymous scenes named with a per-scene counter — `<scene_id>__anon_1`, `<scene_id>__anon_2`, … (with an extra `_2`/`_3`/… suffix appended via `anon_scene_id` in `eager.script.graph` if that name already exists) — with `SceneNode.is_anonymous = True`. `StoryVM.choose` pushes an `inline` `CallFrame`; jumping out of an anonymous scene discards this frame instead of returning.
 
 ## State and persistence
 
@@ -38,16 +38,19 @@ Rollback must restore story and UI/choice states together. `PersistentData` trac
 
 `GameSession` wires `StageDirector`, `UIOverlay`, `ScreenManager`, and `AudioMixer` directly (using `NullRenderer` / `NullAudioBackend` when `headless=True` or `backend="null"`).
 
-## Bidirectional AST serialization
+## AST nodes
 
-All 22 AST nodes implement the runtime-checkable `AstNode` protocol and support bidirectional serialization via `to_dict()`, `from_dict()`, `to_json()`, and `from_json()`, tagged with the node's `type` discriminator.
+The parsed AST nodes (`Parsed*` dataclasses in `eager.script.ast`) implement the runtime-checkable `AstNode` protocol (`line_number` / `start_col` / `end_col`) and each carries a string `type` discriminator (e.g. `"dialogue"`, `"choice_set"`, `"if_block"`). The `Parsed*` nodes themselves expose no `to_dict()` / `from_dict()` / `to_json()` / `from_json()` methods. Dict serialization exists only where it is implemented, e.g. `Vec2` / `Color` in `eager.core.types`, `ChoiceOption` in `eager.core.events`, and `Checkpoint` / `StorySnapshot` / `UIState` / `BacklogEntry` in `eager.core.state`.
 
 ## Exception hierarchies
 
 Eager maintains clean domain exception hierarchies:
-- `EagerCoreError` (`eager.core.types`)
-- `EagerScriptError` (`eager.script`)
-- `EagerBackendError` (`eager.backends.types`)
+
+- `EagerCoreError` (`eager.core.types`) — base for core errors, with subclasses `AudioError`, `ColorParseError`, `StorageError`, `BackendError`, and `EagerGraphicsError`; `RenderError` and `AssetSecurityError` subclass `EagerGraphicsError` (and `RuntimeError` / `ValueError` respectively).
+- `EagerScriptError` (`eager.script`, defined in `eager.script.ast`) — base for script-layer errors, with subclasses `ParseError` (`eager.script.ast`), `IncludeError` (`eager.script.includes`), and `ExprError` (`eager.script.expr`).
+- `EagerRuntimeError` (`eager.vm.runtime`) — base for VM runtime errors, with subclass `StoryRuntimeError`.
+
+For embedding a session in your own frontend (construction, per-frame loop, keybindings, pacing, saves, rollback, localization, screens, and customization hooks), see [Embedding & Runtime](embedding-and-runtime.md).
 
 ## Graphics layers
 

@@ -366,10 +366,8 @@ class AssetIndex:
         self.file_paths.clear()
         self.catalog.invalidate()
 
-    def scan_assets(self, asset_dir: Path) -> None:
-        self.clear()
-        self.asset_dir = asset_dir.resolve()
-        self.catalog = AssetCatalog(asset_dir)
+    def _sync_from_catalog(self) -> None:
+        """Copy the catalog's (cached) inventory into the wrapper lists/dicts."""
         inv = self.catalog.scan()
         self.backgrounds = list(inv.backgrounds)
         self.images = list(inv.images)
@@ -380,12 +378,30 @@ class AssetIndex:
         self.file_paths = dict(inv.file_paths)
         self.characters = defaultdict(set, {k: set(v) for k, v in inv.characters.items()})
 
+    def scan_assets(self, asset_dir: Path) -> None:
+        self.clear()
+        self.asset_dir = asset_dir.resolve()
+        self.catalog = AssetCatalog(asset_dir)
+        self._sync_from_catalog()
+
     def invalidate_asset_files(self, paths: Iterable[Path]) -> set[str]:
-        """Selectively invalidate cached catalog and return affected asset identifier keys."""
+        """Incrementally refresh cached entries for *paths*; return affected keys.
+
+        Existing files are added/updated and missing files removed in the
+        catalog's cached index/inventory via
+        :meth:`AssetCatalog.invalidate_paths` — no directory rescan (no
+        ``rglob``) happens for ordinary file create/change/delete events.
+        A full :meth:`scan_assets` rescan is only used when there is no
+        populated catalog for the current base, the catalog points at a
+        different base, or a directory path signals a structure change.
+        With no base at all, the catalog cache is simply invalidated.
+        """
         keys: set[str] = set()
         base = self.asset_dir or (self.catalog.asset_dir if self.catalog.asset_dir else None)
+        resolved_paths: list[Path] = []
         for p in paths:
             resolved = p.resolve()
+            resolved_paths.append(resolved)
             keys.add(resolved.stem.lower())
             if base is not None and resolved.is_relative_to(base):
                 rel = resolved.relative_to(base)
@@ -411,10 +427,16 @@ class AssetIndex:
                         if "_" in stem:
                             cid, expr = stem.split("_", 1)
                             keys.update((cid, expr, f"{cid}/{expr}"))
-        if base is not None:
-            self.scan_assets(base)
-        else:
+        if base is None:
             self.catalog.invalidate()
+        elif self.catalog.asset_dir == base and self.catalog.invalidate_paths(resolved_paths):
+            # Cache updated in place; scan() returns the rebuilt cached
+            # inventory without walking the tree again.
+            self._sync_from_catalog()
+        else:
+            # No populated catalog for this base, a stale catalog pointing
+            # elsewhere, or a directory-structure change: full rescan.
+            self.scan_assets(base)
         return keys
 
     def resolve_asset_path(
@@ -600,8 +622,11 @@ class _DocumentStoreView(MutableMapping[str, ScriptDocument]):
 class WorkspaceIndex:
     """Global index of scenes, characters, variables, and assets across all scripts."""
 
-    def __init__(self, root_path: Path | None = None) -> None:
+    def __init__(
+        self, root_path: Path | None = None, *, asset_dir: Path | str | None = None
+    ) -> None:
         self.root_path = root_path
+        self._asset_dir_override: Path | None = Path(asset_dir) if asset_dir is not None else None
         self.config: ProjectConfig = ProjectConfig()
         self._open_docs: dict[str, ScriptDocument] = {}
         self._summaries: dict[str, DocumentSummary] = {}
@@ -681,6 +706,10 @@ class WorkspaceIndex:
 
     @property
     def asset_dir(self) -> Path:
+        if self._asset_dir_override is not None:
+            if self._asset_dir_override.is_absolute() or self.root_path is None:
+                return self._asset_dir_override
+            return self.root_path / self._asset_dir_override
         return (self.root_path / "assets") if self.root_path is not None else Path("assets")
 
     def _refresh_config(self) -> None:

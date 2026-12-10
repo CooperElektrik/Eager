@@ -22,6 +22,7 @@ __all__ = [
     "CheckpointHistory",
     "StorySnapshot",
     "UIState",
+    "fast_clone",
 ]
 
 
@@ -61,7 +62,7 @@ def fast_clone(obj: Any) -> Any:
 
 @dataclass(frozen=True, slots=True)
 class StorySnapshot:
-    """An immutable, serializable snapshot of the narrative execution state."""
+    """A serializable snapshot of the narrative execution state (dataclass fields are frozen; contained dicts remain mutable)."""
 
     CURRENT_VERSION: ClassVar[int] = 1
     current_scene: str | None
@@ -208,6 +209,14 @@ class CheckpointHistory:
     def redo_depth(self) -> int:
         return len(self._redo)
 
+    def history_entries(self) -> tuple[Checkpoint, ...]:
+        """Return a snapshot copy of the history stack, oldest first."""
+        return tuple(self._history)
+
+    def redo_entries(self) -> tuple[Checkpoint, ...]:
+        """Return a snapshot copy of the redo stack, oldest first."""
+        return tuple(self._redo)
+
     def get_latest(self) -> Checkpoint | None:
         return self._history[-1] if self._history else None
 
@@ -257,6 +266,27 @@ class CheckpointHistory:
         """Return the latest history index whose backlog_len matches *target_len*."""
         for idx in range(len(self._history) - 1, -1, -1):
             if self._history[idx].backlog_len == target_len:
+                return idx
+        return None
+
+    def find_index_for_effective_cursor(self, target_cursor: int) -> int | None:
+        """Return the latest history index whose effective backlog cursor matches.
+
+        Effective cursor is ``backlog_cursor`` when recorded, else
+        ``backlog_len`` (checkpoints captured while the backlog was capped at
+        ``max_entries`` store the cursor separately, so matching on
+        ``backlog_len`` alone rewargets the wrong checkpoint once entries
+        have been trimmed from the visible window).
+
+        Caveat: ``Backlog.add`` physically drops entries beyond
+        ``max_entries + rollback_slack`` and shifts its cursor, so
+        pre-drop checkpoint cursors are in older coordinates and may no
+        longer match.
+        """
+        for idx in range(len(self._history) - 1, -1, -1):
+            cp = self._history[idx]
+            effective = cp.backlog_cursor if cp.backlog_cursor is not None else cp.backlog_len
+            if effective == target_cursor:
                 return idx
         return None
 

@@ -1,4 +1,4 @@
-# -*- mode: python ; coding: utf-8 -*-
+# -*- mode: python -*-
 """PyInstaller spec for building standalone Eager exports.
 
 Defaults to ``onedir`` mode (``dist/eager/`` with ``_internal/``).  Set
@@ -7,13 +7,15 @@ Defaults to ``onedir`` mode (``dist/eager/`` with ``_internal/``).  Set
 
 Run from the repo root::
 
-    uv run --package eager pyinstaller packaging/eager.spec --noconfirm
+    uv run --with pyinstaller python -m PyInstaller packaging/eager.spec --noconfirm
 """
 
 from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
+from typing import Any
 
 from PyInstaller.building.api import COLLECT, EXE, PYZ  # type: ignore[import]
 from PyInstaller.building.build_main import Analysis  # type: ignore[import]
@@ -27,7 +29,9 @@ BUILD_MODE = os.environ.get("EAGER_PYINSTALLER_MODE", "onedir").strip().lower()
 if BUILD_MODE not in ("onedir", "onefile"):
     raise ValueError(f"Unsupported EAGER_PYINSTALLER_MODE: {BUILD_MODE!r}")
 
-REPO_ROOT = os.path.abspath(os.getcwd())
+# PyInstaller spec files define SPECPATH (the spec's directory), not __file__.
+_spec_dir = globals().get("SPECPATH") or str(Path(__file__).resolve().parent)
+REPO_ROOT = str(Path(_spec_dir).resolve().parent)
 
 SRC_DIRS = [
     os.path.join(REPO_ROOT, "packages", "eager", "src"),
@@ -117,6 +121,10 @@ BACKEND_HIDDEN_IMPORTS: list[str] = [
     *collect_submodules("pyglet.gl"),
     *collect_submodules("pyglet.font"),
     *collect_submodules("pyglet.image.codecs"),
+    *collect_submodules("pyglet.media"),
+    # Pillow is a pyglet image-codec dependency (no direct engine import):
+    # without PIL pyglet only registers PNG/DDS decoders and JPEG/WebP/GIF/BMP
+    # assets fail to load. Verified headlessly vs pyglet 2.1.16, PIL absent.
     "PIL",
     "PIL.Image",
     "PIL.PngImagePlugin",
@@ -170,9 +178,7 @@ excludes: list[str] = [
     "PIL.PdfParser",
     "PIL.PsdImagePlugin",
     "PIL.GifImagePlugin",
-    # Unused Pyglet media backends & bundled extlibs
-    "pyglet.media.codecs.ffmpeg",
-    "pyglet.media.codecs.gstreamer",
+    # Unused bundled extlibs (media codecs are kept: runtime may need them)
     "pyglet.extlibs",
 ]
 

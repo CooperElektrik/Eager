@@ -10,7 +10,7 @@ from eager.backends.types import UIDrawBackend
 from eager.core.layout import scale_font_size
 from eager.core.text import TextAnchor, parse_text_tags
 from eager.core.types import Color, Rect
-from eager.ui.components import _ViewportBox
+from eager.ui.components import ViewportBox
 from eager.ui.layout import (
     ButtonNode,
     EdgeInsets,
@@ -63,7 +63,7 @@ def _interval_gap(a0: float, a1: float, b0: float, b1: float) -> float:
     return 0.0
 
 
-class Screen(_ViewportBox):
+class Screen(ViewportBox):
     """Base class for visual novel modal/full-screen UI menus."""
 
     def __init__(self, name: str, viewport_width: int = 1280, viewport_height: int = 720) -> None:
@@ -521,12 +521,24 @@ class ScreenManager:
             return
         self.active_screen = None
 
-    def hide_all(self, session: Any) -> None:
+    def close(self, session: Any = None) -> None:
+        """Close the active screen terminally, clearing the back-stack.
+
+        Unlike :meth:`hide` (back: pop to the previous screen), ``close``
+        exits the active screen, sets ``active_screen`` to ``None`` and
+        discards any history, returning control to the game surface.
+        """
         if self.active_screen is not None:
-            logger.debug("Hiding screen %r", self.active_screen.name)
-            self.active_screen.on_exit(session)
+            logger.debug("Closing screen %r", self.active_screen.name)
+            effective_session = (
+                session if session is not None else getattr(self.active_screen, "session", None)
+            )
+            self.active_screen.on_exit(effective_session)
             self.active_screen = None
         self._history_stack.clear()
+
+    def hide_all(self, session: Any) -> None:
+        self.close(session)
 
     def handle_mouse_move(self, x: float, y: float) -> bool:
         changed = bool(s.handle_mouse_move(x, y)) if (s := self._active) else False
@@ -625,6 +637,14 @@ def _show_screen_cb(screen: Screen, name: str) -> Callable[[], None]:
 def _hide_screen_cb(screen: Screen) -> Callable[[], None]:
     return lambda: (
         screen.session.screens.hide(screen.session)
+        if screen.session is not None and screen.session.screens is not None
+        else None
+    )
+
+
+def _close_screen_cb(screen: Screen) -> Callable[[], None]:
+    return lambda: (
+        screen.session.screens.close(screen.session)
         if screen.session is not None and screen.session.screens is not None
         else None
     )
@@ -774,7 +794,7 @@ class GameMenuScreen(Screen):
             )
 
         items = [
-            ("Resume", _hide_screen_cb(self)),
+            ("Resume", _close_screen_cb(self)),
             ("Save Game", _show_screen_cb(self, "save")),
             ("Load Game", _show_screen_cb(self, "load")),
             ("Dialogue History", _show_screen_cb(self, "history")),
@@ -1225,7 +1245,7 @@ class HistoryScreen(Screen):
     def __init__(self, viewport_width: int = 1280, viewport_height: int = 720) -> None:
         self._scroll_adjustment = ScrollAdjustment(step_increment=65.0)
         self._scroll_container: ScrollContainer | None = None
-        self._built_state: tuple[int, int, int] | None = None
+        self._built_state: tuple[int, int, int, int] | None = None
         super().__init__("history", viewport_width=viewport_width, viewport_height=viewport_height)
         self.rebuild_layout()
 
@@ -1258,13 +1278,30 @@ class HistoryScreen(Screen):
         backlog = getattr(self.session, "backlog", None) if self.session is not None else None
         return list(backlog.entries) if backlog else []
 
+    def _backlog_start_index(self, entries_len: int) -> int:
+        """Absolute backlog index of the first visible entry.
+
+        ``Backlog.entries`` is the trimmed window
+        ``buffer[cursor - max_entries : cursor]``, so visible entry ``i``
+        sits at absolute index ``cursor - len(entries) + i``. Falls back
+        to 0 (relative indexing) for backlogs without a usable ``cursor``.
+        """
+        backlog = getattr(self.session, "backlog", None) if self.session is not None else None
+        cursor = getattr(backlog, "cursor", None) if backlog is not None else None
+        if cursor is None:
+            return 0
+        try:
+            return max(0, int(cursor) - entries_len)
+        except (TypeError, ValueError):
+            return 0
+
     def _make_rollback_cb(self, abs_idx: int) -> Callable[[], bool]:
         def _jump() -> bool:
             if callable(jump_fn := getattr(self.session, "rollback_to_backlog_index", None)) and jump_fn(
                 abs_idx
             ):
                 if (screens := getattr(self.session, "screens", None)) is not None:
-                    screens.hide(self.session)
+                    screens.close(self.session)
                 return True
             return False
 
@@ -1279,7 +1316,8 @@ class HistoryScreen(Screen):
         was_at_bottom = prev_has_scroll and self._scroll_adjustment.at_bottom
 
         entries = self._backlog_entries()
-        self._built_state = (len(entries), self.viewport_width, self.viewport_height)
+        abs_start = self._backlog_start_index(len(entries))
+        self._built_state = (len(entries), abs_start, self.viewport_width, self.viewport_height)
 
         entry_nodes: list[UINode] = []
         for idx, entry in enumerate(entries):
@@ -1304,7 +1342,7 @@ class HistoryScreen(Screen):
                     emotion=getattr(entry, "emotion", None),
                     text=parse_text_tags(entry.text).plain_text,
                     voice_button=vbtn,
-                    on_activate=self._make_rollback_cb(idx),
+                    on_activate=self._make_rollback_cb(abs_start + idx),
                     min_row_height=65.0 * sy,
                     line_pad_y=15.0 * sy,
                     voice_col_width=40.0 * sx,
@@ -1410,7 +1448,12 @@ class HistoryScreen(Screen):
         if self.viewport_width != width or self.viewport_height != height:
             self.set_viewport(width, height)
         entries = self._backlog_entries()
-        if self._built_state != (len(entries), self.viewport_width, self.viewport_height):
+        if self._built_state != (
+            len(entries),
+            self._backlog_start_index(len(entries)),
+            self.viewport_width,
+            self.viewport_height,
+        ):
             self.rebuild_layout()
         if self._scroll_container is not None:
             vh = max(1.0, self._content_rect().height)
@@ -1448,6 +1491,9 @@ class ConfirmModalScreen(Screen):
         def _confirm() -> None:
             cb = self._on_confirm
             if self.session is not None and self.session.screens is not None:
+                # hide (back to the underlying screen), NOT close: callers
+                # such as SaveLoadScreen delete/overwrite confirmations must
+                # stay on their screen after confirming.
                 self.session.screens.hide(self.session)
             if cb is not None:
                 cb()
@@ -1621,6 +1667,16 @@ class ExtrasScreen(Screen):
 
         if self.current_tab == "achievements":
             achs = list(unlocks.achievements) if unlocks is not None else []
+            if len(achs) > 12:
+                total_pages = (len(achs) + 11) // 12
+
+                def _ach_page(delta: int, _total: int = total_pages) -> None:
+                    self.current_page = (self.current_page + delta) % _total
+                    self.rebuild_layout()
+
+                footer_right.extend(
+                    _make_pager_nodes(_ach_page, btn_w=100.0 * sx, btn_h=44.0 * sy)
+                )
             page_achs = achs[self.current_page * 12 : (self.current_page + 1) * 12]
             if not page_achs:
                 body = _empty_notice("No achievements unlocked yet.", 40.0 * sy)

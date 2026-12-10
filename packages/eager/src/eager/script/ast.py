@@ -1,4 +1,4 @@
-"""AST node definitions and serialization helpers for Eager-Script."""
+"""AST node definitions and project configuration for Eager-Script. (Nodes carry no to_dict/from_dict serialization helpers.)"""
 
 from __future__ import annotations
 
@@ -345,6 +345,7 @@ __all__ = [
     "ParsedLabel",
     "ParsedNarration",
     "ParsedReturn",
+    "ParsedRollback",
     "ParsedSet",
     "ProjectConfig",
     "build_ast_tree",

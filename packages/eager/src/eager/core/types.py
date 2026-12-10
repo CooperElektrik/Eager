@@ -13,16 +13,28 @@ from typing import Any
 __all__ = [
     "BLACK",
     "BLUE",
+    "CHARACTER_KNOWN_KEYS",
     "GREEN",
     "RED",
     "TRANSPARENT",
     "WHITE",
     "Anchor",
+    "AssetSecurityError",
+    "AudioError",
+    "BackendError",
+    "CharacterConfig",
     "Color",
+    "ColorParseError",
+    "EagerCoreError",
+    "EagerGraphicsError",
     "Rect",
+    "RenderError",
     "ScaleMode",
+    "StorageError",
     "TransitionKind",
     "Vec2",
+    "make_lazy_getattr",
+    "resolve_character_id",
 ]
 logger = logging.getLogger(__name__)
 
@@ -385,14 +397,20 @@ class AssetSecurityError(EagerGraphicsError, ValueError):  # pyright: ignore[rep
 # ── Characters ───────────────────────────────────────────────────────────────
 
 CHARACTER_KNOWN_KEYS: frozenset[str] = frozenset(
-    {"asset_prefix", "default_expression", "default_position", "side_image", "color"}
+    {
+        "asset_prefix",
+        "default_expression",
+        "default_position",
+        "side_image",
+        "color",
+        "voice_tag",
+        "text_sound",
+    }
 )
 
 
 def resolve_character_id(raw_speaker: str, characters: Any) -> str | None:
     """Resolve a raw speaker string by character ID or case-insensitive display name."""
-    from collections.abc import Mapping
-
     if not (clean := raw_speaker.strip()):
         return None
     if (lower := clean.lower()) in characters:
@@ -422,14 +440,32 @@ class CharacterConfig:
     side_image: str | None = None
     color: Color | None = None
     expressions: dict[str, str] = field(default_factory=dict)
+    voice_tag: str = ""
+    text_sound: str = ""
 
     def resolve_expression(self, expr: str) -> str:
-        """Resolve an expression string, expanding any alias configured for the character."""
-        return (
-            self.expressions.get(expr_clean, expr_clean)
-            if (expr_clean := expr.strip())
-            else expr_clean
-        )
+        """Resolve an expression string, expanding any alias configured for the character.
+
+        Lookup is normalized (strip + lower) on both the requested
+        expression and the configured alias keys/values, so ``happy``,
+        ``Happy`` and ``" happy "`` all resolve the same way. Storage
+        only for ``voice_tag``/``text_sound``; playback semantics live
+        elsewhere.
+        """
+        expr_clean = expr.strip().lower() if expr else ""
+        if not expr_clean:
+            return expr_clean
+        mapped: object = self.expressions.get(expr_clean)
+        if mapped is None:
+            # Fall back to a normalized scan for configs constructed
+            # directly (not via register_character normalization).
+            for key, value in self.expressions.items():
+                if isinstance(key, str) and key.strip().lower() == expr_clean:
+                    mapped = value
+                    break
+        if isinstance(mapped, str):
+            return mapped.strip().lower()
+        return expr_clean if mapped is None else str(mapped).strip().lower()
 
 
 # ── Lazy export helper ───────────────────────────────────────────────────────

@@ -8,10 +8,10 @@ Operational guidelines and constraints for autonomous agents in `eager-mono`.
 
 ### Always do
 - Use `.venv/` at the root or prefix commands with `uv run`.
-- Import primitives directly from `eager.<layer>.<module>` (e.g., `eager.core.events`); do not create or use re-export shims.
+- Import primitives directly from `eager.<layer>.<module>` (e.g., `eager.core.events`) by preference; do not create new re-export shims (a few package-level names already exist, e.g. `eager.script.compile_expr`).
 - Keep `eager.core` and `eager.script` dependency-free, and keep `eager.vm` and `eager.session` runnable headlessly (with `NullRenderer` / `NullAudioBackend`).
 - Check constructor signatures, protocols, and existing call sites before writing code.
-- Keep random state deterministic and save serialization atomic via `eager.core.saves`.
+- Keep random state deterministic and save serialization atomic via `eager.core.storage.atomic_write_json`.
 - Run tests, linter, and type checks before completing any task.
 
 ### Ask first
@@ -24,7 +24,7 @@ Operational guidelines and constraints for autonomous agents in `eager-mono`.
 - Use `eval()`, `exec()`, or widen AST whitelists in `eager.script.expr`.
 - Touch the legacy stub `venv/`.
 - Import `eager.vm`, `eager.stage`, `eager.ui`, `eager.session`, `eager.backends`, or `eager.cli` inside `eager.core`, `eager.script`, or `eager-script-lsp`.
-- Implement narrative branching, rollback, or save logic in render players (`PILPlayer`, `PygletPlayer`)—keep that state machine in `GameSession`.
+- Implement narrative branching, rollback, or save logic in render players (`PygletPlayer`)—keep that state machine in `GameSession`.
 - Run `git commit` (delegated subagents).
 
 ---
@@ -42,9 +42,9 @@ eager.core ──▶ eager.script ──▶ eager.vm ──▶ eager.stage ─�
 ```
 
 ### Invariants
-- **Script lowering:** Flatten `@if` blocks into local-jump nodes. Lower inline choices into anonymous scenes formatted as `<scene_id>__anon_<index>` with `SceneNode.is_anonymous = True`. `StoryVM.choose` pushes an `inline` `CallFrame`; jumping out of an anonymous scene discards this frame instead of returning.
+- **Script lowering (two stages):** Graph lowering (`eager.script.graph`) flattens `@if` blocks and lowers inline choices into anonymous scenes formatted as `<scene_id>__anon_<index>` with `SceneNode.is_anonymous = True`; IR lowering (`eager.script.ir`) then emits the flattened instruction stream (local jumps) the VM executes. `StoryVM.choose` pushes an `inline` `CallFrame`; jumping out of an anonymous scene discards this frame instead of returning.
 - **State and persistence:** Rollback must restore story and UI/choice states together. `PersistentData` tracks global unlock/read states across runs and is never rolled back with normal checkpoints.
-- **Graphics layers:** Stage elements render in virtual coordinates; UI elements draw in window pixels. Keep `pil`, `pyglet`, and `miniaudio` backends as optional lazy imports. Pillow-SIMD and regular Pillow are mutually exclusive; install the former via `scripts/install_pillow_simd.py`.
+- **Graphics layers:** Stage elements render in virtual coordinates; UI elements draw in window pixels. The only render/audio backends are Pyglet (windowed) and Null (headless) — keep Pyglet as an optional lazy import. Pillow-SIMD and regular Pillow are mutually exclusive; install the former via `scripts/install_pillow_simd.py`.
 
 ---
 
@@ -57,7 +57,7 @@ eager.core ──▶ eager.script ──▶ eager.vm ──▶ eager.stage ─�
 from eager.core.events import DialogueEvent, ChoicePromptEvent
 from eager.core.types import Color, Vec2
 from eager.script.expr import compile_expr
-from eager.script import parse_hook_args
+from eager.core.hooks import parse_hook_args
 from eager.session import GameSession
 
 # Avoid: non-existent legacy package names
@@ -81,8 +81,8 @@ result = eval(expr_string, {}, context_variables)  # Prohibited
 ### Hook parsing
 
 ```python
-# Parse in script, handle in stage
-from eager.script import parse_hook_args
+# Parse in core hooks, handle in stage
+from eager.core.hooks import parse_hook_args
 
 args = parse_hook_args(raw_hook_string)
 # Hook handlers are registered on the runtime event dispatcher
@@ -104,8 +104,9 @@ A task is complete only when all steps pass:
    uv run ruff check packages/
    uv run lint-imports
    ```
-3. **Type checking:**
+3. **Type checking** (`basedpyright` is pinned in the root dev dependency group):
    ```bash
+   uv run basedpyright
    (cd packages/eager && uv run basedpyright)
    (cd packages/eager-script-lsp && uv run basedpyright)
    ```
@@ -171,9 +172,13 @@ When performing a version bump (e.g. from `0.9.0` to `0.10.0`), all of the follo
 2. **Intra-monorepo Minimum Dependency Bounds (`eager >= X.Y.Z`):**
    - `packages/eager-script-lsp/pyproject.toml` (`dependencies`)
 
-3. **Runtime `__version__` Attributes (`__version__ = "X.Y.Z"`):**
-   - `packages/eager/src/eager/__init__.py`
-   - `packages/eager-script-lsp/src/eager_script_lsp/__init__.py`
+3. **Runtime `__version__` Attributes & Hardcoded Fallbacks (`"X.Y.Z"`):**
+   - `packages/eager/src/eager/__init__.py` (`__version__`)
+   - `packages/eager/src/eager/core/__init__.py` (`__version__`)
+   - `packages/eager/src/eager/script/__init__.py` (`__version__`)
+   - `packages/eager-script-lsp/src/eager_script_lsp/__init__.py` (`__version__` fallback when package metadata is unavailable)
+   - `packages/eager-script-lsp/src/eager_script_lsp/server.py` (`_SERVER_VERSION` fallback)
+   - `packaging/debian/stage_deb.py` (the `"0.9.0"` fallback passed to `_detect_version`)
 
 4. **Packaging & Editor Extension Manifests:**
    - `editors/vscode/package.json` and `editors/vscode/package-lock.json` (`"version": "X.Y.Z"`)
@@ -182,7 +187,7 @@ When performing a version bump (e.g. from `0.9.0` to `0.10.0`), all of the follo
    - `packaging/windows/eager.iss` (`#define AppVersion "X.Y.Z"`)
 
 5. **Changelogs Synchronization:**
-   - Convert `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and add a fresh `## [Unreleased]` in root `CHANGELOG.md` and `packages/*/CHANGELOG.md`.
+   - Convert `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and add a fresh `## [Unreleased]` in root `CHANGELOG.md` and `packages/eager-script-lsp/CHANGELOG.md` (the only per-package changelog; `packages/eager` has none).
    - Update comparison links at the footer (`[Unreleased]`: `vX.Y.Z...HEAD`, `[X.Y.Z]`: `vPREV...vX.Y.Z`).
 
 6. **Lockfile & Verification:**

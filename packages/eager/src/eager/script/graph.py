@@ -12,7 +12,15 @@ if TYPE_CHECKING:
     from eager.script.ast import ParsedItem
     from eager.script.ir import VmInstruction
 
-__all__ = ["EdgeKind", "SceneEdge", "SceneGraph", "SceneNode", "parse_graph", "to_graph"]
+__all__ = [
+    "EdgeKind",
+    "SceneEdge",
+    "SceneGraph",
+    "SceneNode",
+    "anon_scene_id",
+    "parse_graph",
+    "to_graph",
+]
 
 
 class EdgeKind(str, Enum):

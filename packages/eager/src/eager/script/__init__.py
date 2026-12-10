@@ -35,11 +35,13 @@ from eager.script.ast import (
     ProjectConfig,
     build_ast_tree,
 )
+from eager.script.expr import ExprError, compile_expr
 from eager.script.graph import EdgeKind, SceneEdge, SceneGraph, SceneNode, parse_graph, to_graph
 from eager.script.includes import (
     IncludeError,
     discover_includes,
     iter_ast_includes,
+    load_graph_with_cache,
     parse_file,
     resolve_includes,
 )
@@ -61,6 +63,7 @@ from eager.script.ir import (
     RollbackGuard,
     VmInstruction,
     compile_scene_ir,
+    try_load_cached_graph,
 )
 from eager.script.lexer import LexToken, ScreenplayLexer, TokenKind, lex
 from eager.script.parser import (
@@ -113,6 +116,7 @@ __all__ = [
     "EmitHook",
     "EmitNarration",
     "EvalSet",
+    "ExprError",
     "HookArgs",
     "IfBlockNode",
     "IfBranch",
@@ -163,10 +167,12 @@ __all__ = [
     "VmInstruction",
     "__version__",
     "build_ast_tree",
+    "compile_expr",
     "compile_scene_ir",
     "discover_includes",
     "iter_ast_includes",
     "lex",
+    "load_graph_with_cache",
     "parse",
     "parse_file",
     "parse_graph",
@@ -176,5 +182,6 @@ __all__ = [
     "resolve_includes",
     "slugify",
     "to_graph",
+    "try_load_cached_graph",
     "validate",
 ]

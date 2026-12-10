@@ -1,4 +1,4 @@
-"""Asset validation and consistency linter for Eager screenplays."""
+"""Asset catalog, resolution, and validation for Eager screenplays."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from enum import Enum
 from pathlib import Path
 
 __all__ = [  # noqa: RUF022
+    "AUDIO_CHANNEL_ALIASES",
     "AUDIO_EXTENSIONS",
     "AssetCatalog",
     "AssetInventory",
@@ -16,6 +17,7 @@ __all__ = [  # noqa: RUF022
     "AssetReference",
     "IMAGE_EXTENSIONS",
     "VIDEO_EXTENSIONS",
+    "normalize_audio_channel",
     "normalize_background_id",
     "resolve_candidate_paths",
     "resolve_visual_asset_candidates",
@@ -42,12 +44,13 @@ def normalize_background_id(asset_id: str) -> str:
 
 
 class AssetKind(str, Enum):
-    BACKGROUND, CHARACTER, AUDIO, VOICE, IMAGE = (
+    BACKGROUND, CHARACTER, AUDIO, VOICE, IMAGE, VIDEO = (
         "background",
         "character",
         "audio",
         "voice",
         "image",
+        "video",
     )
 
 
@@ -122,11 +125,13 @@ def resolve_candidate_paths(
                 ref.identifier.split("/")[1] if "/" in ref.identifier else "default"
             )
             cfg = configs.get(cid, {})
-            cands.extend(
-                _candidate_paths_for_character_layer(
-                    cid, cfg.get(expr, expr) if expr else "default", cfg
-                )
+            # Expression aliases are case-insensitive: @character alice
+            # Happy=joyful must resolve an emotion written as "happy".
+            expr_norm = expr.strip().lower() if expr else "default"
+            alias_layer = next(
+                (v for k, v in cfg.items() if k.strip().lower() == expr_norm), expr_norm
             )
+            cands.extend(_candidate_paths_for_character_layer(cid, alias_layer, cfg))
     elif ref.kind == AssetKind.AUDIO:
         track, chan = ref.identifier, ref.channel or "audio"
         for ext in AUDIO_EXTENSIONS:
@@ -151,7 +156,33 @@ def resolve_candidate_paths(
     elif ref.kind == AssetKind.IMAGE:
         for ext in IMAGE_EXTENSIONS:
             cands.extend((f"{ref.identifier}{ext}", f"images/{ref.identifier}{ext}"))
-    return list(dict.fromkeys(cands))
+    elif ref.kind == AssetKind.VIDEO:
+        for ext in VIDEO_EXTENSIONS:
+            cands.extend(
+                (
+                    f"{ref.identifier}{ext}",
+                    f"video/{ref.identifier}{ext}",
+                    f"videos/{ref.identifier}{ext}",
+                    f"movies/{ref.identifier}{ext}",
+                )
+            )
+    deduped = list(dict.fromkeys(cands))
+    if ref.kind in (AssetKind.BACKGROUND, AssetKind.CHARACTER, AssetKind.IMAGE):
+        # Oversample variants: a plain reference ("classroom") must also find
+        # a shipped HiDPI file ("classroom@2x.png") — previously the explicit
+        # suffix was required in the .es reference. Plain candidates keep
+        # priority; @2x/@3x/@4x variants (suffix before extension) follow.
+        oversampled: list[str] = []
+        for cand in deduped:
+            for ext in IMAGE_EXTENSIONS:
+                if ext and cand.lower().endswith(ext):
+                    stem = cand[: -len(ext)]
+                    oversampled.extend(f"{stem}@{n}x{ext}" for n in (2, 3, 4))
+                    break
+            else:
+                oversampled.extend(f"{cand}@{n}x" for n in (2, 3, 4))
+        deduped = list(dict.fromkeys([*deduped, *oversampled]))
+    return deduped
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,6 +275,11 @@ class AssetCatalog:
         if self._inventory is not None:
             return self._inventory
         self._ensure_index()
+        self._inventory = self._build_inventory()
+        return self._inventory
+
+    def _build_inventory(self) -> AssetInventory:
+        """Build an inventory from the cached raw-file map (no filesystem access)."""
         raw = self._raw_files or {}
         img_exts = set(IMAGE_EXTENSIONS) - {""}
         aud_exts = set(AUDIO_EXTENSIONS) - {""}
@@ -302,6 +338,89 @@ class AssetCatalog:
             file_paths=file_paths,
         )
         return self._inventory
+
+    def invalidate_paths(self, paths: Iterable[Path]) -> bool:
+        """Incrementally refresh cached entries for *paths* without rescanning the tree.
+
+        Each path that exists on disk is added/updated in the cached
+        ``_index``/_raw_files maps; each missing path is removed from them.
+        When an inventory is already cached it is rebuilt from the updated
+        in-memory raw map only — this method never walks the filesystem.
+
+        Returns ``True`` when the cache was updated in place. Returns
+        ``False`` (without mutating the cache) when the caller must fall
+        back to a full :meth:`scan`: no ``asset_dir`` is set, no cache has
+        been populated yet, or a passed path is a directory / denotes a
+        deleted directory (directory-structure change). Paths outside
+        ``asset_dir`` are ignored.
+        """
+        return self._apply_path_updates(paths, force_remove=False)
+
+    def remove_paths(self, paths: Iterable[Path]) -> bool:
+        """Incrementally drop *paths* from the cached index/inventory.
+
+        Like :meth:`invalidate_paths`, but removal is forced regardless of
+        whether the file still exists on disk. A directory path drops every
+        cached entry beneath it. Returns ``False`` only when there is no
+        populated cache to update (see :meth:`invalidate_paths`).
+        """
+        return self._apply_path_updates(paths, force_remove=True)
+
+    def _apply_path_updates(self, paths: Iterable[Path], *, force_remove: bool) -> bool:
+        if self.asset_dir is None or self._index is None or self._raw_files is None:
+            return False
+        base = self.asset_dir
+        raw = self._raw_files
+        resolved = [Path(p).resolve() for p in paths]
+        # Pre-check: a directory (or a deleted directory, recognisable as a
+        # prefix of cached raw keys) is a structure change — signal rescan
+        # before mutating anything, unless removal was forced.
+        if not force_remove:
+            for rp in resolved:
+                if not rp.is_relative_to(base):
+                    continue
+                rel = rp.relative_to(base).as_posix()
+                if rp.is_dir():
+                    return False
+                if not rp.is_file() and any(k.startswith(rel + "/") for k in raw):
+                    return False
+        for rp in resolved:
+            if not rp.is_relative_to(base):
+                continue
+            rel = rp.relative_to(base).as_posix()
+            if force_remove:
+                doomed = [k for k in raw if k == rel or k.startswith(rel + "/")]
+                for key in doomed:
+                    self._drop_cached(key)
+                continue
+            if rp.name.startswith(".") or not rp.is_file():
+                self._drop_cached(rel)
+                continue
+            raw[rel] = rp
+            self._index[rel] = rp
+            self._index.setdefault(rel.lower(), rp)
+        if self._inventory is not None:
+            self._inventory = self._build_inventory()
+        return True
+
+    def _drop_cached(self, rel: str) -> None:
+        """Remove one relative path from the cached raw/index maps."""
+        if self._raw_files is None or self._index is None:
+            return
+        removed = self._raw_files.pop(rel, None)
+        indexed = self._index.pop(rel, None)
+        removed = removed if removed is not None else indexed
+        if removed is None:
+            return
+        lower = rel.lower()
+        current = self._index.get(lower)
+        if current is not None and current.resolve() == removed.resolve():
+            self._index.pop(lower, None)
+            # Restore a case-variant twin, if one is still cached.
+            for other_rel, other_path in self._raw_files.items():
+                if other_rel.lower() == lower:
+                    self._index.setdefault(lower, other_path)
+                    break
 
     def resolve_candidates(
         self,

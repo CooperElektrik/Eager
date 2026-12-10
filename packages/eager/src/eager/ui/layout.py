@@ -160,14 +160,20 @@ def _reconcile_children(old_children: list[UINode], new_children: list[UINode]) 
     return result
 
 
+def _refresh_callbacks_recursive(old: UINode, new: UINode) -> None:
+    if type(old) is not type(new):
+        return
+    old._refresh_callbacks_from(new)
+    for oc, nc in zip(old.children, new.children):
+        _refresh_callbacks_recursive(oc, nc)
+
+
 def reconcile_subtree(old: UINode | None, new: UINode) -> UINode:
     """Reuse unchanged ``UINode`` subtrees from *old* by value equality (``==``)."""
     if old is None or type(old) is not type(new):
         return new
     if old == new:
-        old._refresh_callbacks_from(new)
-        for oc, nc in zip(old.children, new.children):
-            oc._refresh_callbacks_from(nc)
+        _refresh_callbacks_recursive(old, new)
         return old
     if old._attrs_key() == new._attrs_key() and old.children and new.children:
         reconciled = _reconcile_children(old.children, new.children)
@@ -184,7 +190,8 @@ def reconcile_subtree(old: UINode | None, new: UINode) -> UINode:
 class UINode:
     """Base node in the composable UI layout tree."""
 
-    __hash__ = None  # type: ignore[assignment]
+    def __hash__(self) -> int:
+        raise TypeError(f"unhashable type: {type(self).__name__!r}")
 
     def __init__(
         self,

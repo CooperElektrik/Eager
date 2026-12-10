@@ -11,10 +11,10 @@ invoking ``dpkg-deb --build --root-owner-group``.
 from __future__ import annotations
 
 import argparse
-import email.utils
 import gzip
 import hashlib
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -23,6 +23,59 @@ from pathlib import Path
 
 DEBIAN_ROOT = Path(__file__).resolve().parent
 REPO_ROOT = DEBIAN_ROOT.parents[1]
+
+_MACHINE_ARCH_MAP = {
+    "x86_64": "amd64",
+    "amd64": "amd64",
+    "aarch64": "arm64",
+    "arm64": "arm64",
+    "armv7l": "armhf",
+    "armhf": "armhf",
+    "armv6l": "armhf",
+    "i386": "i386",
+    "i486": "i386",
+    "i586": "i386",
+    "i686": "i386",
+    "ppc64le": "ppc64el",
+    "ppc64el": "ppc64el",
+    "s390x": "s390x",
+    "riscv64": "riscv64",
+}
+
+
+def _detect_architecture() -> str:
+    """Return the Debian architecture for this host.
+
+    Prefers ``dpkg --print-architecture``; falls back to mapping
+    ``platform.machine()`` (e.g. ``x86_64`` -> ``amd64``).
+    """
+    try:
+        proc = subprocess.run(
+            ["dpkg", "--print-architecture"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        arch = proc.stdout.strip()
+        if proc.returncode == 0 and arch:
+            return arch
+    except OSError:
+        pass
+    machine = platform.machine().strip().lower()
+    return _MACHINE_ARCH_MAP.get(machine, machine or "amd64")
+
+
+def _detect_version(fallback: str) -> str:
+    """Return ``eager.__version__`` if importable, else *fallback*."""
+    try:
+        import eager
+
+        version = str(getattr(eager, "__version__", "")).strip()
+        if version:
+            return version
+    except Exception:  # noqa: BLE001, S110
+        pass
+    return fallback
 
 
 def _parse_control_fields(control_text: str) -> dict[str, str]:
@@ -84,11 +137,28 @@ def _write_md5sums(staging_dir: Path) -> Path:
     return md5sums_path
 
 
+def _changelog_date() -> str:
+    """Deterministic changelog date for reproducible builds.
+
+    Uses ``SOURCE_DATE_EPOCH`` when set (reproducible-builds convention),
+    else the fixed epoch 1767225600. ``formatdate(..., usegmt=False)``
+    always renders UTC (``-0000``) regardless of local timezone.
+    """
+    from email.utils import formatdate
+
+    raw = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
+    try:
+        epoch = int(raw) if raw else 1767225600
+    except ValueError:
+        epoch = 1767225600
+    return formatdate(epoch, usegmt=False)
+
+
 def _write_changelog_gz(staging_dir: Path, *, package: str, version: str, maintainer: str) -> Path:
     """Write a minimal Debian changelog compressed with deterministic gzip -9n."""
     doc_dir = staging_dir / "usr" / "share" / "doc" / package
     doc_dir.mkdir(parents=True, exist_ok=True)
-    rfc_date = email.utils.formatdate(1767225600, usegmt=False)
+    rfc_date = _changelog_date()
     changelog_txt = (
         f"{package} ({version}-1) unstable; urgency=medium\n\n"
         f"  * Standalone PyInstaller onedir release.\n\n"
@@ -121,6 +191,21 @@ def stage_debian_tree(app_dir: Path, staging_dir: Path, *, debian_root: Path = D
     wrapper.write_text('#!/bin/sh\nexec /opt/eager/eager "$@"\n', encoding="utf-8")
     wrapper.chmod(0o755)
 
+    # 2b. Desktop launcher: opens %f when a .es file is clicked, and falls
+    # back to the shipped demo when launched bare from a menu (no file).
+    # Kept separate from /usr/bin/eager so terminal `eager run` semantics
+    # (default target ".") are unchanged.
+    launcher = usr_bin / "eager-desktop"
+    launcher.write_text(
+        "#!/bin/sh\n"
+        'if [ "$#" -eq 0 ]; then\n'
+        "  exec /usr/bin/eager run /opt/eager/examples/demo_story.es\n"
+        "fi\n"
+        'exec /usr/bin/eager run "$@"\n',
+        encoding="utf-8",
+    )
+    launcher.chmod(0o755)
+
     # 3. Copy static /usr assets (desktop, mime XML, icons, copyright, lintian overrides)
     usr_src = debian_root / "usr"
     if usr_src.is_dir():
@@ -133,7 +218,8 @@ def stage_debian_tree(app_dir: Path, staging_dir: Path, *, debian_root: Path = D
     raw_control = control_src.read_text(encoding="utf-8")
     fields = _parse_control_fields(raw_control)
     pkg_name = fields.get("Package", "eager")
-    pkg_version = fields.get("Version", "0.9.0")
+    pkg_version = _detect_version(fields.get("Version", "0.9.0"))
+    pkg_arch = _detect_architecture()
     maintainer = fields.get("Maintainer", "CooperElektrik <cooperelektrik@users.noreply.github.com>")
 
     _write_changelog_gz(
@@ -153,6 +239,27 @@ def stage_debian_tree(app_dir: Path, staging_dir: Path, *, debian_root: Path = D
     # 5. Compute Installed-Size and normalize permissions + md5sums
     installed_kib = _compute_installed_size_kib(staging_dir)
     cleaned_control = re.sub(r"^Installed-Size:.*\n?", "", raw_control, flags=re.MULTILINE)
+    # Rewrite Version (from eager.__version__, falling back to the static
+    # control value) and Architecture (host Debian arch) instead of keeping
+    # whatever hardcoded values were in the source control file.
+    cleaned_control, _n_version = re.subn(
+        r"^Version:.*$",
+        lambda _m: f"Version: {pkg_version}",
+        cleaned_control,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if _n_version == 0:
+        cleaned_control = f"Version: {pkg_version}\n" + cleaned_control
+    cleaned_control, _n_arch = re.subn(
+        r"^Architecture:.*$",
+        lambda _m: f"Architecture: {pkg_arch}",
+        cleaned_control,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if _n_arch == 0:
+        cleaned_control += f"Architecture: {pkg_arch}\n"
     if not cleaned_control.endswith("\n"):
         cleaned_control += "\n"
     if "Description:" in cleaned_control:
@@ -179,11 +286,13 @@ def build_deb(
     """Stage the package tree and invoke ``dpkg-deb --build --root-owner-group``."""
     dpkg_deb = shutil.which("dpkg-deb")
     if dpkg_deb is None:
+        # Building a .deb was explicitly requested by calling build_deb();
+        # silently skipping would report success without a package.
         print(
-            "warning: 'dpkg-deb' not found on PATH; skipping .deb packaging",
+            "error: 'dpkg-deb' not found on PATH; cannot build .deb package",
             file=sys.stderr,
         )
-        return None
+        raise SystemExit(1)
 
     staging = output_dir.parent / f".{output_dir.name}-deb-staging"
     output_dir.parent.mkdir(parents=True, exist_ok=True)

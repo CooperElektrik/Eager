@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Any
 
 from eager.core.layout import scale_font_size
 from eager.core.text import (
-    _WRAP_CACHE,
     TextAnchor,
     get_wrapped_lines,
     measure_text_advance,
@@ -25,7 +24,6 @@ if TYPE_CHECKING:
     from eager.core.state import UIState
 
 __all__ = [
-    "_WRAP_CACHE",
     "ChoiceMenu",
     "ChoiceMenuStyle",
     "DialogueBox",
@@ -35,6 +33,7 @@ __all__ = [
     "TextAnchor",
     "TextboxStyle",
     "UIOverlay",
+    "ViewportBox",
     "get_wrapped_lines",
     "wrap_text",
 ]
@@ -146,7 +145,7 @@ class DialogueBoxLayout:
         return bx <= x <= bx + bw and by <= y <= by + bh
 
 
-class _ViewportBox:
+class ViewportBox:
     """Mixin providing viewport dimensions, optional bounds, and content_rect."""
 
     def __init__(self, width: int = 1280, height: int = 720) -> None:
@@ -168,7 +167,11 @@ class _ViewportBox:
         )
 
 
-class DialogueBox(_ViewportBox):
+# Backwards-compatible private alias for existing importers.
+_ViewportBox = ViewportBox
+
+
+class DialogueBox(ViewportBox):
     """Bottom-docked dialogue textbox with a speaker nameplate and advance cue."""
 
     def __init__(
@@ -406,7 +409,7 @@ class ChoiceMenuStyle:
         return float(min(self.button_width, int(viewport_width * self.button_width_ratio)))
 
 
-class ChoiceMenu(_ViewportBox):
+class ChoiceMenu(ViewportBox):
     """Vertically stacked, centre-aligned branch-selection buttons."""
 
     def __init__(
@@ -532,7 +535,7 @@ class ChoiceMenu(_ViewportBox):
             )
 
 
-class EndNotice(_ViewportBox):
+class EndNotice(ViewportBox):
     """Bottom banner announcing that the story has concluded."""
 
     DEFAULT_MESSAGE = "Story Concluded — Click or Press Enter to Return to Title"
@@ -588,7 +591,7 @@ class EndNotice(_ViewportBox):
         )
 
 
-class QuickMenu(_ViewportBox):
+class QuickMenu(ViewportBox):
     """Bottom quick-access toolbar (Log, Skip, Auto, Save, Load, Q.Save, Q.Load, Prefs)."""
 
     ACTIONS = (
@@ -667,6 +670,9 @@ class UIOverlay:
     end_notice: EndNotice = field(init=False)
     quick_menu: QuickMenu = field(init=False)
     _is_finished: bool = field(init=False, default=False)
+    # Last draw's show_quick_menu; defaults to visible so sync-only callers
+    # (which never draw) keep the pre-C7 hit-test behaviour.
+    _quick_menu_visible: bool = field(init=False, default=True)
     _bounds: Rect | None = field(init=False, default=None)
     _anim_time: float = field(init=False, default=0.0)
     _last_dialogue_sync: tuple[Any, ...] | None = field(init=False, default=None, repr=False)
@@ -791,6 +797,8 @@ class UIOverlay:
         self.sync(ui_state, choice_prompt, is_read=is_read)
         finished = ui_state.is_finished if is_finished is None else is_finished
         self._is_finished = bool(finished)
+        # Gate quick-menu hit-testing on what the last draw actually showed.
+        self._quick_menu_visible = bool(show_quick_menu)
 
         if not finished and self.dialogue_box.text:
             self.dialogue_box.draw(backend)
@@ -918,7 +926,12 @@ class UIOverlay:
     def hit_test_quick_action(self, x: float, y: float) -> str | None:
         return (
             None
-            if (self._is_finished or self.choice_menu.options or not self.dialogue_box.text)
+            if (
+                self._is_finished
+                or self.choice_menu.options
+                or not self.dialogue_box.text
+                or not self._quick_menu_visible
+            )
             else self.quick_menu.hit_test(x, y)
         )
 

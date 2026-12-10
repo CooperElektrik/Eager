@@ -24,7 +24,7 @@ from eager.script.ir import (
 )
 from eager.stage.compositor import StageCompositor
 from eager.stage.controllers import (
-    _SPEAKER_DIM_TINT,
+    SPEAKER_DIM_TINT,
     AudioController,
     DialogueController,
     EventDispatcherLike,
@@ -32,6 +32,7 @@ from eager.stage.controllers import (
 )
 
 logger = logging.getLogger(__name__)
+# CharacterConfig is re-exported here as a deliberate package facade (stage/__init__ does the same).
 __all__ = ["CharacterConfig", "StageDirector"]
 
 
@@ -51,7 +52,7 @@ class StageDirector:
         skip_mode_cb: Callable[[], bool] | None = None,
         get_text_speed: Callable[[], float] | None = None,
         dim_inactive_speakers: bool = True,
-        dim_color: Color = _SPEAKER_DIM_TINT,
+        dim_color: Color = SPEAKER_DIM_TINT,
         dim_duration: float = 0.15,
         on_preload: Callable[[str], Any] | None = None,
         recent_asset_limit: int = 32,
@@ -141,13 +142,13 @@ class StageDirector:
                     or (cfg.default_expression if cfg else "default")
                 )
             )
-            expr = (cfg.expressions.get(raw_expr, raw_expr) if cfg else raw_expr).strip().lower()
+            expr = cfg.resolve_expression(raw_expr) if cfg else raw_expr.strip().lower()
             prefix = cfg.asset_prefix if cfg and cfg.asset_prefix else cid
             out.append(f"{prefix}/{expr}")
         elif hook_name == "expr" and len(pos) >= 2:
             cid, cfg = self.stage_ctrl.resolve_char(pos[0])
             raw_expr = pos[1]
-            expr = (cfg.expressions.get(raw_expr, raw_expr) if cfg else raw_expr).strip().lower()
+            expr = cfg.resolve_expression(raw_expr) if cfg else raw_expr.strip().lower()
             prefix = cfg.asset_prefix if cfg and cfg.asset_prefix else cid
             out.append(f"{prefix}/{expr}")
         elif hook_name == "image" and len(pos) >= 2:
@@ -207,8 +208,20 @@ class StageDirector:
         out: list[str] = []
         if checkpoints is None:
             return out
-        hist = getattr(checkpoints, "_history", ())
-        redo = getattr(checkpoints, "_redo", ())
+
+        def _entries(public_name: str, private_name: str) -> Any:
+            raw = getattr(checkpoints, public_name, None)
+            if callable(raw):
+                try:
+                    return raw()
+                except Exception:  # noqa: BLE001 - fall back to the private store
+                    return getattr(checkpoints, private_name, ())
+            if raw is not None:
+                return raw
+            return getattr(checkpoints, private_name, ())
+
+        hist = _entries("history_entries", "_history") or ()
+        redo = _entries("redo_entries", "_redo") or ()
         for cp in (*list(hist)[-max_each:], *list(redo)[-max_each:]):
             visual = getattr(cp, "visual", None)
             if not isinstance(visual, dict):

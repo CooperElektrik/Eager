@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import inspect
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, Protocol
 
 from eager.core.audio import AudioMixer
+from eager.core.events import (
+    DialogueEvent,
+    NarrationEvent,
+    SceneEnterEvent,
+    StoryEndEvent,
+)
 from eager.core.saves import Checkpoint, SaveManager
 from eager.core.state import CheckpointHistory, StorySnapshot
+from eager.core.types import resolve_character_id
 from eager.vm.runtime import StoryRuntimeError
 
 logger = logging.getLogger(__name__)
@@ -32,6 +39,7 @@ class SaveSessionHost(Protocol):
     renderer: Any
     _last_renderer: Any
     _playtime: float
+    _last_event: Any
     is_finished: bool
     mode: str
 
@@ -176,6 +184,138 @@ class SaveController:
                 h.vm.beat_index,
                 checkpoints=h.checkpoints,
             )
+        # I19: re-sync the overlay immediately so hit-testing in the window
+        # between restore and next draw does not use stale choice/dialogue.
+        overlay = getattr(h, "overlay", None)
+        if overlay is not None and hasattr(overlay, "sync"):
+            overlay.sync(h.dialogue.ui_state, h.dialogue.active_choice_prompt)
+        # Checkpoints do not serialize the host's last event, so re-derive it
+        # from the restored state. Without this a fresh session loading a
+        # slot looks unstarted (``has_started`` is False, so quitting skips
+        # the autosave) and a roll-forward can report the pre-rollback event.
+        h._last_event = self._restored_last_event()
+
+    def _restored_last_event(self) -> Any:
+        """Reconstruct a meaningful last event from the just-restored state.
+
+        Priority: active choice/text-input prompt, then story end, then the
+        restored dialogue/narration text; otherwise a scene-enter sentinel
+        for the restored scene (or a story-end sentinel when there is no
+        scene), so ``has_started`` is true after any successful restore.
+        This is derived state only -- the save/checkpoint schema is unchanged.
+        """
+        h = self.host
+        dialogue = h.dialogue
+        prompt = getattr(dialogue, "active_choice_prompt", None)
+        if prompt is not None:
+            return prompt
+        text_input = getattr(dialogue, "active_text_input", None)
+        if text_input is not None:
+            return text_input
+        scene_id = getattr(h.vm, "current_scene_id", None)
+        if getattr(h, "is_finished", False) or getattr(h.vm, "is_ended", False):
+            return StoryEndEvent(scene_id=scene_id, reason="restored")
+        ui_state = getattr(dialogue, "ui_state", None)
+        text = getattr(ui_state, "text", "") or ""
+        if text:
+            instr = self._restored_text_instruction(text)
+            raw_line = getattr(instr, "source_line", 0) if instr is not None else 0
+            line_number = (
+                raw_line if isinstance(raw_line, int) and not isinstance(raw_line, bool) else 0
+            )
+            speaker = getattr(ui_state, "speaker", None)
+            if speaker:
+                voice = getattr(instr, "voice", None) if instr is not None else None
+                character_id = self._restored_character_id(instr)
+                return DialogueEvent(
+                    speaker=speaker,
+                    text=text,
+                    voice=voice if isinstance(voice, str) or voice is None else None,
+                    emotion=getattr(ui_state, "emotion", None),
+                    line_number=line_number,
+                    character_id=character_id,
+                )
+            return NarrationEvent(text=text, line_number=line_number)
+        if scene_id is not None:
+            graph = getattr(h.vm, "graph", None)
+            nodes = getattr(graph, "nodes", None)
+            node = nodes.get(scene_id) if isinstance(nodes, Mapping) else None
+            raw_line = getattr(node, "line_number", 0) if node is not None else 0
+            line_number = (
+                raw_line if isinstance(raw_line, int) and not isinstance(raw_line, bool) else 0
+            )
+            return SceneEnterEvent(
+                scene_id=scene_id,
+                display_name=str(getattr(node, "display_name", scene_id) or scene_id),
+                line_number=line_number,
+            )
+        return StoryEndEvent(scene_id=None, reason="restored")
+
+    def _restored_text_instruction(self, text: str) -> Any | None:
+        """Find the scene instruction whose (interpolated) text was restored.
+
+        Mirrors the VM's UI-text beat recovery: prefer the match closest
+        to the restored beat. Returns ``None`` for stub hosts or when the
+        restored text (e.g. an append-merged box) matches no instruction.
+        """
+        h = self.host
+        scene_id = getattr(h.vm, "current_scene_id", None)
+        if scene_id is None:
+            return None
+        graph = getattr(h.vm, "graph", None)
+        nodes = getattr(graph, "nodes", None)
+        node = nodes.get(scene_id) if isinstance(nodes, Mapping) else None
+        instructions = getattr(node, "instructions", None)
+        if not isinstance(instructions, (list, tuple)):
+            return None
+        raw_beat = getattr(h.vm, "beat_index", 0)
+        beat = raw_beat if isinstance(raw_beat, int) and not isinstance(raw_beat, bool) else 0
+        interpolate = getattr(h.vm, "interpolate", None)
+        best: Any | None = None
+        best_distance: int | None = None
+        for idx, instr in enumerate(instructions):
+            raw_text = getattr(instr, "text", None)
+            if not isinstance(raw_text, str):
+                continue
+            matched = raw_text == text
+            if not matched and callable(interpolate):
+                try:
+                    matched = interpolate(raw_text) == text
+                except Exception:  # noqa: BLE001 - fall back to no match
+                    matched = False
+            if not matched:
+                continue
+            distance = abs(idx - (beat - 1))
+            if best_distance is None or distance < best_distance:
+                best, best_distance = instr, distance
+        return best
+
+    def _restored_character_id(self, instr: Any | None) -> str | None:
+        """Recover the character id for a matched dialogue instruction, if any."""
+        if instr is None:
+            return None
+        raw_speaker = getattr(instr, "speaker", None)
+        if not isinstance(raw_speaker, str) or not raw_speaker.strip():
+            return None
+        interpolate = getattr(self.host.vm, "interpolate", None)
+        speaker = raw_speaker
+        if callable(interpolate):
+            try:
+                interpolated = interpolate(raw_speaker)
+            except Exception:  # noqa: BLE001 - keep the raw speaker
+                interpolated = raw_speaker
+            speaker = interpolated
+        if not isinstance(speaker, str):
+            return None
+        characters = getattr(getattr(self.host.vm, "graph", None), "characters", None)
+        if isinstance(characters, dict):
+            try:
+                resolved = resolve_character_id(speaker, characters)
+            except Exception:  # noqa: BLE001 - fall back to the raw name
+                resolved = None
+            if resolved:
+                return resolved
+        return speaker.strip().lower() or None
 
     def save_metadata(self) -> dict[str, Any]:
         h = self.host
@@ -318,7 +458,10 @@ class SaveController:
 
     def rollback_to_backlog_index(self, entry_index: int) -> bool:
         h = self.host
-        target_idx = h.checkpoints.find_index_for_backlog_len(entry_index + 1)
+        # entry_index is an absolute backlog cursor position (HistoryScreen
+        # passes cursor - len(visible) + idx); match on the checkpoint's
+        # effective cursor, not the capped backlog_len.
+        target_idx = h.checkpoints.find_index_for_effective_cursor(entry_index + 1)
         if target_idx is None:
             return False
         steps = h.checkpoints.depth - 1 - target_idx

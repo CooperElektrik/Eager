@@ -41,6 +41,46 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SPEC_FILE = REPO_ROOT / "packaging" / "eager.spec"
 FONT_EXTENSIONS = (".ttf", ".otf", ".ttc", ".woff", ".woff2")
+# Written into every successful export dir; its presence marks a directory as
+# a previous build_export output that is safe to replace on rebuild.
+EXPORT_MARKER = ".eager-export"
+EXPORT_MARKER_TEXT = "Eager export directory created by packaging/build_export.py; safe to rebuild.\n"
+
+
+def _check_output_removable(output: Path, *, force: bool = False) -> None:
+    """Refuse to let a rebuild delete a non-empty, unmarked ``--output`` dir.
+
+    Deletion is allowed only when the directory does not exist, is empty,
+    contains the ``.eager-export`` marker written by a previous successful
+    build, or ``force`` (``--force``) was given.
+    """
+    if force or not output.exists():
+        return
+    if output.is_file() or output.is_symlink():
+        print(
+            f"error: --output {output} exists and is not a directory; "
+            "refusing to replace it (pass --force to override).",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+    try:
+        entries = list(output.iterdir())
+    except OSError as exc:
+        print(
+            f"error: --output {output} cannot be inspected ({exc}); refusing to build.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from exc
+    if not entries or (output / EXPORT_MARKER).is_file():
+        return
+    print(
+        f"error: --output {output} is a non-empty directory without the "
+        f"{EXPORT_MARKER!r} marker of a previous Eager export; refusing to "
+        "delete it. Point --output at an empty/new directory, or pass "
+        "--force to replace its contents.",
+        file=sys.stderr,
+    )
+    raise SystemExit(1)
 
 
 def _ensure_eager_on_sys_path() -> None:
@@ -203,12 +243,37 @@ def compile_script_ir_cache(es_path: Path, *, out_path: Path | None = None) -> P
     items = parse_file(resolved)
     graph = to_graph(items)
 
+    def _serialize_value(value: Any) -> Any:
+        # Recursive type-tagged serialization: nested dataclasses (choice
+        # bodies, @if branches/bodies) keep their op tags so the loader can
+        # reconstruct them faithfully (dataclasses.asdict drops the tags).
+        if dataclasses.is_dataclass(value) and not isinstance(value, type):
+            return {
+                "op": type(value).__name__,
+                **{
+                    f.name: _serialize_value(getattr(value, f.name))
+                    for f in dataclasses.fields(value)
+                },
+            }
+        if isinstance(value, (list, tuple)):
+            return [_serialize_value(v) for v in value]
+        if isinstance(value, dict):
+            return {str(k): _serialize_value(v) for k, v in value.items()}
+        return value
+
+    def _serialize_item(item: Any) -> dict[str, Any] | Any:
+        if dataclasses.is_dataclass(item) and not isinstance(item, type):
+            return _serialize_value(item)
+        return {"op": type(item).__name__, "value": item}
+
     payload: dict[str, Any] = {
         "format_version": 1,
         "source": resolved.name,
         "source_sha256": source_sha256,
         "entry": graph.entry,
         "characters": graph.characters,
+        "defaults": [_serialize_item(item) for item in graph.defaults],
+        "preamble": [_serialize_item(item) for item in graph.preamble],
         "nodes": {
             nid: {
                 "id": node.id,
@@ -217,6 +282,7 @@ def compile_script_ir_cache(es_path: Path, *, out_path: Path | None = None) -> P
                 "is_anonymous": node.is_anonymous,
                 "speakers": list(node.speakers),
                 "hooks": list(node.hooks),
+                "body": [_serialize_item(item) for item in node.body],
                 "instructions": [
                     {"op": type(instr).__name__, **dataclasses.asdict(instr)}
                     for instr in node.instructions
@@ -228,7 +294,7 @@ def compile_script_ir_cache(es_path: Path, *, out_path: Path | None = None) -> P
             {
                 "source": edge.source,
                 "target": edge.target,
-                "kind": edge.kind.value if hasattr(edge.kind, "value") else str(edge.kind),
+                "kind": getattr(edge.kind, "value", edge.kind),
                 "label": edge.label,
                 "line_number": edge.line_number,
                 "condition": edge.condition,
@@ -282,17 +348,44 @@ def build_pyinstaller(
     onefile: bool = False,
     precompile_ir: bool = True,
     font_dirs: Sequence[Path] = (),
+    force: bool = False,
 ) -> Path:
     """Run PyInstaller and return the path to the built app directory."""
-    _ensure_pyinstaller()
-
     dist_dir = REPO_ROOT / "dist"
     build_dir = REPO_ROOT / "build"
+    bundle_dir = dist_dir / "eager"
 
-    # Clean previous outputs for a deterministic build.
-    for d in (dist_dir, build_dir):
-        if d.exists():
-            shutil.rmtree(d)
+    # Guard BEFORE any deletion: --output must not resolve to the PyInstaller
+    # bundle dir (dist/eager), dist/, build/, or the repo root, otherwise the
+    # scoped cleanup / output replacement below could delete the bundle (or
+    # far more) before/without a successful build.
+    resolved_output = output.resolve()
+    resolved_bundle = bundle_dir.resolve()
+    if (
+        resolved_output in {dist_dir.resolve(), build_dir.resolve(), REPO_ROOT.resolve()}
+        or resolved_output == resolved_bundle
+        or resolved_output.is_relative_to(resolved_bundle)
+    ):
+        print(
+            f"error: --output {output} resolves to {resolved_output}, which overlaps "
+            f"the PyInstaller bundle/work directories under {REPO_ROOT}; refusing to build.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+
+    # Guard BEFORE any deletion/build: a non-empty --output that is not a
+    # previous export (no marker) must never be rmtree'd away.
+    _check_output_removable(resolved_output, force=force)
+
+    _ensure_pyinstaller()
+
+    # Clean only the PyInstaller-owned bundle dir and the dedicated build/
+    # workpath. PyInstaller's --clean (below) handles its own caches; never
+    # wipe the whole dist/ tree (it may hold other exports/installers).
+    if bundle_dir.exists():
+        shutil.rmtree(bundle_dir)
+    if build_dir.exists():
+        shutil.rmtree(build_dir)
 
     env = os.environ.copy()
     env["EAGER_PYINSTALLER_MODE"] = "onefile" if onefile else "onedir"
@@ -393,6 +486,10 @@ def build_pyinstaller(
         if compiled_ir:
             print(f"Pre-compiled {len(compiled_ir)} screenplay IR cache file(s)")
 
+    # Mark the finished export so a later rebuild may safely replace it
+    # (see _check_output_removable).
+    (output / EXPORT_MARKER).write_text(EXPORT_MARKER_TEXT, encoding="utf-8")
+
     print(f"\nBuilt {platform} export at: {output}")
     return output
 
@@ -409,11 +506,14 @@ def package_windows(app_dir: Path, output: Path) -> None:
 
     iscc = shutil.which("iscc")
     if iscc is None:
+        # This step was explicitly requested (called for a windows build);
+        # silently skipping would report success without an installer.
         print(
-            "warning: 'iscc' (Inno Setup compiler) not found on PATH; skipping installer",
+            "error: 'iscc' (Inno Setup compiler) not found on PATH; "
+            "cannot build the Windows installer",
             file=sys.stderr,
         )
-        return
+        raise SystemExit(1)
 
     output.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
@@ -483,21 +583,38 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help="Additional bundled font directory to prioritize ahead of system fonts.",
     )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Replace a non-empty --output directory even if it has no "
+        ".eager-export marker from a previous build.",
+    )
     args = parser.parse_args(argv)
 
-    # Detect platform
+    # Detect platform. Builds are host-only: PyInstaller produces binaries
+    # for the host platform, so an explicit --platform that does not match
+    # sys.platform is an error (before any build/packaging work).
+    if sys.platform.startswith("win"):
+        host_platform = "windows"
+    elif sys.platform.startswith("linux"):
+        host_platform = "debian"
+    else:
+        host_platform = sys.platform
+
     if args.platform == "auto":
-        if sys.platform.startswith("win"):
-            platform = "windows"
-        elif sys.platform.startswith("linux"):
-            platform = "debian"
-        else:
-            platform = sys.platform
-            print(
-                f"warning: auto-detected platform '{platform}'; building generic export"
-            )
+        platform = host_platform
+        if platform not in ("windows", "debian"):
+            print(f"warning: auto-detected platform '{platform}'; building generic export")
     else:
         platform = args.platform
+        if platform != host_platform:
+            print(
+                f"error: --platform {platform} does not match host platform "
+                f"{host_platform} (sys.platform={sys.platform!r}); "
+                "Eager exports are host-only builds, refusing to continue.",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
 
     output = args.output or (REPO_ROOT / "dist" / platform)
 
@@ -509,6 +626,7 @@ def main(argv: list[str] | None = None) -> int:
         onefile=args.onefile,
         precompile_ir=not args.no_precompile_ir,
         font_dirs=args.font_dir,
+        force=args.force,
     )
 
     if platform == "windows":

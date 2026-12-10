@@ -210,3 +210,33 @@ def test_persistent_mapping_keys_not_shadowed_by_methods() -> None:
     assert compile_expr("persistent.items").evaluate({"persistent": p}) == 42
     assert compile_expr("persistent.save").evaluate({"persistent": p}) == "custom"
     assert compile_expr("persistent.unset_key").evaluate({"persistent": p}) is None
+
+
+def test_persistent_missing_attribute_evaluates_to_none_with_real_persistent_data() -> None:
+    from eager.core.storage import PersistentData
+
+    p = PersistentData()
+    # Missing keys must stay None in @if/@default-style expressions even
+    # though PersistentData attribute access now raises AttributeError.
+    assert compile_expr("persistent.missing").evaluate({"persistent": p}) is None
+    assert compile_expr("persistent.missing or 42").evaluate({"persistent": p}) == 42
+    assert compile_expr("persistent.missing == none").evaluate({"persistent": p}) is True
+    assert compile_expr("persistent.missing").evaluate({}) is None
+
+
+def test_persistent_stored_key_evaluates_via_expr() -> None:
+    from eager.core.storage import PersistentData
+
+    p = PersistentData()
+    p["coins"] = 7
+    assert compile_expr("persistent.coins").evaluate({"persistent": p}) == 7
+    assert compile_expr("persistent.coins > 5").evaluate({"persistent": p}) is True
+    assert compile_expr("persistent.coins > 10").evaluate({"persistent": p}) is False
+
+
+def test_persistent_missing_on_non_mapping_object_evaluates_to_none() -> None:
+    class RaisingPersistent:
+        def __getattr__(self, name: str) -> object:
+            raise AttributeError(name)
+
+    assert compile_expr("persistent.missing").evaluate({"persistent": RaisingPersistent()}) is None

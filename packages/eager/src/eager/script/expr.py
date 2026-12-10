@@ -62,7 +62,7 @@ BUILTIN_EXPR_FUNCTIONS: tuple[tuple[str, str, str, str], ...] = (
         "random",
         "random(a, b)",
         "random(${1:1}, ${2:10})",
-        "Returns a pseudo-random integer between `a` and `b` inclusive.",
+        "Returns a pseudo-random number between `a` and `b` inclusive (integer when both arguments are ints; defaults `random()` -> int 0 or 1).",
     ),
     (
         "chance",
@@ -171,17 +171,24 @@ def _validate_node(node: ast.AST) -> None:
 def _eval_node(node: ast.AST, env: dict[str, Any]) -> Any:
     if isinstance(node, ast.Constant):
         return node.value
+    # NOTE: bare Name resolves via `in`/`[]` while Call resolves via
+    # `env.get(...)` below. StoryVM._EvalEnv relies on this split so VM
+    # builtins (visited/seen/random/chance) win in call position even when
+    # a user variable shadows the same name, while bare access still sees
+    # the user variable. Do not unify the two lookups without updating
+    # StoryVM._get_eval_env accordingly.
     if isinstance(node, ast.Name):
         if node.id in env:
             return env[node.id]
         raise ExprError(f"Variable '{node.id}' is not defined")
     if isinstance(node, ast.Attribute):
         p = env.get("persistent")
-        return (
-            None
-            if p is None
-            else (p.get(node.attr) if isinstance(p, Mapping) else getattr(p, node.attr, None))
-        )
+        if p is None:
+            return None
+        try:
+            return p.get(node.attr) if isinstance(p, Mapping) else getattr(p, node.attr)
+        except AttributeError:
+            return None
     if isinstance(node, ast.IfExp):
         return _eval_node(node.body if _eval_node(node.test, env) else node.orelse, env)
     if isinstance(node, ast.List):

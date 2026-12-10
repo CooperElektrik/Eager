@@ -8,7 +8,8 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from eager.backends.types import RenderItem
-from eager.core.layout import LayoutResolver, Timeline, get_easing
+from eager.core.layout import LayoutResolver, get_easing
+from eager.core.layout import Timeline as _CoreTimeline
 from eager.core.storage import dc_to_dict
 from eager.core.types import BLACK, WHITE, Anchor, Color, TransitionKind, Vec2
 
@@ -23,7 +24,13 @@ __all__ = [
     "Stage",
     "StageCompositor",
     "StageElement",
+    "Timeline",
 ]
+
+
+# iter_tweens() lives on core Timeline (eager.core.layout); this alias
+# keeps the stage package's exported Timeline name working.
+Timeline = _CoreTimeline
 
 
 class CompletionAction:
@@ -127,6 +134,19 @@ class StageCompositor:
         for elem in list(layer.elements.values()):
             self.timeline.cancel_tweens_for(elem.state)
 
+    def clear_layer(self, layer_name: str) -> bool:
+        """Cancel tweens on *layer_name* before clearing it.
+
+        Cancelling first prevents orphaned completion actions (e.g. a
+        pending ``RemoveElement`` from a fade-out hide) from deleting a
+        same-id element re-shown after the clear.
+        """
+        if (layer := self.stage.get_layer(layer_name)) is None:
+            return False
+        self._cancel_layer_tweens(layer)
+        layer.clear()
+        return True
+
     def _add_stage_tween(
         self,
         target: Any,
@@ -212,7 +232,9 @@ class StageCompositor:
                 existing.state.z_index,
                 existing.state.opacity,
                 existing.state.position,
-            ) = "bg_main", 0, 1.0, bg_pos
+                existing.state.scale,
+                existing.state.anchor,
+            ) = "bg_main", 0, 1.0, bg_pos, Vec2(1.0, 1.0), Anchor.TOP_LEFT
             bg_layer.add_element(existing)
 
         old_elems = list(bg_layer.elements.values())
@@ -685,7 +707,12 @@ class StageCompositor:
         self.timeline.finish_all()
 
     def save_state(self) -> dict[str, Any]:
-        """Create a complete serializable snapshot of the visual stage state."""
+        """Create a serializable snapshot of the visual stage state.
+
+        Active tweens are settled to their end values (with completion
+        actions applied) in the snapshot; shake/parallax state is not
+        captured.
+        """
         cam_state = {"x": self.camera_x, "y": self.camera_y, "zoom": self.camera_zoom}
         if not self.timeline.has_tweens():
             return {
@@ -697,7 +724,7 @@ class StageCompositor:
 
         cloned_stage, state_remap = self.stage.clone_with_state_map()
         actions: list[CompletionAction] = []
-        for tw in self.timeline._tweens:
+        for tw in self.timeline.iter_tweens():
             if tw.target is self:
                 if tw.property_name.startswith("camera_"):
                     cam_state[tw.property_name.removeprefix("camera_")] = float(tw.end_value)

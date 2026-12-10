@@ -211,7 +211,8 @@ def parse_text_tags(raw: str) -> FormattedText:
             try:
                 color_stack.append(Color.from_hex(tag.split("=", 1)[1]))
             except (ColorParseError, ValueError):
-                logger.debug("Invalid color tag {%s}, ignoring", tag)
+                logger.debug("Invalid color tag {%s}, keeping literal", tag)
+                _emit(match.group(0))
         elif tag == "/color":
             if color_stack:
                 color_stack.pop()
@@ -219,7 +220,8 @@ def parse_text_tags(raw: str) -> FormattedText:
             try:
                 size_stack.append(float(tag.split("=", 1)[1]))
             except ValueError:
-                logger.debug("Invalid size tag {%s}, ignoring", tag)
+                logger.debug("Invalid size tag {%s}, keeping literal", tag)
+                _emit(match.group(0))
         elif tag == "/size":
             if len(size_stack) > 1:
                 size_stack.pop()
@@ -229,19 +231,25 @@ def parse_text_tags(raw: str) -> FormattedText:
                 cps_stack.append(cps_val)
                 speed_points.append(SpeedPoint(offset, cps_val))
             except ValueError:
-                logger.debug("Invalid cps tag {%s}, ignoring", tag)
+                logger.debug("Invalid cps tag {%s}, keeping literal", tag)
+                _emit(match.group(0))
         elif tag == "/cps":
             if len(cps_stack) > 1:
                 cps_stack.pop()
                 speed_points.append(SpeedPoint(offset, cps_stack[-1]))
         elif tag in ("w", "p") or tag.startswith(("w=", "p=")):
             dur = 0.5 if tag[0] == "w" else 1.0
+            valid = True
             if "=" in tag:
                 try:
                     dur = float(tag.split("=", 1)[1])
                 except ValueError:
-                    logger.debug("Invalid wait/paragraph tag {%s}, using default %ss", tag, dur)
-            pauses.append(PausePoint(offset, dur))
+                    logger.debug("Invalid wait/paragraph tag {%s}, keeping literal", tag)
+                    valid = False
+            if valid:
+                pauses.append(PausePoint(offset, dur))
+            else:
+                _emit(match.group(0))
         else:
             _emit(match.group(0))
 
@@ -447,14 +455,14 @@ def _get_font_family(measure: Any, font_family: str | None = None) -> str:
     if font_family is not None:
         return font_family
     if (b := getattr(measure, "__self__", None)) is not None:
+        for attr in ("font_family", "font_name"):
+            if hasattr(b, attr):
+                return str(getattr(b, attr))
         if hasattr(b, "_ui_font_name") and callable(b._ui_font_name):
             try:
                 return str(b._ui_font_name())
             except (AttributeError, TypeError, ValueError, RuntimeError):
                 pass
-        for attr in ("font_family", "font_name"):
-            if hasattr(b, attr):
-                return str(getattr(b, attr))
     return "default"
 
 

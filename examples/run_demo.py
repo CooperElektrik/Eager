@@ -41,10 +41,32 @@ def main() -> int:
 
     if args.headless:
         from eager.backends.renderers.null import NullRenderer
-        from eager.cli import _run_headless
 
+        # Mirror the CLI's `eager run --backend null` loop (_cmd_run).
+        renderer = NullRenderer()
         session.mode = "game"
-        return _run_headless(session, NullRenderer(), auto_choice=args.choice)
+        steps = 0
+        while not session.is_finished and steps < 2000:
+            if session.active_choice_prompt is not None:
+                enabled = [
+                    option.index
+                    for option in session.active_choice_prompt.options
+                    if option.enabled
+                ]
+                if not enabled:
+                    break
+                session.choose(
+                    args.choice if args.choice in enabled else enabled[0]
+                )
+            elif session.active_text_input is not None:
+                session.submit_text_input("")
+            else:
+                session.advance()
+            session.update(1.0 / 60.0)
+            session.draw(renderer, session.virtual_width, session.virtual_height)
+            steps += 1
+        print(f"Headless run completed: {steps} steps, ended={session.is_finished}.")
+        return 0 if session.is_finished else 1
 
     from eager.ui.pyglet_player import PygletPlayer
 

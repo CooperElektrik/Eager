@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any, Protocol, TypeAlias, runtime_checkable
 
@@ -143,7 +143,11 @@ EASING_MAP: dict[str, EasingFunc] = {
 
 
 def get_easing(name_or_func: str | EasingFunc | None) -> EasingFunc:
-    """Retrieve an easing function by name, or return the function if already callable."""
+    """Retrieve an easing function by name, or return the function if already callable.
+
+    ``None`` resolves to ``linear``. Names are normalized (strip/lower,
+    ``-`` -> ``_``); unknown names raise :class:`ValueError`.
+    """
     if name_or_func is None:
         return linear
     if callable(name_or_func):
@@ -262,6 +266,13 @@ class Timeline:
                 }
             )
         return summaries
+
+    def iter_tweens(self) -> Iterator[Tween]:
+        """Yield live ``Tween`` objects (a snapshot list — safe to iterate
+        while tweens are added/removed). Public counterpart to the private
+        ``_tweens`` list for callers that need the objects themselves
+        (``active_tweens()`` returns summary dicts only)."""
+        return iter(list(self._tweens))
 
     def add_tween(
         self,

@@ -60,7 +60,7 @@ class AudioBackend(Protocol):
     def shutdown(self) -> None: ...
 
 
-_TRANSIENT_AUDIO_CHANNELS: frozenset[str] = frozenset({"sound", "voice"})
+_TRANSIENT_AUDIO_CHANNELS: frozenset[str] = frozenset({"sound", "voice", "ui"})
 
 
 @dataclass(slots=True)

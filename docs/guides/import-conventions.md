@@ -1,6 +1,6 @@
 # Import Conventions
 
-All primitives must be imported directly from their defining submodule. Root re-export shims do not exist and are forbidden.
+Direct submodule imports are preferred: import primitives from their defining submodule. This is a preference, not an existence claim — some package-level names do exist and are importable (verified: `eager.script.compile_expr` / `ExprError`, `eager.backends.Frame`, `eager.ui.UIOverlay`, `eager.stage.CharacterConfig`). Only the top-level `eager` and `eager.core` packages are bare. Use the submodule spelling for new code so the defining layer stays obvious.
 
 ## Correct: direct submodule imports
 
@@ -10,12 +10,12 @@ from eager.core.events import DialogueEvent, ChoicePromptEvent, ChoiceOption
 from eager.core.types import Color, Vec2
 from eager.core.audio import AudioMixer, NullAudioBackend
 from eager.core.text import parse_text_tags, TextReveal
-from eager.core.dispatcher import EventDispatcher
+from eager.core.events import EventDispatcher
 from eager.core.saves import SaveManager
 
 # eager.script
 from eager.script.expr import compile_expr
-from eager.script import parse_hook_args
+from eager.core.hooks import parse_hook_args
 
 # eager.vm & eager.session
 from eager.vm.runtime import StoryVM

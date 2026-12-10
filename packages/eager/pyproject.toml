@@ -30,6 +30,10 @@ dependencies = []
 [project.optional-dependencies]
 gui = [
     "pyglet>=2.0",
+    # Pillow is a pyglet image-codec dependency, not a direct import: without
+    # it pyglet's codec registry has only PNG/DDS decoders, so JPEG/WebP/GIF/
+    # BMP assets (e.g. the shipped template classroom.jpg) fail to decode.
+    # Verified headlessly against pyglet 2.1.16 with PIL uninstalled.
     "pillow>=10.0.0",
 ]
 dev = [

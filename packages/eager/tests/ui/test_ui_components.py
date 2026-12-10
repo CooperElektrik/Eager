@@ -108,7 +108,8 @@ def test_formatted_text_wrapping_with_consecutive_spaces_and_long_words() -> Non
 
 
 def test_wrap_cache_distinguishes_backends_and_fonts() -> None:
-    from eager.ui.components import _WRAP_CACHE, get_wrapped_lines
+    from eager.core.text import _WRAP_CACHE
+    from eager.ui.components import get_wrapped_lines
 
     _WRAP_CACHE.clear()
 
@@ -132,7 +133,8 @@ def test_wrap_cache_distinguishes_backends_and_fonts() -> None:
 
 
 def test_wrap_cache_bounded_lru_eviction() -> None:
-    from eager.ui.components import _WRAP_CACHE, get_wrapped_lines
+    from eager.core.text import _WRAP_CACHE
+    from eager.ui.components import get_wrapped_lines
 
     _WRAP_CACHE.clear()
 
@@ -709,3 +711,42 @@ def test_ui_overlay_sync_skips_redundant_work_when_unchanged(monkeypatch: pytest
     assert parse_calls == 1
     assert overlay.dialogue_box.show_advance_arrow is True
     assert overlay.choice_menu.options == ()
+
+
+def test_ui_overlay_hit_test_quick_action_respects_last_draw_visibility() -> None:
+    """C7: hit_test_quick_action is gated on the last draw's show_quick_menu."""
+    backend = NullRenderer()
+    overlay = UIOverlay(1280, 720)
+    state = UIState(speaker="Alice", text="Hello")
+    qx, qy = 720.0, 705.0  # Inside QuickMenu Log button (see sync test above)
+
+    # Drawn without the quick menu -> invisible buttons must not hit.
+    overlay.draw(backend, state, show_quick_menu=False)
+    assert overlay.hit_test_quick_action(qx, qy) is None
+
+    # Drawn with the quick menu -> hits as before.
+    overlay.draw(backend, state, show_quick_menu=True)
+    assert overlay.hit_test_quick_action(qx, qy) == "log"
+
+    # Toggling back to hidden disables hits again.
+    overlay.draw(backend, state, show_quick_menu=False)
+    assert overlay.hit_test_quick_action(qx, qy) is None
+
+
+def test_viewport_box_is_public_with_private_alias() -> None:
+    """C4: ViewportBox is the public base; _ViewportBox alias still works."""
+    from eager.ui import components
+    from eager.ui.components import (
+        ChoiceMenu,
+        DialogueBox,
+        EndNotice,
+        QuickMenu,
+        ViewportBox,
+        _ViewportBox,
+    )
+    from eager.ui.screens import Screen
+
+    assert _ViewportBox is ViewportBox
+    assert "ViewportBox" in components.__all__
+    for cls in (DialogueBox, ChoiceMenu, EndNotice, QuickMenu, Screen):
+        assert issubclass(cls, ViewportBox)

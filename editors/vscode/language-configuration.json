@@ -11,9 +11,13 @@
     { "open": "{", "close": "}" },
     { "open": "[", "close": "]" },
     { "open": "(", "close": ")" },
-    { "open": "\"", "close": "\"" },
-    { "open": "'", "close": "'" }
+    { "open": "\"", "close": "\"" }
   ],
+  "indentationRules": {
+    "increaseIndentPattern": "^\\s*(@if\\b.*|\\?\\s+.*)$",
+    "decreaseIndentPattern": "^\\s*(@elif\\b.*|@else\\b.*|@end\\b.*)$",
+    "indentNextLinePattern": "^\\s*(@else\\b.*)$"
+  },
   "surroundingPairs": [
     ["{", "}"],
     ["[", "]"],

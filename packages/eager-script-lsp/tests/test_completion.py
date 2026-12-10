@@ -334,7 +334,16 @@ def test_completion_hook_schema_kwargs_and_contextual_scoping(tmp_path: Path) ->
     # image: arg 0 is freeform name ([]), arg 1 is image asset, arg 2 is 'at' + kwargs
     assert _labels(14) == set()
     assert _labels(15) == {"badge"}
-    assert _labels(16) == {"at", "z=", "opacity=", "duration=", "tint="}
+    assert _labels(16) == {
+        "at",
+        "z=",
+        "opacity=",
+        "duration=",
+        "tint=",
+        "layer=",
+        "pos=",
+        "anchor=",
+    }
 
     # video: arg 0 is video asset, arg 1 is skippable=, skippable= values are true/false
     assert _labels(17) == {"intro"}

@@ -13,7 +13,7 @@ from typing import Any
 try:
     import pyglet
 
-    pyglet.options.dpi_scaling = "platform"  # type: ignore[assignment]
+    pyglet.options.dpi_scaling = "platform"  # pyright: ignore[reportAttributeAccessIssue]
     pyglet.options.text_antialiasing = True
 
     from pyglet.graphics import Batch
@@ -152,23 +152,29 @@ class PygletPlayer(pyglet.window.Window):
         session: Any,
         width: int = 1280,
         height: int = 720,
-        title: str = "Eager-Graphics Visual Novel (Pyglet)",
+        title: str = "Eager Visual Novel (Pyglet)",
         asset_dir: str | Path | None = None,
         scale_mode: ScaleMode = ScaleMode.LETTERBOX,
         vsync: bool = True,
         visible: bool = True,
         uncapped: bool = False,
+        watch_paths: list[Path] | None = None,
     ) -> None:
         if uncapped:
             vsync = False
-        pyglet.options.dpi_scaling = "platform"  # type: ignore[assignment]
+        pyglet.options.dpi_scaling = "platform"  # pyright: ignore[reportAttributeAccessIssue]
         pyglet.options.text_antialiasing = True
         super().__init__(
             width=width, height=height, caption=title, resizable=True, vsync=vsync, visible=False
         )
         self.session: Any = session
+        self.watch_paths: list[Path] = [Path(p) for p in watch_paths] if watch_paths else []
+        self._watch_mtimes: dict[Path, int | None] = {
+            path: self._watch_path_mtime(path) for path in self.watch_paths
+        }
         self.uncapped: bool = uncapped
         self._closing = self._quit_dispatched = False
+        self._fullscreen_toggle_failed = False
         self._ui_batch = Batch()
         resolved_asset_dir = (
             asset_dir if asset_dir is not None else getattr(session, "asset_dir", None)
@@ -211,6 +217,8 @@ class PygletPlayer(pyglet.window.Window):
             pyglet.clock.schedule(self.tick)
         else:
             pyglet.clock.schedule_interval(self.tick, 1.0 / 60.0)
+        if self.watch_paths:
+            pyglet.clock.schedule_interval(self._check_watched_paths, 0.5)
         logger.debug("PygletPlayer initialized (%dx%d, uncapped=%s)", width, height, uncapped)
 
     def _virtual_stage_size(self) -> tuple[int, int]:
@@ -294,6 +302,42 @@ class PygletPlayer(pyglet.window.Window):
     def rollback(self) -> bool:
         return bool(self.session.rollback())
 
+    @staticmethod
+    def _watch_path_mtime(path: Path) -> int | None:
+        try:
+            return path.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def _check_watched_paths(self, dt: float = 0.0) -> None:
+        """Poll watched paths for mtime changes and hot-reload the script on change."""
+        del dt  # clock callback argument; polling is mtime-driven
+        if not self.watch_paths:
+            return
+        changed = False
+        for path in self.watch_paths:
+            mtime = self._watch_path_mtime(path)
+            if mtime != self._watch_mtimes.get(path):
+                # Record before reloading so a failing edit is retried only
+                # when the file changes again, not on every poll.
+                self._watch_mtimes[path] = mtime
+                changed = True
+        if not changed:
+            return
+        reload_script = getattr(self.session, "reload_script", None)
+        if not callable(reload_script):
+            logger.warning("Script watch detected a change but session has no reload_script()")
+            return
+        try:
+            reloaded = reload_script()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Script watch reload failed: %s", exc)
+            return
+        if reloaded is False:
+            logger.warning(
+                "Script watch reload failed for watched path(s): %s", self.watch_paths
+            )
+
     def tick(self, dt: float) -> None:
         self.session.update(min(dt, 0.1))
 
@@ -342,6 +386,8 @@ class PygletPlayer(pyglet.window.Window):
                     self.session.request_quit()
         finally:
             pyglet.clock.unschedule(self.tick)
+            if getattr(self, "watch_paths", None):
+                pyglet.clock.unschedule(self._check_watched_paths)
             if self.session is not None:
                 self.session.set_window_hooks(on_quit=None, on_fullscreen=None)
             audio = getattr(self.session, "audio", None)

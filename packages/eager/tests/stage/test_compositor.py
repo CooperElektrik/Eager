@@ -438,6 +438,48 @@ def test_save_state_resets_iris_bg_incoming_geometry() -> None:
     assert st["scale"] == {"x": 1.0, "y": 1.0}
 
 
+def test_interrupt_promote_resets_scale_and_anchor_iris_and_wipe() -> None:
+    """I10: interrupting an iris/wipe incoming bg promotes it with scale/anchor reset."""
+    for trans in ("iris", "wipe_left", "wipe_right"):
+        comp = StageCompositor(1920, 1080)
+        comp.set_background("bg/old", duration=0.0)
+        comp.set_background("bg/incoming", transition=trans, duration=1.0)
+        comp.step(0.25)  # mid-flight: iris scale ~0.3 / center anchor, wipe scale x < 1
+
+        bg_layer = comp.stage.get_layer("background")
+        assert bg_layer is not None
+        incoming = bg_layer.get_element("bg_incoming")
+        assert incoming is not None, trans
+        # sanity: mid-flight geometry is not yet the settled bg geometry
+        assert incoming.state.scale != Vec2(1.0, 1.0) or incoming.state.anchor != Anchor.TOP_LEFT or incoming.state.position != Vec2(0.0, 0.0)
+
+        # Interrupt with a new transition: incoming must be promoted to bg_main
+        # with scale and anchor reset (mirroring PromoteBackground.apply).
+        comp.set_background("bg/new", transition="crossfade", duration=1.0)
+        main = bg_layer.get_element("bg_main")
+        assert main is not None, trans
+        assert main.asset_id == "bg/incoming"
+        assert main.state.scale == Vec2(1.0, 1.0)
+        assert main.state.anchor == Anchor.TOP_LEFT
+        assert main.state.position == Vec2(0.0, 0.0)
+        assert main.state.opacity == 1.0
+        assert main.state.z_index == 0
+
+
+def test_clear_layer_cancels_pending_remove_element() -> None:
+    """I2 (compositor level): clear_layer cancels tweens before clearing."""
+    comp = StageCompositor(1920, 1080)
+    comp.show_character("alice", "happy", position="center", transition="cut", duration=0.0)
+    comp.hide_character("alice", transition="fade", duration=1.0)
+    assert comp.clear_layer("characters") is True
+    comp.show_character("alice", "happy", position="center", transition="cut", duration=0.0)
+    comp.step(1.1)
+    char_layer = comp.stage.get_layer("characters")
+    assert char_layer is not None
+    assert char_layer.get_element("alice") is not None
+    assert comp.clear_layer("no_such_layer") is False
+
+
 def test_clone_and_flush_save_state_mid_transitions() -> None:
     comp = StageCompositor(1920, 1080)
     comp.set_background("bg/old", duration=0.0)
@@ -458,3 +500,20 @@ def test_clone_and_flush_save_state_mid_transitions() -> None:
     # Snapshot must match finish_animations() state
     comp.finish_animations()
     assert saved == comp.save_state()
+
+
+def test_timeline_iter_tweens_public_accessor() -> None:
+    """C4: live tweens are reachable via iter_tweens() without poking _tweens."""
+    comp = StageCompositor(1920, 1080)
+    comp.show_character("alice", "happy", transition="fade", duration=1.0)
+    comp.set_camera(x=120.0, duration=1.0)
+
+    tweens = list(comp.timeline.iter_tweens())
+    assert {tw.property_name for tw in tweens} == {"opacity", "camera_x"}
+    # The pre-existing summary accessor keeps its dict shape.
+    summaries = comp.timeline.active_tweens()
+    assert summaries and all(isinstance(s, dict) and "property" in s for s in summaries)
+
+    # save_state (which consumes iter_tweens) still settles tweens/camera.
+    saved = comp.save_state()
+    assert saved["camera"]["x"] == pytest.approx(120.0)

@@ -421,3 +421,20 @@ def test_validator_recursive_if_block_diagnostics() -> None:
     )
     assert len(branch_reach.warnings) == 1
     assert branch_reach.warnings[0].line_number == 4
+
+
+def test_preamble_input_append_and_fresh_box_are_errors() -> None:
+    for stmt in ('@input name "Who?"', "- appended text", "/ fresh box"):
+        result = validate(parse(f"{stmt}\n## S --- s\nAlice: Hi\n"))
+        assert any("preamble" in e.message for e in result.errors), stmt
+
+
+def test_duplicate_character_warns() -> None:
+    result = validate(
+        parse(
+            '@character alice "Alice" color=#f00\n'
+            '@character Alice "Alice Two" color=#0f0\n'
+            "## S --- s\nAlice: Hi\n"
+        )
+    )
+    assert any(w.code == "W_DUPLICATE_CHARACTER" for w in result.warnings)

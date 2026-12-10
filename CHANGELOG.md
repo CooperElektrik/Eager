@@ -11,43 +11,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Author-Facing Documentation (`docs/user-guide/`)**:
   - Added a 5-part User Guide to MkDocs (`getting-started.md`, `screenplay-syntax.md`, `staging-and-effects.md`, `project-and-distribution.md`, and `ide-and-debugging.md`) with quick-links in `docs/index.md` and `README.md`.
-- **CLI Diagnostics (`eager doctor`)**:
-  - Added `eager doctor` subcommand in `eager-runtime` to report installed Eager packages, rendering/audio backends (`pillow`/`pillow-simd`, `pyglet`, `miniaudio`), `eager-script-lsp`, and `pyinstaller`.
+- **Developer Guides (`docs/guides/`)**:
+  - Added the Embedding & Runtime guide (`embedding-and-runtime.md`) covering `GameSession` construction/loop, keybindings and input routing, pacing, saves, rollback, localization, screens, RNG, and embedder customization hooks.
+  - Added the Conventions & Sharp Edges page (`conventions.md`) covering save paths/slots, asset resolution (extensions, oversample `@2x` priority, case/dotfile rules, runtime placeholders), enum-spelling policies, reserved names, environment variables, the validator diagnostic-code table, `check_assets` extraction rules, and `scripts/` tooling.
+  - Added API stub pages for `eager.script.ir`, `eager.script.lexer`, `eager.session.saves`, `eager.stage.controllers`, `eager.ui.layout`, `eager.ui.theme`, and `eager.vm.store`, with MkDocs nav entries.
 
 ### Changed
 
 - **Monorepo Package Consolidation (`eager` + `eager-script-lsp`)**:
-  - Consolidated `eager-core`, `eager-script`, `eager-runtime`, and `eager-graphics` into a single layered package `packages/eager` (`import eager`) with pure-stdlib core dependencies and lazy optional extras (`[pil]`, `[pyglet]`, `[audio]`, `[gui]`).
+  - Consolidated `eager-core`, `eager-script`, `eager-runtime`, and `eager-graphics` into a single layered package `packages/eager` (`import eager`) with pure-stdlib core dependencies and lazy optional extras (`[gui]`, `[dev]`).
   - Organized `eager` into layered subpackages (`eager.core`, `eager.script`, `eager.vm`, `eager.stage`, `eager.ui`, `eager.session`, `eager.backends`, `eager.cli`) enforced by `import-linter` DAG contracts, keeping `eager-script-lsp` as a separate package depending only on `eager.core` and `eager.script` (and removing `eager lsp` / `[lsp]` from `eager`).
-  - Wired `GameSession` directly to concrete `StageDirector`, `UIOverlay`, `ScreenManager`, and `AudioMixer` (using `NullRenderBackend` / `NullAudioBackend` in headless mode), and replaced cross-layer private attribute pokes (`_last_event`, `_ui_dirty`, `_player`, `vm._*`, `active_screen = None`, `Theme.to_*_style()`) with explicit public APIs.
-  - Unified asset path resolution in `eager.core.assets` (shared across `PILAssetResolver`, `PygletAssetResolver`, and `eager-script-lsp`'s `AssetIndex`), consolidated Pillow placeholder gradient generation in `eager.backends._placeholder`, and moved `compute_beat_id` / `get_beat_occurrence` to `eager.core.i18n` and `project.py` to `eager.script.project`.
+  - Wired `GameSession` directly to concrete `StageDirector`, `UIOverlay`, `ScreenManager`, and `AudioMixer` (using `NullRenderer` / `NullAudioBackend` in headless mode), and replaced cross-layer private attribute pokes with explicit public APIs.
+  - Unified asset path resolution in `eager.core.assets` (shared across the Pyglet asset resolver and `eager-script-lsp`'s `AssetIndex`), and moved `ProjectConfig` to `eager.script.ast` (re-exported from `eager.script`).
   - Updated `packages/eager-script-lsp`, `examples/run_demo.py`, `packaging/` (`eager.spec`, `build_export.py`, `README.md`), `docs/`, `mkdocs.yml`, and `AGENTS.md` to use `eager.*` imports.
-- **User-Friendly CLI Defaults & Messaging (`eager`)**:
-  - Changed `eager play` default `--backend` from `terminal` to `pil` (matching `eager run`).
-  - Clarified `eager build` help/output to distinguish `.zip` project archives from standalone builds (`packaging/build_export.py`), and updated `eager new` next steps to highlight `--watch` and `eager check --assets`.
 - **Cross-Package Wiring & Cleanup**:
-  - Wired engine hooks, preferences lifecycle, and visual atmosphere state across runtime and graphics subsystems.
-  - Wired Pyglet particles and lighting, audio playback queue, and screen navigation.
+  - Wired engine hooks, preferences lifecycle, and screen navigation across runtime and graphics subsystems.
   - Completed cross-package wirings and removed dead/superseded symbols.
 - **CI & Tooling**:
-  - Expanded GitHub Actions CI (`ci.yml`) to run `lint-imports`, `basedpyright` across all 5 packages (including `eager-graphics/tests`), and `mkdocs build`.
+  - Expanded GitHub Actions CI (`ci.yml`) to run `lint-imports`, `basedpyright` across the two packages, and `mkdocs build`.
+- **Autosave timing narrowed**: `GameSession` autosaves on scene entry, at story end, and on quit (`request_quit()`) when enabled — the 0.6.0 claim of autosaving at every narrative interaction boundary (dialogue, narration, choice, input, story end) is superseded.
+- **`parse_iter` correction**: corrects the 0.7.0 "streaming AST generator" claim — `ScreenplayParser.parse_iter()` is `iter(self.parse(text))`, so the whole script is parsed (and the AST tree folded) before the first item is yielded; it is an eager iterator over a completed parse, not an incremental/streaming generator.
 
 ### Fixed
 
-- **UI Elements & Cross-Layer Wiring (`eager-graphics`, `eager-runtime`)**:
+- **`GameSession(path)` now loads the sibling `game.toml`** (config overrides still win), honouring `[window]` dimensions, `[scenes]` backgrounds, and the `[game].title` save-dir slug instead of silently discarding them.
+- **`EventDispatcher.run_until_pause` stops on `TextInputPromptEvent`** as well as choice/story-end events, so the documented headless loop no longer spins forever on `@input`.
+- **`~ input` hook is wired in the VM**: it is intercepted before dispatch and returns the same `TextInputPromptEvent` machinery as `@input` (no stage handler). `{expr}` segments in hooks are likewise evaluated at runtime by the VM (`compile_expr` + reparse), not merely validated.
+- **Headless CLI**: `run --backend null` and `test-run` submit `""` for `@input` prompts; a single-path `test-run` whose story never ends now exits 1. `check --assets` with no resolvable `assets/` dir reports references missing (passing only when none are referenced) instead of silently passing.
+- **`replay_scene` validates the scene id before clearing state** (unknown id raises `StoryRuntimeError`, live state preserved); save/load/choose/rollback are refused while suspended (interim guard — suspend persistence in the save schema remains a known open limitation). `reload_script` clamps `beat_index` to `len(instructions)`.
+- **`GameSession(backend="pyglet")` selects Pyglet audio** (Null fallback with a warning if initialisation fails); the renderer is adopted from the player on first `draw()` rather than created eagerly.
+- **`@include` inside `@if`/`@elif`/`@else` bodies resolves** (including `discover_includes`/`iter_ast_includes`); the include sandbox root is the entry-file directory when `root_dir` is unset. Preamble `@input`/`-`/`/` statements are validator errors and raise in the VM; duplicate `@character` ids warn (`W_DUPLICATE_CHARACTER`, later wins).
+- **Assets**: `~ crossfade_bgm` and `~ video` references are extracted by `check_assets` (`AssetKind.VIDEO`); plain references resolve shipped `@2x`/`@3x`/`@4x` oversample files; emotion aliases match case-insensitively. `HOOK_SCHEMA` now includes the handler-accepted `show expression=/emotion=/pos=/position=`, `move pos=/position=`, `hide_element layer=`, `pause`/`resume`/`stop channel=`, and `play_* track=` / `volume_*`/`volume_master volume=` kwargs.
+- **Packaging**: `build_export` rejects `--output` overlapping `dist/eager`/`dist`/`build`/repo-root, errors on `--platform` mismatch vs the host, exits 1 when `iscc`/`dpkg-deb` is missing for a requested step, and scopes cleanup to `dist/eager` + `build` (no whole-`dist/` wipe). IR caches include `defaults`+`preamble`; `eager.spec` derives the repo root from `SPECPATH` and uses `uv run --with pyinstaller`. The Debian `.desktop` entry uses the `/usr/bin/eager-desktop` launcher (`%f` opens the file, a bare launch opens the demo), architecture is detected, version comes from `eager.__version__`, and the changelog date comes from `SOURCE_DATE_EPOCH` else a fixed epoch (deterministic).
+- **VS Code extension**: the `warpAndPlay` handler is restored (re-reads config, Command Palette fallback to the active editor/cursor scene — launching still requires the missing `eager play` CLI), `eager.player.backend` is enum `[pyglet, null]` (default `pyglet`), grammar patterns were added, `'` was removed from `autoClosingPairs`, and file watchers are now in `context.subscriptions`.
+- **Screens**: `ScreenManager.hide()` (back) and `close()` (terminal) were split — History rollback and Game Menu Resume use `close()`, Confirm-modal confirm uses `hide()` so Save/Load stays open — and the Achievements tab gained its pager past 12 entries.
+- **Package imports / `__all__`**: `eager.script.compile_expr`/`ExprError`, `eager.backends.Frame`, `eager.ui.UIOverlay`, and `eager.stage.CharacterConfig` are importable, and `__all__` was completed in `core.events`/`types`/`assets`/`state`, `vm.runtime.PCG32`, `script.ast.ParsedRollback`, `graph.anon_scene_id`, and the parser pattern names.
+- **UI Elements & Cross-Layer Wiring**:
   - Fixed `BasePlayer.handle_key_press` leaking global keymap shortcuts while `InputBox` is active, fixed `Shift+Tab` backward focus navigation, prioritized active modal screens over underlying prompts, and propagated viewport resizes to `ScreenManager.set_viewport`.
   - Fixed `Slider.handle_click` drag clamping outside track bounds and zero-width division guard, added keyboard `left`/`right` slider adjustment in `Screen.handle_key`, and preserved keyboard focus highlights across `rebuild_layout()` and `set_viewport()`.
   - Fixed `PreferencesScreen` fullscreen double-flip, Text Speed slider mapping (`20..200 cps` with far-right `Instant`), and immediate preference saving on slider changes.
   - Fixed `HistoryScreen` missing-glyph Unicode labels (`^ Up`, `v Down`, `[>]`) and prevented wrapped entries from overlapping `Back`; fixed `TitleScreen.start_game()` mid-game restart behavior and `SaveLoadScreen` capturing the Save Menu in slot thumbnails.
   - Synced `UIOverlay.hit_test_quick_action` with `UIOverlay.draw` visibility and updated `GameSession.handle_input` so left-clicking while `ui_hidden=True` unhides the UI without advancing or selecting hidden choices.
-- Wired backlog, character lookup, audio, lighting, NVL mode, LSP, and CLI subsystems.
-- Mocked `miniaudio.PlaybackDevice` in `test_miniaudio_audio_backend_error_handling` so error-handling coverage executes reliably on headless CI runners without audio hardware.
-- Resolved `basedpyright` type errors across `packages/eager-graphics/tests`.
+- Wired backlog, character lookup, audio, LSP, and CLI subsystems.
 
 ### Removed
 
 - Removed legacy `packages/eager-core`, `packages/eager-script`, `packages/eager-runtime`, and `packages/eager-graphics` workspace packages (merged into `packages/eager`).
 - Removed `protocols.py` (`ProviderRegistry`, `entry_points("eager.providers")`, and session/UI/screen/compositor bridging protocols) and `headless.py` (`NullStage`, `NullUI`, `NullScreenManager`).
+- Removed the `pil` rendering backend (only Pyglet and Null remain); the render benchmark's `--preset` flag is now an accepted deprecated no-op.
+- Removed `[theme]` `ProjectConfig` parsing (superseded): current `ProjectConfig` has no theme fields and a `[theme]` section in `game.toml` is ignored — the user guide's "no `[theme]`" statement is the source of truth.
+- Removed composite/layered sprite expression support from the current renderer path (0.8.0 claim superseded): expressions such as `base+uniform+smile` are not split or layered by the Pyglet renderer; `CharacterConfig.resolve_expression()` performs a single (normalized) alias lookup, so only a single expression/alias per character element is supported.
 
 ## [0.9.0] - 2026-11-09
 
@@ -349,10 +362,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Consolidates all changes after the v0.1.0 release (initial commit `97609c1`, 2026-10-09). Eager is a `uv` workspace of four packages: `eager-script` (DSL parser), `eager-core` (shared dependency-free leaf), `eager-runtime` (headless VM, `GameSession`, saves, CLI), and `eager-graphics` (compositor and Null/Pyglet/PIL backends). See individual package changelogs for package-specific details:
 
-- [`packages/eager-core/CHANGELOG.md`](file:///home/cooper/DevThings/eager-mono/packages/eager-core/CHANGELOG.md)
-- [`packages/eager-graphics/CHANGELOG.md`](file:///home/cooper/DevThings/eager-mono/packages/eager-graphics/CHANGELOG.md)
-- [`packages/eager-runtime/CHANGELOG.md`](file:///home/cooper/DevThings/eager-mono/packages/eager-runtime/CHANGELOG.md)
-- [`packages/eager-script/CHANGELOG.md`](file:///home/cooper/DevThings/eager-mono/packages/eager-script/CHANGELOG.md)
+- `packages/eager-core/CHANGELOG.md` (historical; superseded by the consolidation into `packages/eager`)
+- `packages/eager-graphics/CHANGELOG.md` (historical; superseded by the consolidation into `packages/eager`)
+- `packages/eager-runtime/CHANGELOG.md` (historical; superseded by the consolidation into `packages/eager`)
+- `packages/eager-script/CHANGELOG.md` (historical; superseded by the consolidation into `packages/eager`)
 
 ### Added
 

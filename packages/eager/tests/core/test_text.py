@@ -141,10 +141,10 @@ def test_size_tag_multipliers_and_nesting():
     assert seg_map[" Normal"] == 1.0
 
 
-def test_size_tag_malformed_ignored_gracefully():
+def test_size_tag_malformed_keeps_literal():
     raw = "Normal {size=invalid}Still Normal{/size} Done"
     fmt = parse_text_tags(raw)
-    assert fmt.plain_text == "Normal Still Normal Done"
+    assert fmt.plain_text == "Normal {size=invalid}Still Normal Done"
     for s in fmt.segments:
         assert s.size_mult == 1.0
 
@@ -198,9 +198,9 @@ def test_negative_dt_edge_case_observation() -> None:
     assert tr.current_visible_plain_text == ""
 
 
-def test_parse_text_tags_ignores_invalid_color_tag() -> None:
+def test_parse_text_tags_invalid_color_keeps_literal() -> None:
     fmt = parse_text_tags("Hello {color=notacolor}world{/color}!")
-    assert fmt.plain_text == "Hello world!"
+    assert fmt.plain_text == "Hello {color=notacolor}world!"
 
 
 def test_text_tags_reveal_and_wrap_font_family() -> None:
@@ -238,3 +238,32 @@ def test_cps_inline_tag_pacing() -> None:
     assert 5.0 <= reveal.visible_chars < 6.0
     reveal.update(0.1)  # 1 char at 10 cps
     assert reveal.visible_chars < 7.0
+
+
+def test_get_font_family_prefers_public_attr_over_private_probe() -> None:
+    from eager.core.text import _get_font_family
+
+    class PublicAndPrivate:
+        font_family = "PublicFont"
+
+        def _ui_font_name(self) -> str:
+            return "PrivateFont"
+
+        def measure(self, text: str, font_size: int = 14):
+            return (len(text) * 8.0, float(font_size))
+
+    class PrivateOnly:
+        def _ui_font_name(self) -> str:
+            return "PrivateFont"
+
+        def measure(self, text: str, font_size: int = 14):
+            return (len(text) * 8.0, float(font_size))
+
+    class Plain:
+        def measure(self, text: str, font_size: int = 14):
+            return (len(text) * 8.0, float(font_size))
+
+    assert _get_font_family(PublicAndPrivate().measure) == "PublicFont"
+    assert _get_font_family(PrivateOnly().measure) == "PrivateFont"
+    assert _get_font_family(PublicAndPrivate().measure, "ExplicitFont") == "ExplicitFont"
+    assert _get_font_family(Plain().measure) == "default"

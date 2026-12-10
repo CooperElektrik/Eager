@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import logging
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, TypeAlias
+from enum import Enum
+from typing import Any, ClassVar, Protocol, TypeAlias
 
 from eager.core.hooks import HookArgs, parse_hook_args
 
@@ -13,14 +15,21 @@ __all__ = [
     "ChoiceOption",
     "ChoicePromptEvent",
     "DialogueEvent",
+    "EventDispatcher",
     "FreshBoxEvent",
     "HookEvent",
+    "InputAction",
+    "Keymap",
     "NarrationEvent",
     "SceneEnterEvent",
     "SceneExitEvent",
     "StoryEndEvent",
     "StoryEvent",
+    "TextInputPromptEvent",
+    "UnhandledHookError",
+    "normalize_keysym",
 ]
+logger = logging.getLogger(__name__)
 
 
 class _TypedNode:
@@ -175,15 +184,8 @@ StoryEvent: TypeAlias = (
 
 # ── Event & hook dispatcher ──────────────────────────────────────────────────
 
-import logging as _logging
-from collections.abc import Callable as _Callable
-from enum import Enum as _Enum
-from typing import Protocol as _Protocol
 
-_logger = _logging.getLogger(__name__)
-
-
-class _StepVM(_Protocol):
+class _StepVM(Protocol):
     @property
     def is_ended(self) -> bool: ...
     def step(self) -> StoryEvent | None: ...
@@ -197,17 +199,17 @@ class EventDispatcher:
     """Dispatches narrative events and script engine hooks to registered callbacks."""
 
     def __init__(self, *, warn_unhandled_hooks: bool = True, strict_hooks: bool = False) -> None:
-        self._hook_handlers: dict[str, list[_Callable[[HookArgs], Any]]] = {}
-        self._event_handlers: dict[type[StoryEvent], list[_Callable[[Any], Any]]] = {}
-        self._any_hook_handlers: list[_Callable[[HookEvent], Any]] = []
-        self._any_event_handlers: list[_Callable[[StoryEvent], Any]] = []
-        self._unhandled_hook_handlers: list[_Callable[[HookEvent], Any]] = []
+        self._hook_handlers: dict[str, list[Callable[[HookArgs], Any]]] = {}
+        self._event_handlers: dict[type[StoryEvent], list[Callable[[Any], Any]]] = {}
+        self._any_hook_handlers: list[Callable[[HookEvent], Any]] = []
+        self._any_event_handlers: list[Callable[[StoryEvent], Any]] = []
+        self._unhandled_hook_handlers: list[Callable[[HookEvent], Any]] = []
         self.warn_unhandled_hooks, self.strict_hooks = warn_unhandled_hooks, strict_hooks
 
     def on_hook(
         self, hook_name: str
-    ) -> _Callable[[_Callable[[HookArgs], Any]], _Callable[[HookArgs], Any]]:
-        def decorator(func: _Callable[[HookArgs], Any]) -> _Callable[[HookArgs], Any]:
+    ) -> Callable[[Callable[[HookArgs], Any]], Callable[[HookArgs], Any]]:
+        def decorator(func: Callable[[HookArgs], Any]) -> Callable[[HookArgs], Any]:
             self._hook_handlers.setdefault(hook_name, []).append(func)
             return func
 
@@ -215,22 +217,22 @@ class EventDispatcher:
 
     def on_event(
         self, event_type: type[StoryEvent]
-    ) -> _Callable[[_Callable[[Any], Any]], _Callable[[Any], Any]]:
-        def decorator(func: _Callable[[Any], Any]) -> _Callable[[Any], Any]:
+    ) -> Callable[[Callable[[Any], Any]], Callable[[Any], Any]]:
+        def decorator(func: Callable[[Any], Any]) -> Callable[[Any], Any]:
             self._event_handlers.setdefault(event_type, []).append(func)
             return func
 
         return decorator
 
-    def on_any_hook(self, func: _Callable[[HookEvent], Any]) -> _Callable[[HookEvent], Any]:
+    def on_any_hook(self, func: Callable[[HookEvent], Any]) -> Callable[[HookEvent], Any]:
         self._any_hook_handlers.append(func)
         return func
 
-    def on_any_event(self, func: _Callable[[StoryEvent], Any]) -> _Callable[[StoryEvent], Any]:
+    def on_any_event(self, func: Callable[[StoryEvent], Any]) -> Callable[[StoryEvent], Any]:
         self._any_event_handlers.append(func)
         return func
 
-    def on_unhandled_hook(self, func: _Callable[[HookEvent], Any]) -> _Callable[[HookEvent], Any]:
+    def on_unhandled_hook(self, func: Callable[[HookEvent], Any]) -> Callable[[HookEvent], Any]:
         self._unhandled_hook_handlers.append(func)
         return func
 
@@ -263,17 +265,22 @@ class EventDispatcher:
                         f"Unhandled hook '{event.hook_name}' at line {event.line_number}"
                     )
                 if not handled and self.warn_unhandled_hooks:
-                    _logger.warning(
+                    logger.warning(
                         "Unhandled hook %r at line %d", event.hook_name, event.line_number
                     )
 
     def run_until_pause(self, vm: _StepVM) -> StoryEvent | None:
-        """Step the VM and dispatch events until a ChoicePromptEvent or StoryEndEvent is encountered."""
+        """Step the VM and dispatch events until a ChoicePromptEvent, TextInputPromptEvent, or StoryEndEvent is encountered.
+
+        Text input must stop the loop: the VM re-returns the pending
+        ``TextInputPromptEvent`` on every ``step()`` until the caller submits
+        input, so continuing would spin forever re-dispatching it.
+        """
         while not vm.is_ended:
             if (event := vm.step()) is None:
                 break
             self.dispatch(event)
-            if isinstance(event, (ChoicePromptEvent, StoryEndEvent)):
+            if isinstance(event, (ChoicePromptEvent, TextInputPromptEvent, StoryEndEvent)):
                 return event
         return None
 
@@ -300,7 +307,7 @@ def normalize_keysym(raw_key: str) -> str:
     }.get(k, k)
 
 
-class InputAction(str, _Enum):
+class InputAction(str, Enum):
     """Semantic user input actions independent of concrete backend keys."""
 
     ADVANCE, ROLLBACK, ROLL_FORWARD, CHOOSE = "advance", "rollback", "roll_forward", "choose"

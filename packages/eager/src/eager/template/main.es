@@ -22,7 +22,7 @@ Guide (surprised): What kind of story are you going to create?
 ~ expr guide smile
 ~ move guide center_left duration=0.4
 
-Guide (smile): Eager gives you a distraction-free screenplay language, time-travel rollback, multiple rendering backends, and full asset validation!
+Guide (smile): Eager gives you a distraction-free screenplay language, time-travel rollback, a Pyglet renderer with a headless Null backend, and full asset validation!
 - Try pressing Page Up or Rollback in the game to rewind time.
 - Or run {b}eager check . --assets{/b} in your terminal to verify everything before releasing.
 

@@ -15,6 +15,7 @@ from eager.core.types import StorageError
 
 __all__ = [
     "DEFAULT_SAVE_MIGRATIONS",
+    "AfterLoadHook",
     "MigrationFn",
     "SaveData",
     "SaveManager",

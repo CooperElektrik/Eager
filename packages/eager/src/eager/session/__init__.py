@@ -53,10 +53,10 @@ if TYPE_CHECKING:
 
 from eager.script.ast import resolve_project_entry
 from eager.script.graph import to_graph
-from eager.script.includes import parse_file
+from eager.script.includes import load_graph_with_cache, parse_file
 from eager.script.parser import slugify
 from eager.session.saves import SaveController
-from eager.vm.runtime import StoryVM
+from eager.vm.runtime import StoryRuntimeError, StoryVM
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +88,7 @@ def _resolve_save_game_id(config: Any, script_path: Path | None) -> str:
 
 
 class GameSession:
-    """Backend-agnostic controller that coordinates narrative execution, compositor,"""
+    """Backend-agnostic controller that coordinates narrative execution, the stage compositor, UI/dialogue state, pacing, input routing, screens, and save/checkpoint persistence for one playthrough."""
 
     INTERACTION_TYPES = frozenset(
         {
@@ -127,6 +127,17 @@ class GameSession:
         self.backend = backend
         self.asset_dir = Path(asset_dir) if asset_dir is not None else None
         self._custom_save_dir = Path(save_dir) if save_dir is not None else None
+        # Resolve the project entry (and its game.toml) up front so a bare
+        # GameSession(path) honours [window]/[scenes]/[game] settings instead
+        # of silently discarding the loaded ProjectConfig. An explicitly
+        # passed config takes precedence and is returned unchanged.
+        resolved_target: Path | None = None
+        if isinstance(project_or_script, (str, Path)):
+            resolved_target, loaded_config = resolve_project_entry(
+                Path(project_or_script), config=config
+            )
+            if config is None:
+                config = loaded_config
         if config is not None:
             virtual_width = (
                 getattr(config, "virtual_width", None) or virtual_width
@@ -147,9 +158,12 @@ class GameSession:
         self._last_renderer: Any = None
         self._playtime: float = 0.0
         if isinstance(project_or_script, (str, Path)):
-            target, _ = resolve_project_entry(Path(project_or_script), config=config)
+            assert resolved_target is not None  # resolved above
+            target = resolved_target
             self.script_path = target
-            self.graph: SceneGraph = to_graph(parse_file(target))
+            # First load may use a validated .es.ir.json cache beside the
+            # script (hash-checked, parse fallback); reload bypasses it.
+            self.graph: SceneGraph = load_graph_with_cache(target)
         elif hasattr(project_or_script, "graph"):
             self.graph = cast("SceneGraph", project_or_script.graph)
         else:
@@ -205,6 +219,24 @@ class GameSession:
             from eager.core.audio import NullAudioBackend
 
             audio_backend = NullAudioBackend()
+        elif audio_backend is None and backend == "pyglet":
+            # backend="pyglet" must select real audio, not silently fall
+            # through to NullAudioBackend inside AudioMixer. The renderer is
+            # deliberately NOT created here: PygletPlayer owns the windowed
+            # renderer and draw() adopts it on first use (an eagerly created
+            # windowless renderer would steal video/screenshot calls).
+            try:
+                from eager.backends.audio.pyglet import PygletAudioBackend
+
+                audio_backend = PygletAudioBackend()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Failed to initialize PygletAudioBackend, falling back to NullAudioBackend: %s",
+                    exc,
+                )
+                from eager.core.audio import NullAudioBackend
+
+                audio_backend = NullAudioBackend()
         self.audio = AudioMixer(backend=audio_backend, asset_dir=self.asset_dir)
         self.apply_preferences()
         self.director: StageDirector | Any = (
@@ -386,7 +418,7 @@ class GameSession:
 
     @property
     def has_started(self) -> bool:
-        """True if at least one story event has been dispatched in this session."""
+        """True if a story event was dispatched or a checkpoint was restored in this session."""
         return self._last_event is not None
 
     @property
@@ -538,7 +570,7 @@ class GameSession:
         return _wrapped
 
     def advance(self) -> StoryEvent | None:
-        """Step the VM forward until the next interactive event, dispatching all"""
+        """Step the VM forward until the next interactive event, dispatching all intermediate events, and return that interactive event (or ``None`` when suspended/finished)."""
         if self._suspended:
             return None
         if self.is_finished or self.vm.is_ended:
@@ -647,6 +679,8 @@ class GameSession:
 
     def choose(self, choice: int | str) -> StoryEvent | None:
         """Make a branching choice and advance to the next interactive point."""
+        if self._suspended:
+            return None
         prompt = self.dialogue.active_choice_prompt
         if prompt is None:
             return None
@@ -669,6 +703,14 @@ class GameSession:
                 return None
             if self.can_roll_forward:
                 self.roll_forward()
+                # restore_checkpoint() re-derives _last_event from the
+                # restored state; prefer the live prompt (the event
+                # advance() would return without stepping the VM past the
+                # restored checkpoint) over that synced snapshot.
+                if self.dialogue.active_choice_prompt is not None:
+                    return self.dialogue.active_choice_prompt
+                if self.dialogue.active_text_input is not None:
+                    return self.dialogue.active_text_input
                 return self._last_event
 
         if chosen_index is not None:
@@ -679,6 +721,8 @@ class GameSession:
 
     def submit_text_input(self, value: str | None = None) -> StoryEvent | None:
         """Submit player text for the active @input prompt and advance."""
+        if self._suspended:
+            return None
         if self.dialogue.active_text_input is None:
             return None
         val = self.dialogue.text_input_buffer if value is None else value
@@ -711,8 +755,25 @@ class GameSession:
                         if ch not in self._video_paused_channels:
                             self._video_paused_channels.append(ch)
 
-    def replay_scene(self, scene_id: str) -> StoryEvent | None:
-        """Jump directly to an unlocked scene for Scene Replay."""
+    def replay_scene(self, scene_id: str, *, advance: bool = True) -> StoryEvent | None:
+        """Jump directly to *scene_id* for Scene Replay.
+
+        This method does not check unlock state (``UnlockRegistry.is_scene_unlocked``);
+        callers that gate replay on unlocks must check themselves beforehand. The Extras
+        screen only lists scenes from ``unlocks.unlocked_scenes``.
+
+        With ``advance=False`` the session is left positioned at the scene's
+        first beat without stepping (the caller's loop/player init advance
+        lands on it, so the first beat is not consumed unseen).
+        """
+        if self._suspended:
+            logger.warning("replay_scene(%r) ignored while session is suspended", scene_id)
+            return None
+        # Validate before clearing any state: a bad id must leave the live
+        # story/stage/dialogue untouched (vm.jump also validates, but only
+        # after this method has already cleared everything).
+        if scene_id not in self.graph.nodes:
+            raise StoryRuntimeError(f"Unknown scene {scene_id!r} for replay")
         if self.screens is not None:
             self.screens.hide_all(self)
         self._reset_transient_state(mode="game", is_finished=False)
@@ -722,7 +783,7 @@ class GameSession:
             self.director.clear_stage()
         self.dialogue.clear_state()
         self.vm.jump(scene_id)
-        return self.advance()
+        return self.advance() if advance else None
 
     def _capture_checkpoint(self) -> Checkpoint:
         return self.saves.capture_checkpoint()
@@ -740,11 +801,22 @@ class GameSession:
         self.saves.capture_slot_thumbnail(slot_name)
 
     def save_game(self, slot_name: str) -> Any:
-        """Save current checkpoint to named slot, capturing a thumbnail screenshot."""
+        """Save current checkpoint to named slot, capturing a thumbnail screenshot.
+
+        Refused (returns ``None``) while suspended: suspend state is not part
+        of the checkpoint schema, so saving mid-suspension would silently
+        lose the pending hook result.
+        """
+        if self._suspended:
+            logger.warning("save_game(%r) refused while session is suspended", slot_name)
+            return None
         return self.saves.save_game(slot_name)
 
     def load_game(self, slot_name: str) -> bool:
         """Load game from named slot."""
+        if self._suspended:
+            logger.warning("load_game(%r) refused while session is suspended", slot_name)
+            return False
         return self.saves.load_game(slot_name)
 
     def delete_save_slot(self, slot_name: str) -> bool:
@@ -753,10 +825,16 @@ class GameSession:
 
     def quicksave(self) -> Any:
         """Quicksave current checkpoint."""
+        if self._suspended:
+            logger.warning("quicksave() refused while session is suspended")
+            return None
         return self.saves.quicksave()
 
     def quickload(self) -> bool:
         """Quickload from quicksave slot."""
+        if self._suspended:
+            logger.warning("quickload() refused while session is suspended")
+            return False
         return self.saves.quickload()
 
     @property
@@ -771,14 +849,20 @@ class GameSession:
 
     def rollback(self) -> bool:
         """Roll back to the previous interactive checkpoint."""
+        if self._suspended:
+            return False
         return self.saves.rollback()
 
     def roll_forward(self) -> bool:
         """Roll forward (redo) to the next checkpoint after a rollback."""
+        if self._suspended:
+            return False
         return self.saves.roll_forward()
 
     def rollback_to_backlog_index(self, entry_index: int) -> bool:
         """Roll back to the checkpoint corresponding to *entry_index* in the backlog."""
+        if self._suspended:
+            return False
         return self.saves.rollback_to_backlog_index(entry_index)
 
     def reload_script(self) -> bool:
@@ -812,8 +896,9 @@ class GameSession:
             if scene_id and scene_id in new_graph.nodes:
                 node = new_graph.nodes[scene_id]
                 story_copy = dict(latest.story)
-                beats = getattr(node, "body", ())
-                max_beat = len(beats)
+                # beat_index indexes flattened IR instructions, not AST body
+                # items (an @if body item compiles to several instructions).
+                max_beat = len(getattr(node, "instructions", ()))
                 if int(story_copy.get("beat_index", 0)) > max_beat:
                     story_copy["beat_index"] = max_beat
                 cp = Checkpoint(
@@ -860,7 +945,13 @@ class GameSession:
         self._reset_transient_state(clear_playback=True, mode="game", is_finished=False)
 
         if self.screens is not None:
-            self.screens.hide(self)
+            # Restart returns to the game, it does not go "back" to whatever
+            # screen preceded the current one: close, don't hide/pop.
+            close = getattr(self.screens, "close", None)
+            if callable(close):
+                close(self)
+            else:
+                self.screens.hide(self)
 
         return self.advance()
 

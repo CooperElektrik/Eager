@@ -28,8 +28,8 @@ Usage::
     # Run a specific backend and scenario for 5000 frames
     python packages/eager/benchmarks/render_benchmark.py -b pyglet -s static -n 5000
 
-    # Compare Pyglet vs PIL on dynamic scene
-    python packages/eager/benchmarks/render_benchmark.py -b pyglet -b pil -s dynamic
+    # Compare Pyglet vs Null on dynamic scene
+    python packages/eager/benchmarks/render_benchmark.py -b pyglet -b null -s dynamic
 
     # Output JSON or Markdown
     python packages/eager/benchmarks/render_benchmark.py --markdown
@@ -530,9 +530,7 @@ class BaseBackendAdapter:
 
     name: str = "base"
 
-    def initialize(
-        self, width: int, height: int, asset_dir: Path | None, preset: str | None = None
-    ) -> None:
+    def initialize(self, width: int, height: int, asset_dir: Path | None) -> None:
         raise NotImplementedError
 
     def render_frame(
@@ -554,9 +552,7 @@ class NullBackendAdapter(BaseBackendAdapter):
     height: int = 720
     renderer: Any = None
 
-    def initialize(
-        self, width: int, height: int, asset_dir: Path | None, preset: str | None = None
-    ) -> None:
+    def initialize(self, width: int, height: int, asset_dir: Path | None) -> None:
         from eager.backends.renderers.null import NullRenderer
 
         self.width = width
@@ -575,43 +571,6 @@ class NullBackendAdapter(BaseBackendAdapter):
             overlay.draw(self.renderer, ui_state, choices, is_finished=False)
 
 
-class PILBackendAdapter(BaseBackendAdapter):
-    name = "pil"
-    width: int = 1280
-    height: int = 720
-    renderer: Any = None
-
-    def initialize(
-        self, width: int, height: int, asset_dir: Path | None, preset: str | None = None
-    ) -> None:
-        from eager.backends.renderers.pil import PILRenderer
-
-        self.width = width
-        self.height = height
-        kwargs: dict[str, Any] = {
-            "asset_dir": asset_dir,
-            "scale_mode": ScaleMode.LETTERBOX,
-        }
-        if preset is not None:
-            kwargs["preset"] = preset
-        self.renderer = PILRenderer(width, height, **kwargs)
-
-    def render_frame(
-        self,
-        comp: StageCompositor,
-        overlay: UIOverlay | None,
-        ui_state: UIState | None,
-        choices: ChoicePromptEvent | None,
-    ) -> None:
-        self.renderer.render_compositor(comp, self.width, self.height)
-        if overlay is not None and ui_state is not None:
-            overlay.draw(self.renderer, ui_state, choices, is_finished=False)
-
-    def teardown(self) -> None:
-        if hasattr(self.renderer, "asset_resolver"):
-            self.renderer.asset_resolver.clear_cache()
-
-
 class PygletBackendAdapter(BaseBackendAdapter):
     name = "pyglet"
     width: int = 1280
@@ -619,9 +578,7 @@ class PygletBackendAdapter(BaseBackendAdapter):
     window: Any = None
     renderer: Any = None
 
-    def initialize(
-        self, width: int, height: int, asset_dir: Path | None, preset: str | None = None
-    ) -> None:
+    def initialize(self, width: int, height: int, asset_dir: Path | None) -> None:
         import pyglet
 
         from eager.backends.renderers.pyglet import PygletRenderer
@@ -667,13 +624,6 @@ def get_backend_adapter(backend_name: str) -> BaseBackendAdapter:
     match backend_name.lower():
         case "null":
             return NullBackendAdapter()
-        case "pil":
-            try:
-                import PIL  # noqa: F401
-            except ImportError as exc:
-                msg = f"PIL/Pillow backend is not available: {exc}"
-                raise ImportError(msg) from exc
-            return PILBackendAdapter()
         case "pyglet":
             try:
                 import pyglet  # noqa: F401
@@ -682,7 +632,7 @@ def get_backend_adapter(backend_name: str) -> BaseBackendAdapter:
                 raise ImportError(msg) from exc
             return PygletBackendAdapter()
         case _:
-            msg = f"Unknown backend: {backend_name!r}. Available: null, pil, pyglet"
+            msg = f"Unknown backend: {backend_name!r}. Available: null, pyglet"
             raise ValueError(msg)
 
 
@@ -695,7 +645,7 @@ def check_backend_availability(backend_name: str) -> tuple[bool, str]:
         return False, str(exc)
 
 
-ALL_BACKENDS = ["null", "pil", "pyglet"]
+ALL_BACKENDS = ["null", "pyglet"]
 
 
 # --------------------------------------------------------------------------- #
@@ -713,10 +663,9 @@ def run_single_benchmark(
     height: int = 720,
     asset_dir: Path | None = None,
     stage_only: bool = False,
-    preset: str | None = None,
 ) -> BenchmarkMetrics:
     """Execute a single scenario benchmark against an adapter and return computed metrics."""
-    adapter.initialize(width, height, asset_dir, preset=preset)
+    adapter.initialize(width, height, asset_dir)
     try:
         comp, ui_state, choices, step_fn = scenario.create()
         overlay = None if stage_only else UIOverlay(width, height)
@@ -757,9 +706,11 @@ def _worker_main(argv: list[str]) -> int:
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--stage-only", action="store_true")
-    parser.add_argument("--preset", type=str, default="")
     parser.add_argument("--asset-dir", type=str, default="")
     parser.add_argument("--output-json", type=str, default="")
+    # Accepted for backward compatibility; formerly selected a PIL-adapter
+    # preset. No backend consumes it anymore (deprecated no-op).
+    parser.add_argument("--preset", type=str, default=None, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
     scenario_names = args.scenarios or list(SCENARIOS)
@@ -788,7 +739,6 @@ def _worker_main(argv: list[str]) -> int:
             height=args.height,
             asset_dir=asset_dir,
             stage_only=args.stage_only,
-            preset=args.preset or None,
         )
         results.append(metrics.to_dict())
 
@@ -815,7 +765,6 @@ def run_backend_in_worker(
     height: int,
     stage_only: bool,
     asset_dir: Path,
-    preset: str | None = None,
 ) -> tuple[list[BenchmarkMetrics], str | None]:
     """Run a backend benchmark inside an isolated subprocess and parse JSON results."""
     with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp_out:
@@ -842,8 +791,6 @@ def run_backend_in_worker(
     ]
     if stage_only:
         cmd.append("--stage-only")
-    if preset:
-        cmd.extend(["--preset", preset])
     for sc in scenarios:
         cmd.extend(["--scenario", sc])
 
@@ -1023,25 +970,6 @@ def main(argv: list[str] | None = None) -> int:
         help="Benchmark only the stage compositor (skip UI overlay drawing primitives)",
     )
     parser.add_argument(
-        "--preset",
-        type=str,
-        default=None,
-        choices=[
-            "performance",
-            "balanced",
-            "quality",
-            "debug",
-            # Aliases
-            "perf",
-            "fast",
-            "ultrafast",
-            "medium",
-            "slow",
-            "placebo",
-        ],
-        help="Renderer preset: performance, balanced (default), quality, debug",
-    )
-    parser.add_argument(
         "--json-file",
         type=str,
         default="",
@@ -1057,7 +985,18 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Run directly in process instead of worker subprocess (only safe for single backend)",
     )
+    parser.add_argument(
+        "--preset",
+        type=str,
+        default=None,
+        help="Deprecated no-op (formerly selected a PIL-adapter preset; kept for caller compatibility)",
+    )
     args = parser.parse_args(argv)
+    if args.preset is not None:
+        print(
+            "warning: --preset is deprecated and has no effect (accepted for compatibility)",
+            file=sys.stderr,
+        )
 
     # Resolution parsing
     try:
@@ -1081,11 +1020,10 @@ def main(argv: list[str] | None = None) -> int:
         scenario_names = list(dict.fromkeys(args.scenario))
 
     print("=" * 80)
-    print("Eager-Graphics Render Backend Benchmark Suite")
+    print("Eager Render Backend Benchmark Suite")
     print(f"Target: {args.frames:,} frames at unbounded FPS (Warmup: {args.warmup} frames)")
-    preset_label = f" | Preset: {args.preset.upper()}" if args.preset else ""
     print(
-        f"Display Size: {width}x{height} | Mode: {'Stage-Only' if args.stage_only else 'Full VN (Stage + UI)'}{preset_label}"
+        f"Display Size: {width}x{height} | Mode: {'Stage-Only' if args.stage_only else 'Full VN (Stage + UI)'}"
     )
     print(f"Backends to evaluate: {', '.join(backends)}")
     print(f"Scenarios: {', '.join(scenario_names)}")
@@ -1128,7 +1066,6 @@ def main(argv: list[str] | None = None) -> int:
                         height=height,
                         asset_dir=asset_path,
                         stage_only=args.stage_only,
-                        preset=args.preset,
                     )
                     all_results.append(m)
                     print(f" done! (Avg FPS: {m.avg_fps:.1f}, 1% Low: {m.fps_1pct_low:.1f})")
@@ -1143,7 +1080,6 @@ def main(argv: list[str] | None = None) -> int:
                     height=height,
                     stage_only=args.stage_only,
                     asset_dir=asset_path,
-                    preset=args.preset,
                 )
                 if err or not metrics_list:
                     print(f"    [ERROR] Backend {b_name} failed: {err}")

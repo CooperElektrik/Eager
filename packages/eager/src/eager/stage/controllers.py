@@ -35,9 +35,16 @@ from eager.core.types import (
 from eager.stage.compositor import StageCompositor
 
 logger = logging.getLogger(__name__)
-__all__ = ["AudioController", "DialogueController", "StageController"]
+__all__ = [
+    "SPEAKER_DIM_TINT",
+    "AudioController",
+    "DialogueController",
+    "EventDispatcherLike",
+    "StageController",
+]
 
-_SPEAKER_DIM_TINT = Color(0.75, 0.75, 0.78, 1.0)
+SPEAKER_DIM_TINT = Color(0.75, 0.75, 0.78, 1.0)
+_SPEAKER_DIM_TINT = SPEAKER_DIM_TINT  # Back-compat alias for the public constant.
 
 
 @overload
@@ -73,7 +80,7 @@ class StageController:
         compositor: StageCompositor,
         *,
         dim_inactive_speakers: bool = True,
-        dim_color: Color = _SPEAKER_DIM_TINT,
+        dim_color: Color = SPEAKER_DIM_TINT,
         dim_duration: float = 0.15,
         on_video: Callable[[str, bool], None] | None = None,
     ) -> None:
@@ -126,15 +133,21 @@ class StageController:
     ) -> CharacterConfig:
         cid = character_id.strip().lower()
         parsed_color = Color.from_hex(color) if isinstance(color, str) else color
+        normalized_expressions = {
+            str(k).strip().lower(): (str(v).strip().lower() if isinstance(v, str) else v)
+            for k, v in (expressions or {}).items()
+        }
         cfg = CharacterConfig(
             character_id=cid,
             name=name or character_id,
             default_expression=default_expression,
             default_position=default_position,
             color=parsed_color,
-            expressions=expressions or {},
+            expressions=normalized_expressions,
             asset_prefix=asset_prefix,
             side_image=side_image,
+            voice_tag=voice_tag or "",
+            text_sound=text_sound or "",
         )
         self.characters[cid] = cfg
         return cfg
@@ -220,8 +233,7 @@ class StageController:
         )
 
     def handle_scene(self, args: HookArgs) -> None:
-        if (char_layer := self.compositor.stage.get_layer("characters")) is not None:
-            char_layer.clear()
+        self.compositor.clear_layer("characters")
         self._dimmed_characters.clear()
         self.handle_bg(args)
 
@@ -281,7 +293,7 @@ class StageController:
                 or (cfg.default_expression if cfg else "default")
             )
         )
-        expr = (cfg.expressions.get(raw_expr, raw_expr) if cfg else raw_expr).strip().lower()
+        expr = cfg.resolve_expression(raw_expr) if cfg else raw_expr.strip().lower()
         pos = (
             args.at
             or args.get_str("pos")
@@ -351,7 +363,7 @@ class StageController:
         raw_expr = args.positional[1]
         self.compositor.set_expression(
             cid,
-            cfg.expressions.get(raw_expr, raw_expr) if cfg else raw_expr,
+            cfg.resolve_expression(raw_expr) if cfg else raw_expr.strip().lower(),
             asset_prefix=cfg.asset_prefix if cfg else None,
         )
 
@@ -385,6 +397,22 @@ class StageController:
                 easing=args.get_str("easing", "ease_in_out_quad") or "ease_in_out_quad",
             )
             return
+        if args.positional and args.positional[0].lower() == "pan":
+            # "pan" is accepted as an explicit no-op token; camera motion is
+            # driven by x=/y=/zoom= kwargs. Positional coordinates after
+            # "pan" are not a supported syntax, so warn instead of silently
+            # ignoring them.
+            if len(args.positional) > 1:
+                logger.warning(
+                    "Unknown ~camera positional coordinates %r ignored; "
+                    "use x=/y= kwargs to pan the camera",
+                    args.positional[1:],
+                )
+        elif args.positional:
+            logger.warning(
+                "Unknown ~camera positional %r ignored; use x=/y=/zoom= kwargs",
+                args.positional[0],
+            )
         self.compositor.set_camera(
             x=_opt_float(args, "x"),
             y=_opt_float(args, "y"),
@@ -508,6 +536,16 @@ class AudioController:
             self.audio.play("voice", voice)
         elif not voice and self.audio.is_playing("voice"):
             self.audio.stop("voice")
+
+    def play_text_sound(self, text_sound: str | None) -> None:
+        if self.audio is None:
+            return
+        sound = text_sound.strip() if isinstance(text_sound, str) else ""
+        if not sound:
+            return
+        if self.is_skip_active is not None and self.is_skip_active():
+            return
+        self.audio.play("sound", sound)
 
     def handle_crossfade_bgm(self, args: HookArgs) -> None:
         if self.audio is None:
@@ -644,6 +682,14 @@ class DialogueController:
         self.text_input_buffer: str = ""
         self.get_text_speed = get_text_speed
         self.is_skip_active = is_skip_active
+        self._active_text_sound: str = ""
+        self._last_text_sound_chars: int = 0
+        self._text_sound_played: bool = False
+
+    def _reset_text_sound(self, sound: object = "") -> None:
+        self._active_text_sound = sound.strip() if isinstance(sound, str) else ""
+        self._last_text_sound_chars = 0
+        self._text_sound_played = False
 
     def _is_skipping(self) -> bool:
         cb = (
@@ -673,12 +719,16 @@ class DialogueController:
         if self._is_skipping() or not text or speed <= 0.0:
             self.text_reveal = None
             self.ui_state.visible_chars = None
+            self._last_text_sound_chars = 0
+            self._text_sound_played = False
             return
         self.text_reveal = TextReveal(
             parse_text_tags(text),
             chars_per_second=speed,
             initial_visible_chars=initial_visible_chars,
         )
+        self._last_text_sound_chars = int(self.text_reveal.visible_chars)
+        self._text_sound_played = False
         if self.text_reveal.is_complete:
             self.ui_state.visible_chars = None
         else:
@@ -692,6 +742,44 @@ class DialogueController:
                 self.ui_state.visible_chars = None
             else:
                 self.ui_state.visible_chars = int(self.text_reveal.visible_chars)
+            self._maybe_play_text_sound()
+
+    def _sound_still_playing(self, sound: str) -> bool:
+        audio = self.audio_ctrl.audio
+        if audio is None:
+            return False
+        is_playing = getattr(audio, "is_playing", None)
+        if not callable(is_playing):
+            return False
+        try:
+            if not is_playing("sound"):
+                return False
+        except Exception:  # noqa: BLE001 - a duck-typed fake must not break reveal
+            return False
+        channels = getattr(audio, "channels", None)
+        if isinstance(channels, dict):
+            chan = channels.get("sound")
+            current = getattr(chan, "current_asset", None) if chan is not None else None
+            if current is not None:
+                return bool(current == sound)
+        return True
+
+    def _maybe_play_text_sound(self) -> None:
+        # AudioMixer.play() unconditionally restarts its channel, so only
+        # tick when new characters appeared and this clip is not already
+        # playing on the sound channel (checked after our first tick).
+        if self.text_reveal is None or not self._active_text_sound:
+            return
+        if self.audio_ctrl.audio is None or self._is_skipping():
+            return
+        visible = int(self.text_reveal.visible_chars)
+        if visible <= self._last_text_sound_chars:
+            return
+        if self._text_sound_played and self._sound_still_playing(self._active_text_sound):
+            return
+        self.audio_ctrl.play_text_sound(self._active_text_sound)
+        self._text_sound_played = True
+        self._last_text_sound_chars = visible
 
     def complete_text_reveal(self) -> bool:
         """Finish any active typewriter reveal immediately; return True if it was still running."""
@@ -709,6 +797,7 @@ class DialogueController:
         self.active_text_input = None
         self.text_input_buffer = ""
         self.text_reveal = None
+        self._reset_text_sound()
 
     def clear_state(self, *, clear_backlog: bool = False) -> None:
         """Reset dialogue UIState, active prompts, and optionally the backlog."""
@@ -738,6 +827,7 @@ class DialogueController:
         self.ui_state = UIState.from_dict(ui_data)
         self.ui_state.visible_chars = None
         self.text_reveal = None
+        self._reset_text_sound()
         if backlog_data is not None:
             self.backlog = Backlog.from_list(backlog_data, max_entries=self.backlog.max_entries)
         elif backlog_len is not None and len(self.backlog.entries) > backlog_len:
@@ -786,16 +876,22 @@ class DialogueController:
         )
         self.ui_state.choices = []
         self.clear_prompts()
-        self.audio_ctrl.play_dialogue_voice(event.voice)
-        self.backlog.add(event.speaker, event.text, voice=event.voice, emotion=event.emotion)
+        voice_tag = getattr(cfg, "voice_tag", "") if cfg is not None else ""
+        tag_clean = voice_tag.strip() if isinstance(voice_tag, str) else ""
+        effective_voice = event.voice or tag_clean or None
+        self._reset_text_sound(getattr(cfg, "text_sound", "") if cfg is not None else "")
+        self.audio_ctrl.play_dialogue_voice(effective_voice)
+        self.backlog.add(event.speaker, event.text, voice=effective_voice, emotion=event.emotion)
         self.setup_text_reveal(event.text)
 
     def handle_append_event(self, event: AppendEvent) -> None:
         prev_text = self.ui_state.text
+        prev_text_sound = self._active_text_sound
         initial_chars = len(parse_text_tags(prev_text).plain_text) if prev_text else 0
         self.ui_state.text = f"{prev_text or ''} {event.text}".strip()
         self.ui_state.clear_choices()
         self.clear_prompts()
+        self._reset_text_sound(prev_text_sound)
         self.backlog.append_to_last(event.text)
         self.setup_text_reveal(self.ui_state.text, initial_visible_chars=initial_chars)
 
@@ -834,12 +930,14 @@ class DialogueController:
         self.active_choice_prompt = event
         self.text_reveal = None
         self.ui_state.visible_chars = None
+        self._reset_text_sound()
 
     def handle_text_input_prompt_event(self, event: TextInputPromptEvent) -> None:
         self.active_text_input = event
         self.text_input_buffer = event.default
         self.text_reveal = None
         self.ui_state.visible_chars = None
+        self._reset_text_sound()
 
     def handle_scene_exit_event(self, _event: SceneExitEvent) -> None:
         self.ui_state.clear_dialogue()
@@ -854,5 +952,6 @@ class DialogueController:
         self.ui_state.is_finished = True
         self.text_reveal = None
         self.ui_state.visible_chars = None
+        self._reset_text_sound()
         if self.audio_ctrl.audio is not None:
             self.audio_ctrl.audio.stop("voice")

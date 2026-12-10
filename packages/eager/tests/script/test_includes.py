@@ -97,3 +97,29 @@ def test_resolve_includes_uses_get_ast_callback(tmp_path: Path):
     resolved = resolve_includes(main_items, tmp_path, get_ast=get_ast)
     assert calls == [sub_file.resolve()]
     assert any(isinstance(it, ParsedDialogue) and it.text == "From cache" for it in resolved)
+
+
+def test_include_inside_if_block_is_resolved(tmp_path: Path):
+    # Regression: @include inside @if/@else was silently dropped.
+    sub_file = tmp_path / "sub.es"
+    sub_file.write_text("Narrator: From included fragment.\n", encoding="utf-8")
+    main_file = tmp_path / "main.es"
+    main_file.write_text(
+        f"""## Start --- start
+@if true
+@include "{sub_file.name}"
+@end
+""",
+        encoding="utf-8",
+    )
+    items = parse_file(main_file)
+    graph = to_graph(items)
+    texts = [
+        getattr(ins, "text", None) for ins in graph.nodes["start"].instructions
+    ]
+    assert "From included fragment." in texts
+    # discover_includes must also see through the @if block.
+    from eager.script.includes import discover_includes
+
+    discovered = {p.name for p in discover_includes(main_file)}
+    assert discovered == {"main.es", "sub.es"}

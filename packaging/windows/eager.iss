@@ -60,12 +60,12 @@ Root: HKA; Subkey: "Software\Classes\EagerScriptFile\DefaultIcon"; ValueType: st
 Root: HKA; Subkey: "Software\Classes\EagerScriptFile\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\eager.exe"" run ""%1"""; Flags: uninsdeletekey
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\eager.exe"
+Name: "{group}\{#AppName}"; Filename: "{app}\eager.exe"; Parameters: "run ""{app}\examples\demo_story.es"""; WorkingDir: "{app}"
 Name: "{group}\{cm:UninstallProgram,{#AppName}}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\eager.exe"; Tasks: desktopicon
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\eager.exe"; Parameters: "run ""{app}\examples\demo_story.es"""; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\eager.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\eager.exe"; Parameters: "run ""{app}\examples\demo_story.es"""; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\_internal\__pycache__"

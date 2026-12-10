@@ -21,6 +21,7 @@ from eager.script import (
     ParsedSet,
     ParseError,
     ProjectConfig,
+    ScreenplayParser,
     parse,
     parse_iter,
     to_graph,
@@ -284,9 +285,17 @@ def test_parser_lines_starting_with_single_angle_bracket() -> None:
 
 
 def test_parse_iter_equivalence() -> None:
-    """Verify parse_iter yields exactly identical AST items as parse."""
+    """Verify parse_iter yields exactly identical AST items as parse.
+
+    parse_iter is eager (not streaming): it parses the whole input before
+    yielding, so equivalence with parse() is the pinned contract.
+    """
     assert parse(SAMPLE_SCRIPT) == list(parse_iter(SAMPLE_SCRIPT))
     assert parse(INLINE_CHOICE_SCRIPT) == list(parse_iter(INLINE_CHOICE_SCRIPT))
+    assert parse(SAMPLE_SCRIPT) == list(ScreenplayParser().parse_iter(SAMPLE_SCRIPT))
+    assert parse(SAMPLE_SCRIPT, recovery=True) == list(
+        parse_iter(SAMPLE_SCRIPT, recovery=True)
+    )
 
 
 def test_character_quoted_attributes_with_spaces() -> None:
@@ -926,3 +935,20 @@ def test_parser_unclosed_if_closes_before_next_label_and_hoists_recovery_errors(
     assert [lbl.name for lbl in labels] == ["first", "second"]
     assert len(if_nodes) == 1
     assert not if_nodes[0].is_closed
+
+
+def test_inline_choice_trailing_var_bracket_is_text_not_meta() -> None:
+    # "? Go to [place]" must keep [place] for runtime interpolation; only
+    # key=value bracket groups are choice metadata.
+    script = (
+        "## Start --- start\n"
+        "? Go to [place]\n"
+        "    Narrator: Going.\n"
+        "? Hurry [timeout=5]\n"
+        "    Narrator: Hurrying.\n"
+    )
+    items = parse(script)
+    choice_set = next(it for it in items if isinstance(it, ParsedChoiceSet))
+    texts = [opt.text for opt in choice_set.options]
+    assert texts == ["Go to [place]", "Hurry"]
+    assert choice_set.options[1].timeout == 5.0

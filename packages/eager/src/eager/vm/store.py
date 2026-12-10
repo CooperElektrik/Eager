@@ -46,10 +46,12 @@ def _wrap_value(
 class _RevertableMixin:
     """Shared undo-log binding for revertable mutable containers."""
 
-    _log: list[_UndoOp]
-    _on_mutate: Callable[[], None] | None
-    _is_undoing: Callable[[], bool] | None
-    _local_undoing: bool
+    # Class-level defaults satisfy definite-assignment; every subclass
+    # __init__ immediately replaces these via _init_tracking().
+    _log: list[_UndoOp] = []  # noqa: RUF012 - replaced per-instance by _init_tracking()
+    _on_mutate: Callable[[], None] | None = None
+    _is_undoing: Callable[[], bool] | None = None
+    _local_undoing: bool = False
 
     def _init_tracking(
         self,

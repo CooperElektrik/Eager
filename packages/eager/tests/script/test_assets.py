@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 import eager.script
 from eager.core.assets import resolve_visual_asset_candidates
 from eager.script import ParsedChoiceOption, ParsedChoiceSet, ParsedDialogue, ParsedHook, parse
@@ -309,3 +311,104 @@ def test_extract_asset_references_walks_if_blocks_recursively() -> None:
         assert ("character", "bob/worried") in ids
         assert ("audio", "match_strike") in ids
         assert ("voice", "bob_lost.ogg") in ids
+
+
+def test_extract_crossfade_and_video_refs() -> None:
+    text = """
+## Scene --- start
+~ crossfade_bgm theme.ogg
+~ video intro
+"""
+    refs, _ = extract_asset_references(eager.script.to_graph(eager.script.parse(text)))
+    by_kind = {(getattr(r.kind, "value", r.kind), r.identifier) for r in refs}
+    assert ("audio", "theme.ogg") in by_kind
+    assert ("video", "intro") in by_kind
+
+
+def test_check_assets_flags_missing_video_and_crossfade(tmp_path: Path) -> None:
+    (tmp_path / "assets").mkdir()
+    text = """
+## Scene --- start
+~ crossfade_bgm theme.ogg
+~ video intro
+"""
+    graph = eager.script.to_graph(eager.script.parse(text))
+    report = check_assets(graph, tmp_path / "assets")
+    missing_ids = {m.reference.identifier for m in report.missing}
+    assert missing_ids == {"theme.ogg", "intro"}
+
+
+def test_plain_reference_resolves_oversample_file(tmp_path: Path) -> None:
+    # A plain "classroom" reference must find a shipped classroom@2x.png.
+    bg_dir = tmp_path / "assets" / "bg"
+    bg_dir.mkdir(parents=True)
+    (bg_dir / "classroom@2x.png").write_bytes(b"x")
+    text = """
+## Scene --- start
+~ bg classroom
+"""
+    graph = eager.script.to_graph(eager.script.parse(text))
+    report = check_assets(graph, tmp_path / "assets")
+    assert report.missing == ()
+    assert report.resolved_count == 1
+
+
+def test_candidate_paths_include_oversample_variants() -> None:
+    cands = resolve_visual_asset_candidates("classroom")
+    assert "bg/classroom@2x.png" in cands or "classroom@2x.png" in cands
+
+
+def test_asset_catalog_invalidate_paths_no_rescan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """invalidate_paths updates cached index/inventory without any rglob rescan (U13)."""
+    from eager.core.assets import AssetCatalog
+
+    assets_dir = tmp_path / "assets"
+    (assets_dir / "bg").mkdir(parents=True)
+    (assets_dir / "bg" / "park.png").write_bytes(b"png")
+    (assets_dir / "bg" / "forest.png").write_bytes(b"png")
+
+    cat = AssetCatalog(assets_dir)
+    assert cat.scan().backgrounds == ("forest", "park")
+
+    def _forbid_rglob(_path: Path, pattern: str) -> None:
+        raise AssertionError(f"invalidate_paths must not rescan via rglob({pattern!r})")
+
+    monkeypatch.setattr(Path, "rglob", _forbid_rglob)
+
+    # Created file appears in the cached inventory with no rescan.
+    beach = assets_dir / "bg" / "beach.png"
+    beach.write_bytes(b"png")
+    assert cat.invalidate_paths([beach]) is True
+    assert "beach" in cat.scan().backgrounds
+    assert cat.resolve_by_kind("background", "beach") == beach.resolve()
+
+    # Deleted file disappears from inventory and resolution.
+    (assets_dir / "bg" / "park.png").unlink()
+    assert cat.invalidate_paths([assets_dir / "bg" / "park.png"]) is True
+    assert "park" not in cat.scan().backgrounds
+    assert cat.resolve_by_kind("background", "park") is None
+    assert "bg/park.png" not in cat.scan().raw_files
+
+
+def test_asset_catalog_invalidate_paths_fallback_cases(tmp_path: Path) -> None:
+    """No populated cache / directory path signal a full rescan; remove_paths forces removal."""
+    from eager.core.assets import AssetCatalog
+
+    assets_dir = tmp_path / "assets"
+    (assets_dir / "bg").mkdir(parents=True)
+    (assets_dir / "bg" / "park.png").write_bytes(b"png")
+
+    # Cache never populated -> caller must scan.
+    cold = AssetCatalog(assets_dir)
+    assert cold.invalidate_paths([assets_dir / "bg" / "park.png"]) is False
+    assert cold.remove_paths([assets_dir / "bg" / "park.png"]) is False
+
+    cat = AssetCatalog(assets_dir)
+    assert cat.scan().backgrounds == ("park",)
+    # Directory path = structure change -> False, cache untouched.
+    assert cat.invalidate_paths([assets_dir / "bg"]) is False
+    assert cat.scan().backgrounds == ("park",)
+    # remove_paths drops the entry even though the file still exists.
+    assert cat.remove_paths([assets_dir / "bg" / "park.png"]) is True
+    assert cat.scan().backgrounds == ()
+    assert cat.scan().raw_files == {}
