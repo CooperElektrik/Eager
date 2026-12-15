@@ -7,7 +7,7 @@ import importlib.metadata
 try:
     __version__ = importlib.metadata.version("eager-script-lsp")
 except (importlib.metadata.PackageNotFoundError, ImportError):
-    __version__ = "0.9.0"
+    __version__ = "0.10.0"
 
 from eager_script_lsp.server import EagerLanguageServer, create_server
 from eager_script_lsp.workspace import (

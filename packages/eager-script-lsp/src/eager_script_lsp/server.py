@@ -29,7 +29,7 @@ from eager_script_lsp.features import (
 )
 from eager_script_lsp.workspace import ScriptDocument, WorkspaceIndex, normalize_uri, uri_to_path
 
-_FALLBACK_SERVER_VERSION = "0.9.0"
+_FALLBACK_SERVER_VERSION = "0.10.0"
 
 
 def _detect_server_version() -> str:

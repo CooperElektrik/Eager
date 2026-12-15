@@ -242,7 +242,7 @@ wheels = [
 
 [[package]]
 name = "eager"
-version = "0.9.0"
+version = "0.10.0"
 source = { editable = "packages/eager" }
 
 [package.optional-dependencies]
@@ -266,7 +266,7 @@ provides-extras = ["gui", "dev"]
 
 [[package]]
 name = "eager-engine"
-version = "0.9.0"
+version = "0.10.0"
 source = { editable = "." }
 dependencies = [
     { name = "eager" },
@@ -309,7 +309,7 @@ dev = [
 
 [[package]]
 name = "eager-script-lsp"
-version = "0.9.0"
+version = "0.10.0"
 source = { editable = "packages/eager-script-lsp" }
 dependencies = [
     { name = "eager" },

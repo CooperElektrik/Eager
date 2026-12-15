@@ -15,20 +15,17 @@ The extension in `editors/vscode/` provides:
 - **Show Scene References** (`eager.showReferences`) to find all jumps/choices targeting a scene.
 - **Restart Language Server** (`eager.restartServer`) to stop and restart the LSP client.
 
-### Known limitation: "Warp & Play" handler is restored, launch still blocked upstream
+### Warp & Play
 
-The `eager.warpAndPlay` command ("Play from Here (Warp & Play)") is declared in the extension manifest and its handler is in place: it re-reads extension configuration on each invocation (so `eager.player.backend`/`eager.player.watch` changes apply without reloading), and when invoked from the Command Palette (no arguments) it falls back to the active editor and the scene at the cursor. It then opens an "Eager Player" terminal and runs the play command there. However, end-to-end launch still cannot work today:
+The `eager.warpAndPlay` command ("Play from Here (Warp & Play)") is declared in the extension manifest and launches the player at the target scene in an "Eager Player" terminal (`uv run eager play "<file>" --backend <backend> --warp "<scene>" [--watch]`). It re-reads extension configuration on each invocation (so `eager.player.backend` and `eager.player.watch` changes apply without reloading), and when invoked from the Command Palette (no arguments) it falls back to the active editor and the scene at the cursor.
 
-- No CodeLens provider is registered — neither in the VS Code extension client nor in the LSP server — so there is no "▶ Play from here" lens above scene headers to click; use the Command Palette command instead.
-- The command handler builds `uv run eager play "<file>" --backend <backend> --warp "<scene>" [--watch]`, but the `eager` CLI has no `play` subcommand and no `--warp` or `--watch` flag (it only provides `run`, `check`, `test-run`, and `new`), so the terminal command fails until `eager play` lands upstream.
-
-Treat "Warp & Play" as a known limitation / TODO, not a working feature. To play from the start, use `eager run` from a terminal (see [Getting Started](getting-started.md)).
+- Note: No CodeLens provider is registered in the LSP server, so there is no inline "▶ Play from here" lens above scene headers; invoke **Play from Here (Warp & Play)** from the Command Palette instead.
 
 ### Extension settings
 
 - `eager.server.path` (string, default `""`): Custom path/command used to launch `eager-script-lsp`; the extension appends `--stdio` to a custom command. When left empty, the default launch is `uv run --directory <workspace> eager-script-lsp --stdio`.
-- `eager.player.backend` (enum `pyglet` | `null`, default `pyglet`): Value re-read by the `eager.warpAndPlay` handler on each invocation and passed as `--backend` (the CLI's `run --backend` accepts only `pyglet` or `null`). The warp launch itself is currently blocked upstream (see the known limitation above), so this setting has no working effect today.
-- `eager.player.watch` (boolean, default `true`): Read by the `eager.warpAndPlay` handler, which would pass `--watch` — a flag the `eager` CLI does not support.
+- `eager.player.backend` (enum `pyglet` | `null`, default `pyglet`): Render player backend passed as `--backend` to `eager play` (re-read on each `eager.warpAndPlay` invocation).
+- `eager.player.watch` (boolean, default `true`): Appends `--watch` to `eager play` when enabled so edits hot-reload in the running player.
 
 The extension also registers file-system watchers for `**/*.es`, `**/game.toml`, `**/assets/**`, and `**/locales/*.json`, synchronises them to the language server, and disposes them with the extension (`context.subscriptions`).
 

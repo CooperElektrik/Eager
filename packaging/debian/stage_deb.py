@@ -218,7 +218,7 @@ def stage_debian_tree(app_dir: Path, staging_dir: Path, *, debian_root: Path = D
     raw_control = control_src.read_text(encoding="utf-8")
     fields = _parse_control_fields(raw_control)
     pkg_name = fields.get("Package", "eager")
-    pkg_version = _detect_version(fields.get("Version", "0.9.0"))
+    pkg_version = _detect_version(fields.get("Version", "0.10.0"))
     pkg_arch = _detect_architecture()
     maintainer = fields.get("Maintainer", "CooperElektrik <cooperelektrik@users.noreply.github.com>")
 

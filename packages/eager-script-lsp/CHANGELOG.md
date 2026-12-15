@@ -7,9 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-15
+
+### Added
+
+- Pull diagnostics: `supports_pull_diagnostics()`/`textDocument/diagnostic` with inter-file dependencies and workspace-diagnostic refresh (`workspace_diagnostic_refresh` when the client supports it); the debounced push (`text_document_publish_diagnostics`) path is retained as fallback with URI-generation guards.
+- Schema-driven completions: `compute_completions()` resolves engine-hook keyword arguments from `HOOK_SCHEMA` (`eager.core.hooks`), covering asset kinds (including `video`), positions, transitions, easings, scene ids, and variables for hooks such as `camera`, `video`, `unlock`, and `crossfade_bgm`, plus the `@input` directive.
+- Incremental workspace indexing: `WorkspaceIndex.update_document(..., rebuild_graphs=False)` on didChange, closed documents demoted to lean `DocumentSummary` entries, reverse-reference maps (`dependent_uris_for_labels`/`variables`/`assets`) so invalidation returns only affected URIs, and incremental asset invalidation (`AssetIndex.invalidate_asset_files()` via `AssetCatalog.invalidate_paths()`, no directory rescan for ordinary file events).
+- `--asset-dir` CLI flag (relative paths resolve against the workspace root), threaded through `create_server(asset_dir=...)` into `WorkspaceIndex` and preserved across re-initialization.
+
+### Changed
+
+- Request handlers now run on a thread pool (`@server.thread()`) with cooperative cancellation (`EagerLanguageServerProtocol`, `raise_if_cancelled()` → `JsonRpcRequestCancelled`) instead of blocking the server loop.
+- Pinned `pygls>=2.1,<3` and `lsprotocol==2025.0.0`; the package ships `py.typed`.
+
 ### Removed
 
-- Removed features dropped during consolidation and not present in the current server (the 0.4.0/0.5.0 entries describing them are historical): project-wide rename refactoring, code actions/quick fixes, inlay hints (`compute_inlay_hints()`), the color picker/decorator provider, and "Warp & Play" code lenses. `features.py` currently exposes only `compute_hover`, `compute_definition`, `compute_references`, `compute_document_symbols`, `compute_workspace_symbols`, `compute_diagnostics`, `compute_completions`, `compute_semantic_tokens`, `compute_folding_ranges`, and `compute_document_links`.
+- Removed features dropped during consolidation and not present in the current server (the 0.4.0/0.5.0 entries describing them are historical): project-wide rename refactoring, code actions/quick fixes, inlay hints (`compute_inlay_hints()`), the color picker/decorator provider, call hierarchy (`prepare_call_hierarchy`), and "Warp & Play" code lenses. `features.py` currently exposes only `compute_hover`, `compute_definition`, `compute_references`, `compute_document_symbols`, `compute_workspace_symbols`, `compute_diagnostics`, `compute_completions`, `compute_semantic_tokens`, `compute_folding_ranges`, and `compute_document_links`. (The VS Code `eager.warpAndPlay` command and the `eager play --warp` CLI remain; only the LSP code-lens provider is gone.)
+- Removed the `--tcp`/`--ws`/`--host`/`--port` transports and the `--check` batch mode: the server is stdio-only (`--stdio`/`--version`/`--asset-dir`, `start_io()`); use the `eager` CLI (`check`/`test-run`) for headless batch validation.
 
 ## [0.9.0] - 2026-11-09
 
@@ -88,7 +103,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Semantic Highlighting & Lenses**: Semantic tokens provider, color picker/decorator provider for `{color=...}` tags, inlay hints for character display names, and "Warp & Play" code lenses.
 - **CLI & Transport**: Standalone `eager-script-lsp` binary and `eager lsp` CLI integration supporting stdio, TCP socket, WebSocket, and a headless `--check` batch validator.
 
-[Unreleased]: https://github.com/CooperElektrik/Eager/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/CooperElektrik/Eager/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/CooperElektrik/Eager/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/CooperElektrik/Eager/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/CooperElektrik/Eager/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/CooperElektrik/Eager/compare/v0.5.0...v0.7.0

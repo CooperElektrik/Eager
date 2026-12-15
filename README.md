@@ -60,8 +60,8 @@ uv run pytest packages/ -q --tb=short -x
 uv run ruff check packages/
 
 # Run type checker across all packages
-(cd packages/eager && uvx basedpyright)
-(cd packages/eager-script-lsp && uvx basedpyright)
+(cd packages/eager && uv run basedpyright)
+(cd packages/eager-script-lsp && uv run basedpyright)
 
 # Verify architectural layer boundaries
 uv run lint-imports

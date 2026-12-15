@@ -88,7 +88,7 @@ from eager.script.parser import (
 from eager.script.tokens import ParseResult, TokenSpan
 from eager.script.validator import ValidationError, ValidationResult, validate
 
-__version__ = "0.9.0"
+__version__ = "0.10.0"
 
 __all__ = [
     "BUILTIN_HOOKS",

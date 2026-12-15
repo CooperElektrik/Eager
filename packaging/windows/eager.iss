@@ -2,7 +2,7 @@
 ; Compile with: iscc packaging/windows/eager.iss
 
 #define AppName "Eager"
-#define AppVersion "0.9.0"
+#define AppVersion "0.10.0"
 #define AppPublisher "Cooper"
 #define AppURL "https://github.com/CooperElektrik/Eager"
 #ifndef AppSourceDir
