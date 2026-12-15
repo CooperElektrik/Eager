@@ -19,7 +19,7 @@ The extension in `editors/vscode/` provides:
 
 The `eager.warpAndPlay` command ("Play from Here (Warp & Play)") is declared in the extension manifest and launches the player at the target scene in an "Eager Player" terminal (`uv run eager play "<file>" --backend <backend> --warp "<scene>" [--watch]`). It re-reads extension configuration on each invocation (so `eager.player.backend` and `eager.player.watch` changes apply without reloading), and when invoked from the Command Palette (no arguments) it falls back to the active editor and the scene at the cursor.
 
-- Note: No CodeLens provider is registered in the LSP server, so there is no inline "▶ Play from here" lens above scene headers; invoke **Play from Here (Warp & Play)** from the Command Palette instead.
+- An inline **▶ Play from here** CodeLens (`textDocument/codeLens`) appears above each scene header and invokes `eager.warpAndPlay`.
 
 ### Extension settings
 
@@ -37,6 +37,10 @@ Beyond diagnostics, completion, hover, and go-to-definition/references, the serv
 - **Document symbols** (`textDocument/documentSymbol`): The editor's outline/Breadcrumbs view lists scenes (with their nested declarations) for the current file.
 - **Folding ranges** (`textDocument/foldingRange`): Fold scenes, `@if`/`@elif`/`@else` blocks, and choice-option bodies.
 - **Document links** (`textDocument/documentLink`): Clickable links for `@include` paths and asset references (backgrounds, sprites, audio, voice) that resolve to files on disk.
+- **CodeLens** (`textDocument/codeLens`): Inline "▶ Play from here" action above scene headers wired to `eager.warpAndPlay`.
+- **Rename** (`textDocument/rename`): Cross-file symbol renaming for scenes and variables.
+- **Quick fixes** (`textDocument/codeAction`): Scaffold missing scenes for `E_UNDEFINED_LABEL` diagnostics.
+- **Formatting** (`textDocument/formatting`): Normalize indentation, trailing whitespace, and trailing newlines.
 - **Pull diagnostics** (`textDocument/diagnostic`): Clients that advertise pull diagnostics receive diagnostics on request (with unchanged-result reporting) instead of, or in addition to, pushed `publishDiagnostics` updates.
 
 ---

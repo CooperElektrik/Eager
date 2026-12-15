@@ -192,21 +192,25 @@ def test_initialize_advertises_registered_capabilities(tmp_path: Path) -> None:
     assert caps.workspace_symbol_provider is not None
 
 
-def test_initialize_does_not_advertise_unimplemented_capabilities(tmp_path: Path) -> None:
-    """Decision pin (T13): inlay hints, rename, code actions, and code lens stay unadvertised."""
+def test_initialize_advertises_implemented_and_omits_unimplemented_capabilities(
+    tmp_path: Path,
+) -> None:
+    """Inlay hints stay unadvertised while rename, code actions, code lens, and formatting are active."""
     s = create_server()
     caps = _drive_initialize(s, tmp_path).capabilities
 
     assert caps.inlay_hint_provider is None
-    assert caps.rename_provider is None
-    assert caps.code_action_provider is None
-    assert caps.code_lens_provider is None
+    assert caps.rename_provider is not None
+    assert caps.code_action_provider is not None
+    assert caps.code_lens_provider is not None
+    assert caps.document_formatting_provider is not None
 
     features = s.protocol.fm.features
     assert types.TEXT_DOCUMENT_INLAY_HINT not in features
-    assert types.TEXT_DOCUMENT_RENAME not in features
-    assert types.TEXT_DOCUMENT_CODE_ACTION not in features
-    assert types.TEXT_DOCUMENT_CODE_LENS not in features
+    assert types.TEXT_DOCUMENT_RENAME in features
+    assert types.TEXT_DOCUMENT_CODE_ACTION in features
+    assert types.TEXT_DOCUMENT_CODE_LENS in features
+    assert types.TEXT_DOCUMENT_FORMATTING in features
 
 
 def test_initialize_then_hover_round_trip(tmp_path: Path) -> None:

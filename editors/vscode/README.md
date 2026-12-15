@@ -9,7 +9,8 @@ Official VS Code extension for authoring **Eager-Script (`.es`)** visual novel s
 - **Auto-Completions**: Context-aware completions for scenes, characters, asset emotion sprites, engine hooks, and variables.
 - **Go to Definition & References**: Cross-file jumps, calls, choice targets, speaker definitions, and media files.
 - **Outline**: Document symbols (`textDocument/documentSymbol`) feed the editor outline/Breadcrumbs with the file's scenes and nested declarations.
-- **Warp & Play**: The `Play from Here (Warp & Play)` command is wired to run the player at a scene in the editor terminal (`eager play "<file>" --backend <backend> --warp "<scene>" [--watch]`); it re-reads `eager.player.backend`/`eager.player.watch` on each invocation and falls back to the active editor/cursor scene when invoked from the Command Palette. Known limitation: the `eager play` CLI form is not yet implemented upstream, so this command currently fails in the terminal until `eager play` lands (see the IDE guide).
+- **Warp & Play**: The `Play from Here (Warp & Play)` command and inline CodeLens (`▶ Play from here` above scene headers) launch the player at the target scene (`eager play "<file>" --backend <backend> --warp "<scene>" [--watch]`).
+- **Rename, Quick Fixes & Formatting**: Cross-file symbol rename (`textDocument/rename`), Quick Fix scene scaffolding for undefined labels (`textDocument/codeAction`), and document formatting (`textDocument/formatting`).
 - **Syntax Highlighting**: Built-in TextMate grammar plus LSP semantic tokens (full-document `textDocument/semanticTokens/full`).
 
 ## Installation

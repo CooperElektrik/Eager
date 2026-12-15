@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Declarative `[theme]` support in `game.toml` (`ProjectConfig.theme`), `HIGH_CONTRAST_THEME`, `Preferences.font_scale`/`high_contrast` controls in `PreferencesScreen`, and `GameSession.set_tts_callback()`/`speak()` self-voicing hook.
 - Built-in screen label localization (`_tr`), `QuickMenu` `"menu"` button, `locales/` script-dir fallback when `asset_dir` has no `locales/`, `--locale` on `eager run`/`play`, and `eager i18n extract|check`, `eager doctor`, and `eager export` CLI subcommands.
 - Gamepad/controller support in `PygletPlayer` (`pyglet.input.ControllerManager`) and video decode-error recovery in `PygletRenderer.draw_video()`.
+- LSP `textDocument/codeLens` ("▶ Play from here"), `textDocument/rename`, `textDocument/codeAction` (scene scaffolding for `E_UNDEFINED_LABEL`), and `textDocument/formatting` in `eager-script-lsp`.
 
 ### Changed
 

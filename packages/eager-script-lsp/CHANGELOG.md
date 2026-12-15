@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `textDocument/codeLens` (`compute_code_lenses`) emitting "▶ Play from here" lenses wired to `eager.warpAndPlay`.
+- `textDocument/rename` (`compute_rename`) for cross-file symbol renaming.
+- `textDocument/codeAction` (`compute_code_actions`) QuickFix scaffolding missing scenes for `E_UNDEFINED_LABEL` diagnostics.
+- `textDocument/formatting` (`compute_formatting`) normalizing indentation, trailing whitespace, and line endings.
+
 ## [0.10.0] - 2026-12-15
 
 ### Added

@@ -16,14 +16,18 @@ from pygls.protocol.language_server import LanguageServerProtocol
 
 from eager_script_lsp.features import (
     LEGEND,
+    compute_code_actions,
+    compute_code_lenses,
     compute_completions,
     compute_definition,
     compute_diagnostics,
     compute_document_links,
     compute_document_symbols,
     compute_folding_ranges,
+    compute_formatting,
     compute_hover,
     compute_references,
+    compute_rename,
     compute_semantic_tokens,
     compute_workspace_symbols,
 )
@@ -490,6 +494,36 @@ def create_server(asset_dir: str | None = None) -> EagerLanguageServer:
             lambda d, _p: compute_document_links(d, server.workspace_index),
             [],
             False,
+        ),
+        (
+            types.TEXT_DOCUMENT_CODE_LENS,
+            types.CodeLensOptions(resolve_provider=False),
+            lambda d, _p: compute_code_lenses(d),
+            [],
+            True,
+        ),
+        (
+            types.TEXT_DOCUMENT_RENAME,
+            None,
+            lambda d, p: compute_rename(d, server.workspace_index, p.position, p.new_name),
+            None,
+            False,
+        ),
+        (
+            types.TEXT_DOCUMENT_CODE_ACTION,
+            types.CodeActionOptions(code_action_kinds=[types.CodeActionKind.QuickFix]),
+            lambda d, p: compute_code_actions(
+                d, server.workspace_index, p.range, p.context.diagnostics
+            ),
+            [],
+            False,
+        ),
+        (
+            types.TEXT_DOCUMENT_FORMATTING,
+            None,
+            lambda d, p: compute_formatting(d, tab_size=p.options.tab_size),
+            [],
+            True,
         ),
     ):
 

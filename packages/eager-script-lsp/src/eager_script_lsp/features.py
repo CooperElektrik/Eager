@@ -20,6 +20,10 @@ from eager.script import IfBlockNode, ParsedChoiceSet, ParsedItem, ParsedLabel
 from eager.script.assets import check_assets
 from eager.script.expr import BUILTIN_EXPR_FUNCTIONS
 from lsprotocol.types import (
+    CodeAction,
+    CodeActionKind,
+    CodeLens,
+    Command,
     CompletionItem,
     CompletionItemKind,
     CompletionList,
@@ -42,6 +46,7 @@ from lsprotocol.types import (
     SymbolInformation,
     SymbolKind,
     TextEdit,
+    WorkspaceEdit,
 )
 
 from eager_script_lsp.workspace import (
@@ -66,14 +71,18 @@ __all__ = [
     "LEGEND",
     "SEMANTIC_TOKEN_MODIFIERS",
     "SEMANTIC_TOKEN_TYPES",
+    "compute_code_actions",
+    "compute_code_lenses",
     "compute_completions",
     "compute_definition",
     "compute_diagnostics",
     "compute_document_links",
     "compute_document_symbols",
     "compute_folding_ranges",
+    "compute_formatting",
     "compute_hover",
     "compute_references",
+    "compute_rename",
     "compute_semantic_tokens",
     "compute_workspace_symbols",
 ]
@@ -1211,3 +1220,118 @@ def compute_document_links(doc: ScriptDocument, workspace: WorkspaceIndex) -> li
                 )
             )
     return links
+
+
+_RENAME_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_QUOTED_LABEL_RE = re.compile(r"'([A-Za-z_][A-Za-z0-9_]*)'")
+
+
+def compute_code_lenses(doc: ScriptDocument) -> list[CodeLens]:
+    """Return 'Play from here' CodeLens items above every non-anonymous scene."""
+    lenses: list[CodeLens] = []
+    for sp in sorted(doc.scene_spans.values(), key=lambda s: s.range.start.line):
+        line = sp.range.start.line
+        lenses.append(
+            CodeLens(
+                range=Range(start=Position(line=line, character=0), end=Position(line=line, character=0)),
+                command=Command(
+                    title="▶ Play from here",
+                    command="eager.warpAndPlay",
+                    arguments=[doc.uri, sp.value],
+                ),
+            )
+        )
+    return lenses
+
+
+def compute_rename(
+    doc: ScriptDocument,
+    workspace: WorkspaceIndex,
+    position: Position,
+    new_name: str,
+) -> WorkspaceEdit | None:
+    """Rename a symbol across the workspace when *new_name* is a valid identifier."""
+    if not _RENAME_IDENT_RE.match(new_name):
+        return None
+    refs = compute_references(doc, workspace, position, include_declaration=True)
+    if not refs:
+        return None
+    changes: dict[str, list[TextEdit]] = {}
+    for loc in refs:
+        changes.setdefault(loc.uri, []).append(TextEdit(range=loc.range, new_text=new_name))
+    return WorkspaceEdit(changes=changes)
+
+
+def compute_code_actions(
+    doc: ScriptDocument,
+    workspace: WorkspaceIndex,
+    _range: Range,
+    diagnostics: Sequence[Diagnostic],
+) -> list[CodeAction]:
+    """Provide QuickFix code actions for undefined scene labels."""
+    del workspace
+    actions: list[CodeAction] = []
+    lines = doc.text.splitlines()
+    end_line = len(lines)
+    end_char = len(lines[-1]) if lines else 0
+    insert_pos = Position(line=max(0, end_line - 1 if lines else 0), character=end_char)
+    seen_labels: set[str] = set()
+    for diag in diagnostics:
+        if diag.code != "E_UNDEFINED_LABEL":
+            continue
+        m = _QUOTED_LABEL_RE.search(diag.message)
+        if m is None:
+            continue
+        label = m.group(1)
+        if label in seen_labels:
+            continue
+        seen_labels.add(label)
+        display = label.replace("_", " ").title()
+        snippet = f"\n\n## {display} --- {label}\nNarrator: ...\n"
+        actions.append(
+            CodeAction(
+                title=f"Create scene '{label}'",
+                kind=CodeActionKind.QuickFix,
+                diagnostics=[diag],
+                edit=WorkspaceEdit(
+                    changes={
+                        doc.uri: [
+                            TextEdit(
+                                range=Range(start=insert_pos, end=insert_pos),
+                                new_text=snippet,
+                            )
+                        ]
+                    }
+                ),
+            )
+        )
+    return actions
+
+
+def compute_formatting(doc: ScriptDocument, *, tab_size: int = 4) -> list[TextEdit]:
+    """Normalize leading tabs, trailing whitespace, and trailing newline."""
+    if not doc.text:
+        return []
+    indent_unit = " " * max(1, tab_size)
+    raw_lines = doc.text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    formatted_lines: list[str] = []
+    for raw in raw_lines:
+        stripped_end = raw.rstrip()
+        leading_len = len(stripped_end) - len(stripped_end.lstrip(" \t"))
+        prefix = stripped_end[:leading_len].replace("\t", indent_unit)
+        formatted_lines.append(prefix + stripped_end[leading_len:])
+    formatted = "\n".join(formatted_lines).rstrip("\n") + "\n"
+    if formatted == doc.text:
+        return []
+    orig_lines = doc.text.splitlines(keepends=True)
+    end_line = len(orig_lines)
+    end_char = len(orig_lines[-1]) if orig_lines and not orig_lines[-1].endswith(("\n", "\r")) else 0
+    return [
+        TextEdit(
+            range=Range(
+                start=Position(line=0, character=0),
+                end=Position(line=end_line, character=end_char),
+            ),
+            new_text=formatted,
+        )
+    ]
