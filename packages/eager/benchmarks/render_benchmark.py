@@ -708,9 +708,6 @@ def _worker_main(argv: list[str]) -> int:
     parser.add_argument("--stage-only", action="store_true")
     parser.add_argument("--asset-dir", type=str, default="")
     parser.add_argument("--output-json", type=str, default="")
-    # Accepted for backward compatibility; formerly selected a PIL-adapter
-    # preset. No backend consumes it anymore (deprecated no-op).
-    parser.add_argument("--preset", type=str, default=None, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
     scenario_names = args.scenarios or list(SCENARIOS)
@@ -985,18 +982,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Run directly in process instead of worker subprocess (only safe for single backend)",
     )
-    parser.add_argument(
-        "--preset",
-        type=str,
-        default=None,
-        help="Deprecated no-op (formerly selected a PIL-adapter preset; kept for caller compatibility)",
-    )
     args = parser.parse_args(argv)
-    if args.preset is not None:
-        print(
-            "warning: --preset is deprecated and has no effect (accepted for compatibility)",
-            file=sys.stderr,
-        )
 
     # Resolution parsing
     try:

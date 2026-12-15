@@ -135,7 +135,7 @@ environment surface is:
   place of regular Pillow (the two are mutually exclusive; there is no
   `software-simd` extra).
 - `packages/eager/benchmarks/render_benchmark.py` — render benchmark
-  harness; its `--preset` flag is a deprecated no-op.
+  harness.
 - `examples/run_demo.py` and `examples/after_the_bell/run_demo.py` —
   launchers for the bundled demos (the latter is the reference embedding
   host for [Embedding & Runtime](embedding-and-runtime.md)).

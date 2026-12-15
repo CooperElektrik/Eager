@@ -79,6 +79,7 @@
   },
   "scripts": {
     "compile": "tsc -p ./ && esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node",
+    "test": "node --test test/*.test.mjs",
     "watch": "tsc -watch -p ./ & esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --watch",
     "package": "vsce package",
     "vscode:prepublish": "npm run compile"

@@ -53,11 +53,12 @@ jobs:
           node-version: "20"
           cache: npm
           cache-dependency-path: editors/vscode/package-lock.json
-      - name: VS Code extension compile and package
+      - name: VS Code extension compile, test, and package
         working-directory: editors/vscode
         run: |
           npm ci
           npm run compile
+          npm test
           npx vsce package --out /tmp/eager-script-vscode.vsix
 
   test:

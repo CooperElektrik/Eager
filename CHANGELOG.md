@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Built-in screen label localization (`_tr`), `QuickMenu` `"menu"` button, `locales/` script-dir fallback when `asset_dir` has no `locales/`, `--locale` on `eager run`/`play`, and `eager i18n extract|check`, `eager doctor`, and `eager export` CLI subcommands.
 - Gamepad/controller support in `PygletPlayer` (`pyglet.input.ControllerManager`) and video decode-error recovery in `PygletRenderer.draw_video()`.
 - LSP `textDocument/codeLens` ("▶ Play from here"), `textDocument/rename`, `textDocument/codeAction` (scene scaffolding for `E_UNDEFINED_LABEL`), and `textDocument/formatting` in `eager-script-lsp`.
+- Deterministic fuzz, security-containment, and performance smoke tests (`test_fuzz_and_security.py`, `test_perf_smoke.py`), plus automated VS Code extension tests (`editors/vscode/test/extension.test.mjs`).
+
+### Removed
+
+- Removed the deprecated `--preset` no-op flag from `packages/eager/benchmarks/render_benchmark.py`.
 
 ### Changed
 

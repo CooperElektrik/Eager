@@ -129,6 +129,7 @@ modules = [
 ]
 
 [tool.basedpyright]
+typeCheckingMode = "standard"
 pythonVersion = "3.11"
 pythonPlatform = "All"
 include = ["examples", "scripts", "packaging"]
