@@ -96,6 +96,8 @@ jobs:
         run: |
           # Tests needing pyglet skip themselves via pytest.importorskip("pyglet").
           .venv/bin/pytest packages/ -q --tb=short
+      - name: Install optional GUI dependency for type checking
+        run: uv pip install pyglet
       - name: Type check headless (basedpyright)
         run: |
           (cd packages/eager && ../../.venv/bin/basedpyright)
