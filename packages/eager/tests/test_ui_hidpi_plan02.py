@@ -460,34 +460,38 @@ def test_pyglet_hidpi_dual_projection_retained_batch_and_9slice(
     assert g1 == g2 and hash(g1) == hash(g2)
     assert g1 != g3
 
-    renderer = PygletRenderer(width=640, height=360)
-    renderer.asset_resolver.register_asset_metadata("ui/panel@2x", oversample=2.0)
-    assert renderer.asset_resolver.get_oversample("ui/panel@2x") == 2.0
-    assert renderer.asset_resolver.get_oversample("chars/hero@3x") == 3.0
+    win = pyglet.window.Window(width=640, height=360, visible=False)
+    try:
+        renderer = PygletRenderer(width=640, height=360, window=win)
+        renderer.asset_resolver.register_asset_metadata("ui/panel@2x", oversample=2.0)
+        assert renderer.asset_resolver.get_oversample("ui/panel@2x") == 2.0
+        assert renderer.asset_resolver.get_oversample("chars/hero@3x") == 3.0
 
-    renderer.pixel_ratio = 2.0
-    renderer.begin_frame()
-    renderer.draw_text(10.2, 20.3, "Crisp HiDPI", font_size=16)
-    renderer.draw_frame(Frame("ui/panel@2x", 10.0, 10.0, 120.0, 60.0, left=8, right=8, top=8, bottom=8))
-    renderer.flush_ui()
+        renderer.pixel_ratio = 2.0
+        renderer.begin_frame()
+        renderer.draw_text(10.2, 20.3, "Crisp HiDPI", font_size=16)
+        renderer.draw_frame(Frame("ui/panel@2x", 10.0, 10.0, 120.0, 60.0, left=8, right=8, top=8, bottom=8))
+        renderer.flush_ui()
 
-    assert len(renderer._label_pool) == 1
-    lbl = renderer._label_pool[0]
-    assert lbl.dpi == 192
-    # Snapped physical coord = round(10.2 * 2) / 2 * 2 = 20.0
-    assert lbl.x == pytest.approx(20.0)
-    assert len(renderer._frame_pool) == 1
+        assert len(renderer._label_pool) == 1
+        lbl = renderer._label_pool[0]
+        assert lbl.dpi == 192
+        # Snapped physical coord = round(10.2 * 2) / 2 * 2 = 20.0
+        assert lbl.x == pytest.approx(20.0)
+        assert len(renderer._frame_pool) == 1
 
-    # Next frame with same ratio does NOT reassign label.dpi and reuses retained frame vertex list
-    vlist_first = renderer._frame_pool[0][0]
-    renderer.begin_frame()
-    renderer.draw_text(10.2, 20.3, "Crisp HiDPI", font_size=16)
-    renderer.draw_frame(Frame("ui/panel@2x", 20.0, 20.0, 140.0, 80.0, left=8, right=8, top=8, bottom=8))
-    renderer.flush_ui()
-    assert renderer._frame_pool[0][0] is vlist_first
+        # Next frame with same ratio does NOT reassign label.dpi and reuses retained frame vertex list
+        vlist_first = renderer._frame_pool[0][0]
+        renderer.begin_frame()
+        renderer.draw_text(10.2, 20.3, "Crisp HiDPI", font_size=16)
+        renderer.draw_frame(Frame("ui/panel@2x", 20.0, 20.0, 140.0, 80.0, left=8, right=8, top=8, bottom=8))
+        renderer.flush_ui()
+        assert renderer._frame_pool[0][0] is vlist_first
 
-    # Group.visible subtree toggling
-    renderer.set_ui_visible(False)
-    assert renderer._ui_root_group.visible is False
-    renderer.set_stage_visible(False)
-    assert renderer._stage_root_group.visible is False
+        # Group.visible subtree toggling
+        renderer.set_ui_visible(False)
+        assert renderer._ui_root_group.visible is False
+        renderer.set_stage_visible(False)
+        assert renderer._stage_root_group.visible is False
+    finally:
+        win.close()
