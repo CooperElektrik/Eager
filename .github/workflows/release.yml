@@ -1,0 +1,117 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  publish-pypi:
+    name: Build & Publish PyPI Packages
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    environment: pypi
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+      - name: Build wheels and sdists
+        run: uv build --all-packages --out-dir dist-pypi
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist-pypi
+
+  build-artifacts:
+    name: Build Standalone (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: debian
+          - os: windows-latest
+            platform: windows
+          - os: macos-latest
+            platform: macos
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+      - name: Install workspace and PyInstaller
+        run: |
+          uv sync --locked --all-packages
+          uv pip install pyinstaller
+      - name: Build standalone export (${{ matrix.platform }})
+        run: uv run python packaging/build_export.py --platform ${{ matrix.platform }} --output dist/${{ matrix.platform }}
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: eager-${{ matrix.platform }}
+          path: |
+            dist/${{ matrix.platform }}.deb
+            dist/${{ matrix.platform }}.dmg
+            dist/${{ matrix.platform }}-installer/*.exe
+          if-no-files-found: warn
+
+  build-vscode:
+    name: Build VS Code Extension
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+      - name: Compile and package VSIX
+        working-directory: editors/vscode
+        run: |
+          npm ci
+          npm run compile
+          npx vsce package
+      - name: Upload VSIX
+        uses: actions/upload-artifact@v4
+        with:
+          name: eager-vscode
+          path: editors/vscode/*.vsix
+
+  github-release:
+    name: Create GitHub Release
+    needs: [publish-pypi, build-artifacts, build-vscode]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-artifacts/**
+          generate_release_notes: true
+
+  publish-vscode:
+    name: Publish VS Code Extension
+    needs: [build-vscode, github-release]
+    if: ${{ secrets.VSCE_PAT != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: eager-vscode
+          path: vsix
+      - name: Publish to VS Code Marketplace
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: npx @vscode/vsce publish --packagePath vsix/*.vsix

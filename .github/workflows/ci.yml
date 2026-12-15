@@ -31,24 +31,58 @@ jobs:
           uv run basedpyright
       - name: Docs build
         run: uv run mkdocs build --strict
+      - name: Package wheel and sdist audit
+        run: |
+          uv build --all-packages --out-dir dist-audit
+          python -c "
+          import glob, zipfile
+          eager_whls = glob.glob('dist-audit/eager-0.*.whl')
+          lsp_whls = glob.glob('dist-audit/eager_script_lsp-*.whl')
+          assert eager_whls and lsp_whls, (eager_whls, lsp_whls)
+          with zipfile.ZipFile(eager_whls[0]) as z:
+              names = set(z.namelist())
+              assert 'eager/py.typed' in names
+              assert 'eager/template/game.toml' in names
+              assert 'eager/template/main.es' in names
+          with zipfile.ZipFile(lsp_whls[0]) as z:
+              assert 'eager_script_lsp/py.typed' in set(z.namelist())
+          print('Wheel audit passed:', eager_whls[0], lsp_whls[0])
+          "
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
           cache: npm
           cache-dependency-path: editors/vscode/package-lock.json
-      - name: VS Code extension compile
+      - name: VS Code extension compile and package
         working-directory: editors/vscode
         run: |
           npm ci
           npm run compile
+          npx vsce package --out /tmp/eager-script-vscode.vsix
 
   test:
-    name: Test (Python ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    name: Test (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.14"]
+        include:
+          - os: ubuntu-latest
+            python-version: "3.11"
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: ubuntu-latest
+            python-version: "3.13"
+          - os: ubuntu-latest
+            python-version: "3.14"
+          - os: windows-latest
+            python-version: "3.11"
+          - os: windows-latest
+            python-version: "3.14"
+          - os: macos-latest
+            python-version: "3.11"
+          - os: macos-latest
+            python-version: "3.14"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -62,15 +96,20 @@ jobs:
         run: |
           uv sync --locked --all-packages
           git diff --exit-code uv.lock
-      - name: Install virtual display
+      - name: Install virtual display (Linux)
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb libgl1-mesa-dri
-      - name: Run test suite
+      - name: Run test suite (Linux)
+        if: runner.os == 'Linux'
         env:
           # Runners have no GPU; force Mesa's software rasterizer for the Xvfb GLX context.
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: xvfb-run -a -s "-screen 0 1920x1080x24" uv run pytest packages/ -q --tb=short
+      - name: Run test suite (Windows / macOS)
+        if: runner.os != 'Linux'
+        run: uv run pytest packages/ -q --tb=short
 
   headless:
     name: Headless (No [gui] extra)
@@ -102,3 +141,6 @@ jobs:
         run: |
           (cd packages/eager && ../../.venv/bin/basedpyright)
           (cd packages/eager-script-lsp && ../../.venv/bin/basedpyright)
+      - name: Coverage report
+        run: |
+          uv run --with pytest-cov pytest packages/ --cov=eager --cov=eager_script_lsp --cov-report=term-missing:skip-covered -q

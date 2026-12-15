@@ -237,10 +237,9 @@ Additional `build_export.py` options:
 - `--project-dir <dir>` — bundle a project directory instead of the
   bundled examples: copies its `game.toml`, `assets/`, `locales/`,
   `scripts/`, `fonts/` (whichever exist) and top-level `*.es` files.
-- `--script <file.es>` — bundle a single `.es` file, plus any sibling
-  `assets/`, `locales/`, and `fonts/` directories. **Caveat:** sibling
-  `.es` files are *not* copied, so a script that `@include`s a sibling
-  file exports broken — use `--project-dir` for multi-file projects.
+- `--script <file.es>` — bundle a single `.es` file, its transitively
+  `@include`d `.es` files, plus any sibling `assets/`, `locales/`, and
+  `fonts/` directories.
 - `--no-precompile-ir` — skip pre-compiling `.es` screenplays to
   `.es.ir.json` IR caches.
 - `--font-dir <dir>` — additional bundled font directory, prioritised

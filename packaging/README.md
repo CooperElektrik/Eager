@@ -89,10 +89,8 @@ Prerequisites). Additional `build_export.py` options:
 - `--project-dir <dir>` — bundle a project directory (its `game.toml`,
   `assets/`, `locales/`, `scripts/`, `fonts/` and top-level `*.es` files)
   instead of the bundled examples.
-- `--script <file.es>` — bundle one `.es` file plus sibling `assets/`,
-  `locales/`, and `fonts/` directories. Sibling `.es` files are **not**
-  copied, so `@include` of a sibling file breaks in `--script` exports —
-  use `--project-dir` for multi-file projects.
+- `--script <file.es>` — bundle one `.es` file, its transitively `@include`d
+  `.es` files, plus sibling `assets/`, `locales/`, and `fonts/` directories.
 - `--no-precompile-ir` — skip pre-compiling `.es` files to `.es.ir.json`
   IR caches.
 - `--font-dir <dir>` — extra bundled font directory, prioritised ahead of
@@ -122,13 +120,9 @@ unused GUI/test/build modules (e.g. `tkinter`, `unittest`, `pip`,
 - **`dist/<platform>/`** — standalone application directory containing the
   `eager` executable, `_internal/` runtime directory (in `onedir` mode),
   bundled fonts, pre-compiled `.es.ir.json` IR caches, and project/example assets.
-- **`dist/windows-installer/`** — Inno Setup `.exe` installer (Windows only).
-- **`dist/debian.deb`** — FHS-compliant Debian package (Debian/Ubuntu only).
-
-Note the limitation: `--output` controls only the application directory.
-The installer and `.deb` destinations are hardcoded in `build_export.py`
-to `dist/windows-installer/` and `dist/debian.deb` (via `dist/debian`)
-respectively, whatever `--output` says.
+- **`dist/windows-installer/`** (or `<output>-installer/` when `--output` is set) — Inno Setup `.exe` installer (Windows only).
+- **`dist/debian.deb`** (or `<output>.deb` when `--output` is set) — FHS-compliant Debian package (Debian/Ubuntu only).
+- **`dist/macos.app` / `dist/macos.dmg`** (or `<output>.app` / `<output>.dmg` when `--output` is set) — macOS `.app` bundle and `.dmg` disk image (macOS only).
 
 ## How it works
 

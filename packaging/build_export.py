@@ -453,7 +453,18 @@ def build_pyinstaller(
     elif script is not None:
         scr = script.resolve()
         if scr.exists():
-            shutil.copy2(scr, output / scr.name)
+            _ensure_eager_on_sys_path()
+            from eager.script.includes import discover_includes
+
+            included = discover_includes(scr, missing_ok=True) or [scr]
+            for inc in included:
+                try:
+                    rel_path = inc.relative_to(scr.parent)
+                except ValueError:
+                    rel_path = Path(inc.name)
+                dest = output / rel_path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(inc, dest)
         for folder_name in ("assets", "locales", "fonts"):
             src_folder = scr.parent / folder_name
             if src_folder.is_dir():
@@ -538,13 +549,35 @@ def package_debian(app_dir: Path, output: Path) -> None:
     build_deb(app_dir, output)
 
 
+def package_macos(app_dir: Path, output: Path) -> None:
+    """Wrap the macOS app dir into a .app bundle and .dmg disk image."""
+    macos_dir = REPO_ROOT / "packaging" / "macos"
+    if str(macos_dir) not in sys.path:
+        sys.path.insert(0, str(macos_dir))
+    from stage_macos import build_macos_bundle
+
+    dmg_path = build_macos_bundle(app_dir, output, create_dmg=True)
+    print(f"\nmacOS disk image at: {dmg_path}")
+
+
+def _resolve_package_output(platform: str, explicit_output: Path | None) -> Path:
+    """Resolve installer / .deb / .dmg output path, honoring explicit --output."""
+    if explicit_output is not None:
+        if platform == "windows":
+            return explicit_output.parent / f"{explicit_output.name}-installer"
+        return explicit_output
+    if platform == "windows":
+        return REPO_ROOT / "dist" / "windows-installer"
+    return REPO_ROOT / "dist" / platform
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Build standalone Eager exports for Windows and Debian."
+        description="Build standalone Eager exports for Windows, Debian, and macOS."
     )
     parser.add_argument(
         "--platform",
-        choices=["auto", "windows", "debian"],
+        choices=["auto", "windows", "debian", "macos"],
         default="auto",
         help="Target platform (default: auto-detect from sys.platform).",
     )
@@ -598,12 +631,14 @@ def main(argv: list[str] | None = None) -> int:
         host_platform = "windows"
     elif sys.platform.startswith("linux"):
         host_platform = "debian"
+    elif sys.platform == "darwin":
+        host_platform = "macos"
     else:
         host_platform = sys.platform
 
     if args.platform == "auto":
         platform = host_platform
-        if platform not in ("windows", "debian"):
+        if platform not in ("windows", "debian", "macos"):
             print(f"warning: auto-detected platform '{platform}'; building generic export")
     else:
         platform = args.platform
@@ -629,10 +664,13 @@ def main(argv: list[str] | None = None) -> int:
         force=args.force,
     )
 
+    pkg_out = _resolve_package_output(platform, args.output)
     if platform == "windows":
-        package_windows(app_dir, REPO_ROOT / "dist" / "windows-installer")
+        package_windows(app_dir, pkg_out)
     elif platform == "debian":
-        package_debian(app_dir, REPO_ROOT / "dist" / "debian")
+        package_debian(app_dir, pkg_out)
+    elif platform == "macos":
+        package_macos(app_dir, pkg_out)
 
     print("\nDone.")
     return 0

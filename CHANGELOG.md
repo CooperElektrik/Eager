@@ -15,8 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `W_INVALID_CHOICE_TIMEOUT` validator warning when a timed choice specifies `timeout <= 0`.
 - `GameSession.suspend(..., allow_save=True)` opt-in and `GameSession.can_save` property for embedders managing custom re-entry state.
 - Stability, Deprecation & Migration guide (`docs/guides/stability-and-migration.md`) plus golden schema/IR-cache and `__all__` public API contract tests.
+- macOS `.app`/`.dmg` staging script (`packaging/macos/stage_macos.py`) and `--platform macos` support in `packaging/build_export.py`.
+- Automated release workflow (`.github/workflows/release.yml`) for PyPI, standalone exports, GitHub Releases, and VS Code Marketplace, plus cross-OS CI matrix (`ubuntu-latest`, `windows-latest`, `macos-latest`), wheel/sdist audit, and coverage reporting in `.github/workflows/ci.yml`.
 
 ### Changed
+
+- `packaging/build_export.py` now bundles transitive `@include`d `.es` scripts in `--script` mode and honors `--output` for Windows installer, Debian `.deb`, and macOS `.app`/`.dmg` outputs.
 
 - `get_default_save_dir()` now uses platform-native data directories (`%LOCALAPPDATA%\eager\<slug>` on Windows, `~/Library/Application Support/eager/<slug>` on macOS, `~/.local/share/eager/<slug>` on Linux/POSIX) when `XDG_DATA_HOME` is unset, while preserving `XDG_DATA_HOME` as an explicit override on all platforms.
 - `TransitionKind.from_str()` now logs a warning when falling back to `cut`, and `StageCompositor.set_camera()` catches unknown easing names with a warning and falls back to `ease_in_out_quad` (matching `~ move`).
