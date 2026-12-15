@@ -56,6 +56,7 @@ from eager.script.graph import to_graph
 from eager.script.includes import load_graph_with_cache, parse_file
 from eager.script.parser import slugify
 from eager.session.saves import SaveController
+from eager.ui.theme import DEFAULT_THEME, HIGH_CONTRAST_THEME, ThemeSpec
 from eager.vm.runtime import StoryRuntimeError, StoryVM
 
 logger = logging.getLogger(__name__)
@@ -189,13 +190,14 @@ class GameSession:
         self.locales_dir: Path | None = None
         if self.asset_dir is not None:
             cand = self.asset_dir.parent / "locales"
-            self.locales_dir = (
-                cand
-                if cand.is_dir()
-                else (self.asset_dir / "locales" if (self.asset_dir / "locales").is_dir() else None)
-            )
-        elif self.script_path is not None and (self.script_path.parent / "locales").is_dir():
-            self.locales_dir = self.script_path.parent / "locales"
+            if cand.is_dir():
+                self.locales_dir = cand
+            elif (self.asset_dir / "locales").is_dir():
+                self.locales_dir = self.asset_dir / "locales"
+        if self.locales_dir is None and self.script_path is not None:
+            script_locales = self.script_path.parent / "locales"
+            if script_locales.is_dir():
+                self.locales_dir = script_locales
         self.translations: TranslationTable = load_locale_table(
             self.locales_dir, getattr(self.preferences, "locale", "en")
         )
@@ -205,6 +207,11 @@ class GameSession:
         self._pending_hook_result_var: str | None = None
         self._computed_vars: dict[str, Callable[[], Any]] = {}
         self._video_paused_channels: list[str] = []
+        self._tts_callback: Callable[[str], None] | None = None
+        theme_cfg = getattr(config, "theme", None) if config is not None else None
+        self._base_theme: ThemeSpec = (
+            ThemeSpec.from_dict(theme_cfg) if isinstance(theme_cfg, dict) and theme_cfg else DEFAULT_THEME
+        )
         logger.debug(
             "Initialized GameSession (backend=%r, save_dir=%s, asset_dir=%s)",
             self.backend,
@@ -310,6 +317,7 @@ class GameSession:
         self._fps: float = 0.0
         self._last_event: StoryEvent | None = None
         self._on_quit = self._on_fullscreen = None
+        self.apply_preferences()
 
     @property
     def ui_state(self) -> UIState:
@@ -430,12 +438,35 @@ class GameSession:
         return self._playtime
 
     def apply_preferences(self) -> None:
-        """Apply current preferences to audio mixer."""
+        """Apply current preferences to audio mixer and screen theme."""
         self.audio.set_master_volume(self.preferences.master_volume)
         self.audio.set_channel_volume("music", self.preferences.music_volume)
         self.audio.set_channel_volume("sound", self.preferences.sfx_volume)
         self.audio.set_channel_volume("voice", self.preferences.voice_volume)
         self.audio.set_channel_volume("ambient", getattr(self.preferences, "ambient_volume", 0.8))
+        screens = getattr(self, "screens", None)
+        if screens is not None and hasattr(screens, "set_theme"):
+            active_theme = (
+                HIGH_CONTRAST_THEME
+                if getattr(self.preferences, "high_contrast", False)
+                else self._base_theme
+            )
+            screens.set_theme(
+                active_theme, font_scale=float(getattr(self.preferences, "font_scale", 1.0))
+            )
+
+    def set_tts_callback(self, callback: Callable[[str], None] | None) -> None:
+        """Register (or clear) a self-voicing / TTS callback for dialogue and choices."""
+        self._tts_callback = callback
+
+    def speak(self, text: str) -> None:
+        """Forward *text* to the registered TTS callback, if any."""
+        if self._tts_callback is None or not text:
+            return
+        try:
+            self._tts_callback(text)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("TTS callback error: %s", exc)
 
     def save_preferences(self) -> None:
         self.preferences.save(self.save_manager.save_dir / "preferences.json")
@@ -641,10 +672,15 @@ class GameSession:
                 else:
                     self.pacer.sync_beat_seen(None)
 
-                if isinstance(event, ChoicePromptEvent):
+                if isinstance(event, DialogueEvent):
+                    self.speak(f"{event.speaker}: {event.text}" if event.speaker else event.text)
+                elif isinstance(event, ChoicePromptEvent):
                     self.pacer.sync_choice_timeout(event)
                     if self.overlay is not None:
                         self.overlay.set_choice_options(event.options)
+                    opts_text = ", ".join(opt.text for opt in event.options if opt.enabled)
+                    if opts_text:
+                        self.speak(f"Choices: {opts_text}")
                 elif isinstance(event, StoryEndEvent):
                     self.is_finished = True
                     self.mode = "ended"

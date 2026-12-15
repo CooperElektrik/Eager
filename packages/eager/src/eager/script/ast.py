@@ -401,6 +401,7 @@ class ProjectConfig:
     scale_mode: str = "letterbox"
     custom_hooks: dict[str, str] = field(default_factory=dict)
     computed_vars: dict[str, str] = field(default_factory=dict)
+    theme: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def load(cls, toml_path: Path) -> ProjectConfig:
@@ -426,6 +427,28 @@ class ProjectConfig:
                     scene_bgs[str(sc_id)] = (sd, "crossfade", 0.5)
         ext = data.get("extensions", {})
         ext = ext if isinstance(ext, dict) else {}
+        theme_data: dict[str, Any] = {}
+        raw_theme = data.get("theme")
+        if isinstance(raw_theme, dict):
+            theme_data = dict(raw_theme)
+        elif isinstance(raw_theme, str) and raw_theme.strip():
+            base_dir = toml_path.resolve().parent
+            cand = (base_dir / raw_theme.strip()).resolve()
+            if cand.is_relative_to(base_dir) and cand.is_file():
+                try:
+                    if cand.suffix.lower() == ".json":
+                        import json
+
+                        loaded = json.loads(cand.read_text(encoding="utf-8"))
+                    else:
+                        with open(cand, "rb") as tf:
+                            loaded = tomllib.load(tf)
+                    if isinstance(loaded, dict):
+                        theme_data = dict(loaded)
+                except Exception as exc:  # noqa: BLE001
+                    import logging
+
+                    logging.getLogger(__name__).warning("Failed to load theme file %s: %s", cand, exc)
         return cls(
             title=game.get("title", "Untitled Project"),
             version=game.get("version", "0.1.0"),
@@ -437,6 +460,7 @@ class ProjectConfig:
             scale_mode=str(win.get("scale_mode") or pres.get("scale_mode", "letterbox")),
             custom_hooks=_parse_extension_map(ext.get("custom_hooks")),
             computed_vars=_parse_extension_map(ext.get("computed_vars")),
+            theme=theme_data,
         )
 
 

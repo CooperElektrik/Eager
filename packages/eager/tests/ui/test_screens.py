@@ -139,11 +139,12 @@ class TestScreensAndProject:
         session.screens.register(pref_screen)
         session.screens.show("preferences", _as_session(session))
 
-        # Buttons: Fullscreen, Skip Unseen, Autosave, Language, Back
-        assert len(pref_screen.buttons) == 5
+        # Buttons: Fullscreen, Skip Unseen, Autosave, High Contrast, Language, Back
+        assert len(pref_screen.buttons) == 6
         fs_btn = next(b for b in pref_screen.buttons if "Fullscreen" in b.text)
         skip_btn = next(b for b in pref_screen.buttons if "Skip Unseen" in b.text)
         assert any("Autosave" in b.text for b in pref_screen.buttons)
+        assert any("High Contrast" in b.text for b in pref_screen.buttons)
         assert any("Language:" in b.text for b in pref_screen.buttons)
 
         # Test options buttons (Fullscreen & Skip Unseen toggles)

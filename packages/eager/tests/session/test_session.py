@@ -1597,3 +1597,26 @@ def test_session_suspend_allow_save_opt_in(tmp_path: Path) -> None:
 
     session.resume(advance=False)
     assert session.can_save is True
+
+
+def test_session_tts_callback_and_locales_fallback(tmp_path: Path) -> None:
+    assets_dir = tmp_path / "assets"
+    assets_dir.mkdir()
+    locales_dir = tmp_path / "locales"
+    locales_dir.mkdir()
+    (locales_dir / "ja.json").write_text('{"Hello.": "こんにちは。"}', encoding="utf-8")
+    script = tmp_path / "main.es"
+    script.write_text("## Start --- start\nAlice: Hello.\n", encoding="utf-8")
+
+    session = GameSession(script, asset_dir=assets_dir, save_dir=tmp_path / "saves", headless=True)
+    assert session.locales_dir == locales_dir
+
+    spoken: list[str] = []
+    session.set_tts_callback(spoken.append)
+    session.advance()
+    assert spoken == ["Alice: Hello."]
+
+    # QuickMenu "menu" action opens game_menu
+    assert session.input_router._handle_quick_action("menu") is True
+    assert session.screens.active_screen is not None
+    assert session.screens.active_screen.name == "game_menu"

@@ -855,18 +855,23 @@ class PygletRenderer(Renderer):
     def draw_video(self) -> bool:
         if not self.is_video_playing():
             return False
-        if (tex := getattr(self._video_player, "texture", None)) is None:
+        try:
+            if (tex := getattr(self._video_player, "texture", None)) is None:
+                return True
+            win_w = float(self.window.width if self.window is not None else self.width)
+            win_h = float(self.window.height if self.window is not None else self.height)
+            dx, dy, dw, dh = self._compute_video_rect(
+                float(getattr(tex, "width", win_w)),
+                float(getattr(tex, "height", win_h)),
+                win_w,
+                win_h,
+            )
+            tex.blit(dx, dy, width=dw, height=dh)
             return True
-        win_w = float(self.window.width if self.window is not None else self.width)
-        win_h = float(self.window.height if self.window is not None else self.height)
-        dx, dy, dw, dh = self._compute_video_rect(
-            float(getattr(tex, "width", win_w)),
-            float(getattr(tex, "height", win_h)),
-            win_w,
-            win_h,
-        )
-        tex.blit(dx, dy, width=dw, height=dh)
-        return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Video playback error; stopping video: %s", exc)
+            self.stop_video()
+            return False
 
     def __len__(self) -> int:
         return len(self.last_frame)

@@ -219,7 +219,38 @@ class PygletPlayer(pyglet.window.Window):
             pyglet.clock.schedule_interval(self.tick, 1.0 / 60.0)
         if self.watch_paths:
             pyglet.clock.schedule_interval(self._check_watched_paths, 0.5)
+        self._controllers: list[Any] = []
+        self._init_controllers()
         logger.debug("PygletPlayer initialized (%dx%d, uncapped=%s)", width, height, uncapped)
+
+    def _init_controllers(self) -> None:
+        """Attach available gamepads/controllers via pyglet.input.ControllerManager."""
+        btn_map = {
+            "a": InputAction.CONFIRM,
+            "b": InputAction.CANCEL,
+            "start": InputAction.GAME_MENU,
+            "dpup": InputAction.NAV_UP,
+            "dpdown": InputAction.NAV_DOWN,
+            "dpleft": InputAction.NAV_LEFT,
+            "dpright": InputAction.NAV_RIGHT,
+            "leftshoulder": InputAction.ROLLBACK,
+            "rightshoulder": InputAction.ROLL_FORWARD,
+        }
+        try:
+            import pyglet.input
+
+            mgr = pyglet.input.ControllerManager()
+            for ctrl in mgr.get_controllers():
+                ctrl.open()
+
+                def _on_btn(_controller: Any, button: str, _mgr: Any = None) -> None:
+                    if (act := btn_map.get(str(button).lower())) is not None:
+                        self.session.handle_input(act)
+
+                ctrl.push_handlers(on_button_press=_on_btn)
+                self._controllers.append(ctrl)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Gamepad initialization skipped: %s", exc)
 
     def _virtual_stage_size(self) -> tuple[int, int]:
         comp = getattr(self.session, "compositor", None)

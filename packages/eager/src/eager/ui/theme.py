@@ -9,7 +9,7 @@ from typing import Any
 from eager.core.layout import scale_font_size
 from eager.core.types import Color, ColorParseError
 
-__all__ = ["DEFAULT_THEME", "ThemeSpec"]
+__all__ = ["DEFAULT_THEME", "HIGH_CONTRAST_THEME", "ThemeSpec"]
 
 
 def _parse_color(val: Any, default: Color) -> Color:
@@ -113,15 +113,16 @@ class ThemeSpec:
             "small": self.small_font_size,
         }.get(role, self.font_size)
 
-    def scaled(self, viewport_height: float) -> ThemeSpec:
-        """Return a copy of this theme with font sizes scaled to ``viewport_height``."""
+    def scaled(self, viewport_height: float, *, font_scale: float = 1.0) -> ThemeSpec:
+        """Return a copy of this theme with font sizes scaled to ``viewport_height`` and ``font_scale``."""
         vh = max(1, round(viewport_height))
+        fs = max(0.75, min(1.5, float(font_scale)))
         return replace(
             self,
-            title_font_size=scale_font_size(self.title_font_size, vh),
-            header_font_size=scale_font_size(self.header_font_size, vh),
-            font_size=scale_font_size(self.font_size, vh),
-            small_font_size=scale_font_size(self.small_font_size, vh),
+            title_font_size=max(8, round(scale_font_size(self.title_font_size, vh) * fs)),
+            header_font_size=max(8, round(scale_font_size(self.header_font_size, vh) * fs)),
+            font_size=max(8, round(scale_font_size(self.font_size, vh) * fs)),
+            small_font_size=max(8, round(scale_font_size(self.small_font_size, vh) * fs)),
         )
 
     @classmethod
@@ -158,3 +159,22 @@ class ThemeSpec:
 
 
 DEFAULT_THEME = ThemeSpec()
+HIGH_CONTRAST_THEME = ThemeSpec(
+    bg_color=Color(0.0, 0.0, 0.0, 0.98),
+    menu_bg_color=Color(0.0, 0.0, 0.0, 0.96),
+    panel_fill=Color(0.0, 0.0, 0.0, 0.96),
+    modal_fill=Color(0.0, 0.0, 0.0, 1.0),
+    scrim_color=Color(0.0, 0.0, 0.0, 0.85),
+    primary_color=Color(1.0, 1.0, 0.0, 1.0),
+    accent_color=Color(1.0, 1.0, 0.0, 1.0),
+    text_color=Color(1.0, 1.0, 1.0, 1.0),
+    muted_text_color=Color(0.88, 0.88, 0.88, 1.0),
+    button_fill=Color(0.05, 0.05, 0.05, 1.0),
+    button_hover=Color(0.20, 0.20, 0.0, 1.0),
+    button_border=Color(1.0, 1.0, 1.0, 0.95),
+    button_text=Color(1.0, 1.0, 1.0, 1.0),
+    slider_border=Color(1.0, 1.0, 1.0, 0.95),
+    slider_thumb=Color(1.0, 1.0, 0.0, 1.0),
+    scrollbar_track=Color(1.0, 1.0, 1.0, 0.25),
+    border_width=2.0,
+)

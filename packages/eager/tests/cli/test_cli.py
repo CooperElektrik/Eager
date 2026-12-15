@@ -512,3 +512,21 @@ def test_cli_play_watch_collects_includes_and_game_toml(
     assert main_es.resolve() in watched
     assert chapter.resolve() in watched
     assert game_toml.resolve() in watched
+
+
+def test_cli_i18n_extract_check_and_doctor(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    script = tmp_path / "main.es"
+    script.write_text('## Start --- start\nAlice: Hello.\n? Go (start)\n', encoding="utf-8")
+    out_json = tmp_path / "locales" / "ja.json"
+
+    assert main(["i18n", "extract", str(script), "-o", str(out_json)]) == 0
+    assert out_json.is_file()
+    assert '"Hello.": "Hello."' in out_json.read_text(encoding="utf-8")
+
+    assert main(["i18n", "check", str(script), "--strict"]) == 0
+    assert main(["doctor"]) == 0
+    doc_out = capsys.readouterr().out
+    assert "eager:" in doc_out
+    assert "python:" in doc_out

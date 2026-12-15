@@ -706,3 +706,32 @@ def test_pyglet_player_watch_paths_reloads_on_mtime_change(
         assert reloads == [1, 2]
     finally:
         player.close()
+
+
+def test_pyglet_renderer_draw_video_recovers_from_decode_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    from eager.backends.renderers.pyglet import PygletRenderer
+
+    class _BrokenTexturePlayer:
+        playing = True
+        source = object()
+
+        @property
+        def texture(self) -> Any:
+            raise RuntimeError("codec error")
+
+        def pause(self) -> None:
+            pass
+
+        def delete(self) -> None:
+            pass
+
+    renderer = PygletRenderer(width=640, height=360)
+    renderer._video_player = _BrokenTexturePlayer()  # type: ignore[assignment]
+    with caplog.at_level(logging.WARNING, logger="eager.backends.renderers.pyglet"):
+        assert renderer.draw_video() is False
+    assert "Video playback error" in caplog.text
+    assert renderer._video_player is None

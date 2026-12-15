@@ -149,26 +149,19 @@ If `game.toml` is missing entirely, all defaults above apply. If the
 target is a single `.es` file, that file is used directly (a sibling
 `game.toml`, if present, is still loaded for config).
 
+### `[theme]`
+
+Optional `[theme]` table (or `theme = "theme.toml"` / `"theme.json"` relative to `game.toml`) configures `ThemeSpec.from_dict(...)` overrides (colors such as `accent_color`, `panel_fill`, `text_color`, and font/layout sizes) for built-in UI screens.
+
 ### What `game.toml` does not configure
 
-There are **no** `[characters]`, `[assets]`, `[theme]`, `[audio]`, or
-`[locale]` sections — they would be silently ignored. Characters are
-declared in the screenplay itself with `@character` directives, and the
-active locale is chosen at runtime through preferences /
-`GameSession.set_locale(...)` (see "Localization" below), not through
-`game.toml`.
+There are **no** `[characters]`, `[assets]`, `[audio]`, or `[locale]` sections — they would be silently ignored. Characters are declared in the screenplay itself with `@character` directives, and the active locale is chosen via `--locale`, preferences, or `GameSession.set_locale(...)` (see "Localization" below).
 
 ---
 
 ## Localization (i18n)
 
-Locale tables live at `locales/<locale>.json`. Discovery is an either/or
-branch in `GameSession`: when an `asset_dir` is given, locales are looked
-up **only** relative to it (a sibling `locales/` of the asset dir, else
-`<asset_dir>/locales/`) and the script directory is **not** consulted at
-all; with no `asset_dir`, `<script_dir>/locales/` (next to the entry
-script) is used. The format is a **flat** JSON object mapping the English
-source string to its translation:
+Locale tables live at `locales/<locale>.json`. Discovery in `GameSession` checks `locales/` next to or inside `asset_dir` first, falling back to `<script_dir>/locales/` if neither exists (or when `asset_dir` is unset). Extract or validate tables with `eager i18n extract <script> -o locales/ja.json` and `eager i18n check <script>`, and launch with `eager run <script> --locale ja`. The format is a **flat** JSON object mapping the English source string to its translation:
 
 ```json
 {

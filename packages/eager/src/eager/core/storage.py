@@ -258,6 +258,8 @@ class Preferences:
     autosave_enabled: bool = True
     fullscreen: bool = False
     locale: str = "en"
+    font_scale: float = 1.0
+    high_contrast: bool = False
 
     @classmethod
     def load(cls, file_path: Path) -> Preferences:

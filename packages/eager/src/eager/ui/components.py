@@ -592,7 +592,7 @@ class EndNotice(ViewportBox):
 
 
 class QuickMenu(ViewportBox):
-    """Bottom quick-access toolbar (Log, Skip, Auto, Save, Load, Q.Save, Q.Load, Prefs)."""
+    """Bottom quick-access toolbar (Log, Skip, Auto, Save, Load, Q.Save, Q.Load, Prefs, Menu)."""
 
     ACTIONS = (
         ("log", "Log"),
@@ -603,6 +603,7 @@ class QuickMenu(ViewportBox):
         ("quicksave", "Q.Save"),
         ("quickload", "Q.Load"),
         ("prefs", "Prefs"),
+        ("menu", "Menu"),
     )
 
     def __init__(self, viewport_width: int = 1280, viewport_height: int = 720) -> None:

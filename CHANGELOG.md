@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stability, Deprecation & Migration guide (`docs/guides/stability-and-migration.md`) plus golden schema/IR-cache and `__all__` public API contract tests.
 - macOS `.app`/`.dmg` staging script (`packaging/macos/stage_macos.py`) and `--platform macos` support in `packaging/build_export.py`.
 - Automated release workflow (`.github/workflows/release.yml`) for PyPI, standalone exports, GitHub Releases, and VS Code Marketplace, plus cross-OS CI matrix (`ubuntu-latest`, `windows-latest`, `macos-latest`), wheel/sdist audit, and coverage reporting in `.github/workflows/ci.yml`.
+- Declarative `[theme]` support in `game.toml` (`ProjectConfig.theme`), `HIGH_CONTRAST_THEME`, `Preferences.font_scale`/`high_contrast` controls in `PreferencesScreen`, and `GameSession.set_tts_callback()`/`speak()` self-voicing hook.
+- Built-in screen label localization (`_tr`), `QuickMenu` `"menu"` button, `locales/` script-dir fallback when `asset_dir` has no `locales/`, `--locale` on `eager run`/`play`, and `eager i18n extract|check`, `eager doctor`, and `eager export` CLI subcommands.
+- Gamepad/controller support in `PygletPlayer` (`pyglet.input.ControllerManager`) and video decode-error recovery in `PygletRenderer.draw_video()`.
 
 ### Changed
 

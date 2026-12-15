@@ -176,8 +176,8 @@ format itself is `SaveManager` in `eager.core.saves`. Facts embedders rely on:
   or invalid slot files are copied to `<slot file>.corrupt.bak` and load as "no save".
 - **Preferences** (`preferences.json`): `text_speed` (50.0), `auto_forward_time` (3.0),
   `master/music/sfx/voice/ambient_volume` (1.0/0.8/1.0/1.0/0.8), `skip_unseen` (False),
-  `autosave_enabled` (True), `fullscreen` (False), `locale` (`"en"`). Missing/invalid
-  fields fall back to defaults on load.
+  `autosave_enabled` (True), `fullscreen` (False), `locale` (`"en"`), `font_scale` (1.0),
+  `high_contrast` (False). Missing/invalid fields fall back to defaults on load.
 - **Autosave**: a rotating `auto` slot is written when a new scene is entered and at the
   story end (unless skipping), and on quit via `request_quit()` when
   `autosave_enabled` and the story has started — including a bounded slice of rollback
@@ -276,8 +276,10 @@ Player-facing behavior:
 - **Confirm modal**: message plus Confirm/Cancel, used behind quit, return-to-title, and
   save overwrite/delete.
 - **QuickMenu** (bottom toolbar, also in the dialogue overlay): Log, Skip, Auto, Save, Load,
-  Q.Save, Q.Load, Prefs. It has no menu/game-menu action, and it **hides while choices are
+  Q.Save, Q.Load, Prefs, Menu (opens Game Menu). It **hides while choices are
   showing** (and when the story has ended or no dialogue text is present).
+- **TTS / self-voicing**: `session.set_tts_callback(fn)` registers a callback invoked with
+  spoken dialogue and choice summaries as `advance()` emits them.
 - **Debug overlay**: **F3** toggles an HUD showing scene/beat, FPS, stage element and tween
   counts, and checkpoint history/redo depth. **S** saves a timestamped screenshot PNG to
   `<save_dir>/screenshots/`; **F** or **F11** toggles fullscreen.

@@ -214,6 +214,7 @@ def build_parser() -> argparse.ArgumentParser:
                 (("--uncapped",), {"action": "store_true"}),
                 (("--max-steps",), {"type": int, "default": 2000}),
                 (("--choice",), {"type": int, "default": 0}),
+                (("--locale",), {"help": "Locale code to activate (e.g. en, ja)"}),
             ],
         ),
         (
@@ -256,6 +257,7 @@ def build_parser() -> argparse.ArgumentParser:
                 (("--uncapped",), {"action": "store_true"}),
                 (("--max-steps",), {"type": int, "default": 2000}),
                 (("--choice",), {"type": int, "default": 0}),
+                (("--locale",), {"help": "Locale code to activate (e.g. en, ja)"}),
             ],
         ),
         (
@@ -286,6 +288,30 @@ def build_parser() -> argparse.ArgumentParser:
             _cmd_new,
             [(("name",), {"help": "Project directory name"})],
         ),
+        (
+            "i18n",
+            "Extract and validate flat JSON localization tables.",
+            _cmd_i18n,
+            [
+                (("action",), {"choices": ("extract", "check"), "help": "i18n action"}),
+                (("script",), {"help": "Path to .es file or project dir"}),
+                (("--output", "-o"), {"help": "Output JSON path for extract"}),
+                (("--locales-dir",), {"help": "Locales directory for check"}),
+                (("--strict",), {"action": "store_true", "help": "Exit 1 on missing keys"}),
+            ],
+        ),
+        (
+            "doctor",
+            "Inspect Python, Eager, GUI, and LSP environment health.",
+            _cmd_doctor,
+            [],
+        ),
+        (
+            "export",
+            "Run standalone bundler (forwards arguments to packaging/build_export.py).",
+            _cmd_export,
+            [(("export_args",), {"nargs": argparse.REMAINDER, "help": "Arguments for build_export.py"})],
+        ),
     ]
     for name, help_txt, func, args_spec in specs:
         p = sub.add_parser(name, help=help_txt)
@@ -312,6 +338,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         asset_dir=asset_dir,
         config=cfg,
     )
+    if getattr(args, "locale", None):
+        session.set_locale(args.locale)
     if args.backend == "null":
         return _run_null_session(session, max_steps=args.max_steps, choice=args.choice)
     if not getattr(args, "skip_title", False):
@@ -337,6 +365,8 @@ def _cmd_play(args: argparse.Namespace) -> int:
         asset_dir=asset_dir,
         config=cfg,
     )
+    if getattr(args, "locale", None):
+        session.set_locale(args.locale)
     warp = getattr(args, "warp", None)
     if warp:
         try:
@@ -546,6 +576,130 @@ def _cmd_new(args: argparse.Namespace) -> int:
         f"Created new Eager project in '{target_dir}'.\nNext steps:\n  eager run {target_dir}               # Launch the game\n  eager check {target_dir} --assets    # Validate script & assets"
     )
     return 0
+
+
+def _extract_i18n_strings(graph: Any) -> list[str]:
+    from eager.script.ir import (
+        EmitAppend,
+        EmitDialogue,
+        EmitFreshBox,
+        EmitNarration,
+        PromptChoice,
+        PromptInput,
+    )
+
+    seen: set[str] = set()
+    ordered: list[str] = []
+
+    def _add(val: str | None) -> None:
+        if val and val not in seen:
+            seen.add(val)
+            ordered.append(val)
+
+    for node in graph.nodes.values():
+        for instr in node.instructions:
+            if isinstance(instr, EmitDialogue):
+                _add(instr.speaker)
+                _add(instr.text)
+            elif isinstance(instr, (EmitNarration, EmitAppend, EmitFreshBox)):
+                _add(instr.text)
+            elif isinstance(instr, PromptChoice):
+                for opt in instr.options:
+                    _add(opt.text)
+            elif isinstance(instr, PromptInput):
+                _add(instr.prompt)
+                _add(instr.default)
+    return sorted(ordered)
+
+
+def _cmd_i18n(args: argparse.Namespace) -> int:
+    import json
+
+    try:
+        script_path, _, _ = _resolve_target(args.script)
+        graph = to_graph(parse_file(script_path))
+    except (eager.script.EagerScriptError, FileNotFoundError, OSError, ValueError) as err:
+        sys.stderr.write(f"i18n error: {err}\n")
+        return 1
+
+    keys = _extract_i18n_strings(graph)
+    if args.action == "extract":
+        out_map: dict[str, str] = {k: k for k in keys}
+        out_arg = getattr(args, "output", None)
+        if out_arg:
+            out_path = Path(out_arg)
+            if out_path.is_file():
+                try:
+                    existing = json.loads(out_path.read_text(encoding="utf-8"))
+                    if isinstance(existing, dict):
+                        for k in keys:
+                            if k in existing and isinstance(existing[k], str):
+                                out_map[k] = existing[k]
+                except (OSError, ValueError):
+                    pass
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(json.dumps(out_map, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            print(f"Extracted {len(out_map)} string(s) to {out_path}")
+        else:
+            print(json.dumps(out_map, indent=2, ensure_ascii=False))
+        return 0
+
+    locales_dir = (
+        Path(args.locales_dir)
+        if getattr(args, "locales_dir", None)
+        else (script_path.resolve().parent / "locales")
+    )
+    if not locales_dir.is_dir():
+        print(f"No locales directory found at {locales_dir}")
+        return 1 if getattr(args, "strict", False) else 0
+
+    key_set = set(keys)
+    missing_total = 0
+    for loc_file in sorted(locales_dir.glob("*.json")):
+        try:
+            raw = json.loads(loc_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as err:
+            sys.stderr.write(f"{loc_file.name}: invalid JSON ({err})\n")
+            missing_total += 1
+            continue
+        if not isinstance(raw, dict):
+            sys.stderr.write(f"{loc_file.name}: expected JSON object\n")
+            missing_total += 1
+            continue
+        present = {str(k) for k in raw}
+        missing = sorted(key_set - present)
+        unused = sorted(present - key_set)
+        missing_total += len(missing)
+        print(f"{loc_file.name}: {len(present)} keys, {len(missing)} missing, {len(unused)} unused")
+    if getattr(args, "strict", False) and missing_total > 0:
+        return 1
+    return 0
+
+
+def _cmd_doctor(_args: argparse.Namespace) -> int:
+    import importlib.util
+
+    from eager import __version__
+
+    print(f"eager: {__version__}")
+    print(f"python: {sys.version.split()[0]} ({sys.executable})")
+    for pkg in ("pyglet", "PIL", "eager_script_lsp"):
+        status = "installed" if importlib.util.find_spec(pkg) is not None else "missing"
+        print(f"{pkg}: {status}")
+    return 0
+
+
+def _cmd_export(args: argparse.Namespace) -> int:
+    import subprocess
+
+    cand = Path(__file__).resolve().parents[4] / "packaging" / "build_export.py"
+    if not cand.is_file():
+        sys.stderr.write(
+            "packaging/build_export.py not found (only available in a source checkout).\n"
+        )
+        return 1
+    extra = [a for a in (getattr(args, "export_args", None) or []) if a != "--"]
+    return subprocess.run([sys.executable, str(cand), *extra], check=False).returncode
 
 
 def main(argv: Sequence[str] | None = None) -> int:

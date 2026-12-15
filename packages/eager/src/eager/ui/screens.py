@@ -63,6 +63,17 @@ def _interval_gap(a0: float, a1: float, b0: float, b1: float) -> float:
     return 0.0
 
 
+def _tr(session: Any, text: str) -> str:
+    """Translate *text* using ``session.translations`` when available."""
+    trans = getattr(session, "translations", None) if session is not None else None
+    fn = getattr(trans, "translate", None) if trans is not None else None
+    if callable(fn):
+        res = fn(text)
+        if isinstance(res, str):
+            return res
+    return text
+
+
 class Screen(ViewportBox):
     """Base class for visual novel modal/full-screen UI menus."""
 
@@ -73,6 +84,7 @@ class Screen(ViewportBox):
         self.visible: bool = False
         self.dismissible: bool = True
         self.theme: ThemeSpec = DEFAULT_THEME
+        self.font_scale: float = 1.0
         self.root_node: UINode | None = None
         self._focused_index: int = -1
         self._focused_id: str | None = None
@@ -184,7 +196,7 @@ class Screen(ViewportBox):
         bw = self.theme.button_width * sx
         btn_nodes = [
             ButtonNode(
-                lbl,
+                _tr(self.session, lbl),
                 cb,
                 width=bw,
                 height=btn_height * sy,
@@ -200,7 +212,7 @@ class Screen(ViewportBox):
                     [
                         Spacer(height=top_space * sy),
                         LabelNode(
-                            title,
+                            _tr(self.session, title),
                             font_role="title",
                             color_role="accent",
                             align_x=TextAnchor.CENTER,
@@ -439,7 +451,7 @@ class Screen(ViewportBox):
             self.set_viewport(width, height)
         if self.root_node is not None:
             vh = max(1.0, self._content_rect().height)
-            self.root_node.draw(backend, self.theme.scaled(vh))
+            self.root_node.draw(backend, self.theme.scaled(vh, font_scale=self.font_scale))
 
 
 class ScreenManager:
@@ -476,6 +488,13 @@ class ScreenManager:
         self.viewport_width, self.viewport_height, self._bounds = width, height, bounds
         for screen in self.screens.values():
             screen.set_viewport(width, height, bounds=bounds)
+
+    def set_theme(self, theme: ThemeSpec, *, font_scale: float = 1.0) -> None:
+        """Apply *theme* and *font_scale* across all registered screens."""
+        for screen in self.screens.values():
+            screen.theme = theme
+            screen.font_scale = font_scale
+            screen.rebuild_layout()
 
     def register(self, screen: Screen) -> None:
         self.screens[screen.name] = screen
@@ -1122,6 +1141,22 @@ class PreferencesScreen(Screen):
             "slider_auto_forward",
         )
 
+        raw_font_scale = float(getattr(prefs, "font_scale", 1.0) if prefs else 1.0)
+        font_scale_norm = max(0.0, min(1.0, (raw_font_scale - 0.75) / 0.75))
+
+        def _font_scale_cb(val: float) -> None:
+            if prefs is not None:
+                prefs.font_scale = round(0.75 + max(0.0, min(1.0, val)) * 0.75, 2)
+                self._apply_and_save(apply=True)
+
+        _add_slider_row(
+            "Font Scale",
+            font_scale_norm,
+            _font_scale_cb,
+            lambda v: f"{round((0.75 + v * 0.75) * 100)}%",
+            "slider_font_scale",
+        )
+
         def _toggle_fs() -> None:
             if self.session is not None:
                 self.session.request_fullscreen()
@@ -1130,11 +1165,11 @@ class PreferencesScreen(Screen):
                 self._apply_and_save()
             self.rebuild_layout()
 
-        def _toggle_bool(attr: str, default: bool) -> Callable[[], None]:
+        def _toggle_bool(attr: str, default: bool, *, apply: bool = False) -> Callable[[], None]:
             def _cb() -> None:
                 if prefs is not None:
                     setattr(prefs, attr, not bool(getattr(prefs, attr, default)))
-                    self._apply_and_save()
+                    self._apply_and_save(apply=apply)
                 self.rebuild_layout()
 
             return _cb
@@ -1174,6 +1209,11 @@ class PreferencesScreen(Screen):
                 f"Autosave: {_on_off('autosave_enabled', True)}",
                 _toggle_bool("autosave_enabled", True),
             ),
+            (
+                "opt_high_contrast",
+                f"High Contrast: {_on_off('high_contrast', False)}",
+                _toggle_bool("high_contrast", False, apply=True),
+            ),
             ("opt_language", f"Language: {cur_locale.upper()}", _cycle_locale),
         ]
         options_col = VBox(
@@ -1202,7 +1242,7 @@ class PreferencesScreen(Screen):
                 Padding(
                     VBox(
                         [
-                            LabelNode("Preferences", font_role="header", height=38.0 * sy),
+                            LabelNode(_tr(self.session, "Preferences"), font_role="header", height=38.0 * sy),
                             HBox(
                                 [VBox(slider_rows, gap=18.0 * sy, flex=1.3), options_col],
                                 gap=60.0 * sx,
@@ -1404,7 +1444,7 @@ class HistoryScreen(Screen):
                     VBox(
                         [
                             Padding(
-                                LabelNode("Dialogue History", font_role="header", height=38.0 * sy),
+                                LabelNode(_tr(self.session, "Dialogue History"), font_role="header", height=38.0 * sy),
                                 insets=EdgeInsets(left=40.0 * sx),
                             ),
                             HBox([body, side_controls], gap=16.0 * sx, min_height=0.0, flex=1.0),
@@ -1412,7 +1452,7 @@ class HistoryScreen(Screen):
                                 HBox(
                                     [
                                         ButtonNode(
-                                            "Back",
+                                            _tr(self.session, "Back"),
                                             action=_hide_screen_cb(self),
                                             width=140.0 * sx,
                                             height=40.0 * sy,
@@ -1512,7 +1552,7 @@ class ConfirmModalScreen(Screen):
                         HBox(
                             [
                                 ButtonNode(
-                                    "Confirm",
+                                    _tr(self.session, "Confirm"),
                                     action=_confirm,
                                     width=160.0 * sx,
                                     height=44.0 * sy,
@@ -1521,7 +1561,7 @@ class ConfirmModalScreen(Screen):
                                     default=True,
                                 ),
                                 ButtonNode(
-                                    "Cancel",
+                                    _tr(self.session, "Cancel"),
                                     action=_hide_screen_cb(self),
                                     width=160.0 * sx,
                                     height=44.0 * sy,
@@ -1759,7 +1799,7 @@ class ExtrasScreen(Screen):
                     VBox(
                         [
                             LabelNode(
-                                "Extras",
+                                _tr(self.session, "Extras"),
                                 font_role="title",
                                 color_role="accent",
                                 align_x=TextAnchor.CENTER,

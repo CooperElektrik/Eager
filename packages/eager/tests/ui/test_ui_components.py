@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from eager.backends.renderers.null import NullRenderer
@@ -600,7 +602,7 @@ def test_ui_overlay_hit_test_quick_action_syncs_with_visibility() -> None:
     from eager.core.events import ChoiceOption, ChoicePromptEvent
 
     overlay = UIOverlay(1280, 720)
-    qx, qy = 720.0, 705.0  # Inside QuickMenu Log button
+    qx, qy = 640.0, 705.0  # Inside QuickMenu Log button
 
     # Normal dialogue -> quick action hit
     state = UIState(speaker="Alice", text="Hello")
@@ -718,7 +720,7 @@ def test_ui_overlay_hit_test_quick_action_respects_last_draw_visibility() -> Non
     backend = NullRenderer()
     overlay = UIOverlay(1280, 720)
     state = UIState(speaker="Alice", text="Hello")
-    qx, qy = 720.0, 705.0  # Inside QuickMenu Log button (see sync test above)
+    qx, qy = 640.0, 705.0  # Inside QuickMenu Log button (see sync test above)
 
     # Drawn without the quick menu -> invisible buttons must not hit.
     overlay.draw(backend, state, show_quick_menu=False)
@@ -750,3 +752,35 @@ def test_viewport_box_is_public_with_private_alias() -> None:
     assert "ViewportBox" in components.__all__
     for cls in (DialogueBox, ChoiceMenu, EndNotice, QuickMenu, Screen):
         assert issubclass(cls, ViewportBox)
+
+
+def test_declarative_theme_high_contrast_and_font_scale(tmp_path: Path) -> None:
+    from eager.script.ast import ProjectConfig
+    from eager.ui.screens import TitleScreen
+    from eager.ui.theme import DEFAULT_THEME, HIGH_CONTRAST_THEME, ThemeSpec
+
+    toml_path = tmp_path / "game.toml"
+    toml_path.write_text(
+        '[game]\ntitle = "Themed"\n[theme]\naccent_color = "#ff00ff"\nfont_size = 20\n',
+        encoding="utf-8",
+    )
+    cfg = ProjectConfig.load(toml_path)
+    spec = ThemeSpec.from_dict(cfg.theme)
+    assert spec.font_size == 20
+    assert spec.accent_color.to_hex() == "#ff00ff"
+
+    scaled = DEFAULT_THEME.scaled(720, font_scale=1.5)
+    assert scaled.font_size > DEFAULT_THEME.scaled(720, font_scale=1.0).font_size
+    assert HIGH_CONTRAST_THEME.border_width == 2.0
+
+    class _Trans:
+        def translate(self, text: str) -> str:
+            return {"Start Game": "Commencer"}.get(text, text)
+
+    class _StubSession:
+        translations = _Trans()
+
+    scr = TitleScreen()
+    scr.session = _StubSession()
+    scr.rebuild_layout()
+    assert scr.buttons[0].text == "Commencer"

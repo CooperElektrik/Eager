@@ -35,6 +35,10 @@ class InputRouter:
             "quicksave": self.session.quicksave,
             "quickload": self.session.quickload,
             "prefs": lambda: self.session.screens.show("preferences", self.session),
+            "menu": lambda: self.session.screens.show(
+                "game_menu" if "game_menu" in self.session.screens.screens else "save",
+                self.session,
+            ),
         }
         fn = dispatch.get(action_name)
         return fn() if fn is not None else None
