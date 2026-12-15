@@ -167,7 +167,7 @@ Rules and edge cases:
 
 Append `[timeout=<seconds> default=<index>]` to a choice line to make the set timed. `timeout` is a positive float in seconds, `default` a zero-based option index. The first option in the set that specifies a timeout supplies both values for the whole set; other options' metadata is ignored. When the timer expires the default option is chosen, or the first enabled option if the default is unavailable:
 
-Sharp edges: only a trailing bracket group whose **every** token is `key=value` counts as metadata — a trailing `[var]` with no `=` is choice text (interpolated at runtime), not metadata. A `timeout <= 0` value (e.g. `timeout=0`) is silently ignored (no timer is set, no error); a non-numeric timeout or default is a parse error. If a choice **condition** expression errors at runtime, that option is simply disabled (not a crash).
+Sharp edges: only a trailing bracket group whose **every** token is `key=value` counts as metadata — a trailing `[var]` with no `=` is choice text (interpolated at runtime), not metadata. A `timeout <= 0` value (e.g. `timeout=0`) emits a `W_INVALID_CHOICE_TIMEOUT` validator warning and is safely ignored at runtime (no timer is set); a non-numeric timeout or default is a parse error. If a choice **condition** expression errors at runtime, that option is simply disabled (not a crash).
 
 ```es
 ? Cross quickly (bridge) [timeout=5 default=0]

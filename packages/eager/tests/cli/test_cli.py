@@ -530,3 +530,7 @@ def test_cli_i18n_extract_check_and_doctor(
     doc_out = capsys.readouterr().out
     assert "eager:" in doc_out
     assert "python:" in doc_out
+
+
+def test_cli_export_forwards_to_build_export() -> None:
+    assert main(["export", "--", "--help"]) == 0

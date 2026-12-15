@@ -467,6 +467,8 @@ class ScreenManager:
         self.ui_sounds: dict[str, str] = {}
         self.transition_duration: float = 0.15
         self._transition_timer: float = 0.0
+        self._theme: ThemeSpec = DEFAULT_THEME
+        self._font_scale: float = 1.0
 
     def set_ui_sounds(
         self, *, hover: str | None = None, click: str | None = None, back: str | None = None
@@ -491,13 +493,19 @@ class ScreenManager:
 
     def set_theme(self, theme: ThemeSpec, *, font_scale: float = 1.0) -> None:
         """Apply *theme* and *font_scale* across all registered screens."""
+        self._theme = theme
+        self._font_scale = font_scale
         for screen in self.screens.values():
+            theme_changed = screen.theme != theme
             screen.theme = theme
             screen.font_scale = font_scale
-            screen.rebuild_layout()
+            if theme_changed:
+                screen.rebuild_layout()
 
     def register(self, screen: Screen) -> None:
         self.screens[screen.name] = screen
+        screen.theme = self._theme
+        screen.font_scale = self._font_scale
         screen.set_viewport(self.viewport_width, self.viewport_height, bounds=self._bounds)
 
     @property

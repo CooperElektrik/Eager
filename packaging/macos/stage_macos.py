@@ -17,7 +17,7 @@ def _detect_version(default: str = "0.10.0") -> str:
         from eager import __version__
 
         return __version__
-    except Exception:
+    except Exception:  # noqa: BLE001
         return default
 
 

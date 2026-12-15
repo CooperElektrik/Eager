@@ -85,3 +85,11 @@ def test_compute_formatting_normalizes_tabs_and_trailing_whitespace(tmp_path: Pa
     edits = compute_formatting(dirty_doc, tab_size=4)
     assert len(edits) == 1
     assert edits[0].new_text == "## Start --- start\n    Narrator: Tabbed.\n"
+    assert edits[0].range.end.line == 1
+    assert edits[0].range.end.character == len("\tNarrator: Tabbed.  ")
+
+    trailing_nl_doc = ws.update_document(uri, "## Start --- start   \n\tNarrator: Tabbed.  \n")
+    edits_nl = compute_formatting(trailing_nl_doc, tab_size=4)
+    assert len(edits_nl) == 1
+    assert edits_nl[0].range.end.line == 2
+    assert edits_nl[0].range.end.character == 0

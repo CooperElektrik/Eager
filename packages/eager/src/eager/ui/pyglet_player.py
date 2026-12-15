@@ -219,6 +219,7 @@ class PygletPlayer(pyglet.window.Window):
             pyglet.clock.schedule_interval(self.tick, 1.0 / 60.0)
         if self.watch_paths:
             pyglet.clock.schedule_interval(self._check_watched_paths, 0.5)
+        self._controller_manager: Any = None
         self._controllers: list[Any] = []
         self._init_controllers()
         logger.debug("PygletPlayer initialized (%dx%d, uncapped=%s)", width, height, uncapped)
@@ -240,6 +241,7 @@ class PygletPlayer(pyglet.window.Window):
             import pyglet.input
 
             mgr = pyglet.input.ControllerManager()
+            self._controller_manager = mgr
             for ctrl in mgr.get_controllers():
                 ctrl.open()
 
@@ -419,6 +421,13 @@ class PygletPlayer(pyglet.window.Window):
             pyglet.clock.unschedule(self.tick)
             if getattr(self, "watch_paths", None):
                 pyglet.clock.unschedule(self._check_watched_paths)
+            for ctrl in getattr(self, "_controllers", ()):
+                try:
+                    ctrl.close()
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Controller close failed: %s", exc)
+            if hasattr(self, "_controllers"):
+                self._controllers.clear()
             if self.session is not None:
                 self.session.set_window_hooks(on_quit=None, on_fullscreen=None)
             audio = getattr(self.session, "audio", None)

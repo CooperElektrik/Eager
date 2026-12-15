@@ -1324,8 +1324,12 @@ def compute_formatting(doc: ScriptDocument, *, tab_size: int = 4) -> list[TextEd
     if formatted == doc.text:
         return []
     orig_lines = doc.text.splitlines(keepends=True)
-    end_line = len(orig_lines)
-    end_char = len(orig_lines[-1]) if orig_lines and not orig_lines[-1].endswith(("\n", "\r")) else 0
+    if orig_lines and not orig_lines[-1].endswith(("\n", "\r")):
+        end_line = len(orig_lines) - 1
+        end_char = len(orig_lines[-1])
+    else:
+        end_line = len(orig_lines)
+        end_char = 0
     return [
         TextEdit(
             range=Range(

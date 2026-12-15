@@ -692,13 +692,18 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
 def _cmd_export(args: argparse.Namespace) -> int:
     import subprocess
 
-    cand = Path(__file__).resolve().parents[4] / "packaging" / "build_export.py"
-    if not cand.is_file():
+    cli_file = Path(__file__).resolve()
+    candidates = [p / "packaging" / "build_export.py" for p in cli_file.parents]
+    candidates.append(Path.cwd() / "packaging" / "build_export.py")
+    cand = next((p for p in candidates if p.is_file()), None)
+    if cand is None:
         sys.stderr.write(
             "packaging/build_export.py not found (only available in a source checkout).\n"
         )
         return 1
-    extra = [a for a in (getattr(args, "export_args", None) or []) if a != "--"]
+    extra = list(getattr(args, "export_args", None) or [])
+    if extra and extra[0] == "--":
+        extra = extra[1:]
     return subprocess.run([sys.executable, str(cand), *extra], check=False).returncode
 
 

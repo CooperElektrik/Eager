@@ -104,7 +104,6 @@ jobs:
   publish-vscode:
     name: Publish VS Code Extension
     needs: [build-vscode, github-release]
-    if: ${{ secrets.VSCE_PAT != '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -114,4 +113,9 @@ jobs:
       - name: Publish to VS Code Marketplace
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: npx @vscode/vsce publish --packagePath vsix/*.vsix
+        run: |
+          if [ -z "$VSCE_PAT" ]; then
+            echo "VSCE_PAT secret not configured; skipping VS Code Marketplace publish."
+            exit 0
+          fi
+          npx @vscode/vsce publish --packagePath vsix/*.vsix
