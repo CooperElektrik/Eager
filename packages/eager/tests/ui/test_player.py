@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("pyglet")
+pytestmark = pytest.mark.gl
 
 import pyglet
 from pyglet.window import mouse

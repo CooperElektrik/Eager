@@ -398,6 +398,7 @@ def test_nine_slice_patch_math_and_oversample() -> None:
     assert patches[4] == (16.0, 16.0, 32.0, 32.0, 18.0, 28.0, 84.0, 44.0)
 
 
+@pytest.mark.gl
 def test_pyglet_hidpi_dual_projection_retained_batch_and_9slice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

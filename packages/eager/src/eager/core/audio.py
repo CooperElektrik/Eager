@@ -6,7 +6,7 @@ import logging
 import time
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, ClassVar, Protocol, TypedDict
 
 from eager.core.assets import (
@@ -243,8 +243,9 @@ class AudioMixer:
         if self.asset_dir is None:
             if (
                 Path(asset_path).is_absolute()
-                or Path(norm).is_absolute()
-                or ".." in Path(norm).parts
+                or PurePosixPath(norm).is_absolute()
+                or PureWindowsPath(asset_path).is_absolute()
+                or ".." in PurePosixPath(norm).parts
             ):
                 raise AudioError(f"Path traversal detected in audio asset path: {asset_path}")
             return asset_path

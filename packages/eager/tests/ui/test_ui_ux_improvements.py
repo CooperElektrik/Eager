@@ -17,6 +17,7 @@ from eager.ui.components import ChoiceMenu, UIOverlay
 from eager.ui.screens import ExtrasScreen, SaveLoadScreen
 
 
+@pytest.mark.gl
 def test_text_input_key_guard_and_pyglet_on_text(tmp_path: Path) -> None:
     """@input blocks game keybindings (q, a, s, space) and accepts Pyglet on_text."""
     pyglet = pytest.importorskip("pyglet")
@@ -185,6 +186,7 @@ def test_save_thumbnail_cleanup_and_pagination(tmp_path: Path) -> None:
     assert any(b.text == "Next >" for b in extras.buttons)
 
 
+@pytest.mark.gl
 def test_procedural_placeholder_textures_are_distinct() -> None:
     """Missing assets generate distinct deterministic procedural textures."""
     pytest.importorskip("pyglet")

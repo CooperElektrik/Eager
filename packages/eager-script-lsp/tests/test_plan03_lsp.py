@@ -20,7 +20,7 @@ from eager_script_lsp.features import (
     compute_semantic_tokens,
 )
 from eager_script_lsp.server import create_server
-from eager_script_lsp.workspace import AssetIndex, ScriptDocument, WorkspaceIndex
+from eager_script_lsp.workspace import AssetIndex, ScriptDocument, WorkspaceIndex, path_to_uri
 
 
 def _init_server(server, root_path: Path, *, pull_diag: bool = False) -> None:
@@ -233,8 +233,8 @@ def test_two_tier_workspace_caching_and_reactive_watched_files(tmp_path: Path) -
     ws = WorkspaceIndex(tmp_path)
     ws.initialize()
 
-    uri_a = (tmp_path / "a.es").as_uri()
-    uri_b = (tmp_path / "b.es").as_uri()
+    uri_a = path_to_uri(tmp_path / "a.es")
+    uri_b = path_to_uri(tmp_path / "b.es")
 
     # Closed files are in summaries, NOT retained as full ASTs in open_documents
     assert uri_a in ws.summaries and uri_b in ws.summaries
@@ -281,8 +281,8 @@ def test_server_watched_files_only_revalidates_affected_open_docs(tmp_path: Path
     s.__dict__["text_document_publish_diagnostics"] = published.append
     _init_server(s, tmp_path, pull_diag=False)
 
-    uri_a = (tmp_path / "a.es").as_uri()
-    uri_b = (tmp_path / "b.es").as_uri()
+    uri_a = path_to_uri(tmp_path / "a.es")
+    uri_b = path_to_uri(tmp_path / "b.es")
     s.workspace_index.update_document(uri_a, "## A --- a\n~ bg park\n", is_open=True)
     s.workspace_index.update_document(uri_b, "## B --- b\nNarrator: Independent\n", is_open=True)
 

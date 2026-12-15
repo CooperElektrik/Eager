@@ -7,6 +7,7 @@ from typing import Any, cast
 import pytest
 
 pytest.importorskip("pyglet")
+pytestmark = pytest.mark.gl
 
 from pyglet.window import Window
 
@@ -391,6 +392,7 @@ def test_pyglet_renderer_draw_text_updates_pooled_label_font_name(
 
 
 def test_pyglet_renderer_gradient_reapplied_after_hide_and_session_draw_flushes(
+    invisible_window: Window,
     tmp_path: Path,
 ) -> None:
     from eager.backends.renderers.pyglet import PygletRenderer
@@ -398,7 +400,7 @@ def test_pyglet_renderer_gradient_reapplied_after_hide_and_session_draw_flushes(
     from eager.script import parse_graph
     from eager.session import GameSession
 
-    renderer = PygletRenderer(width=320, height=180)
+    renderer = PygletRenderer(width=320, height=180, window=invisible_window)
     top = Color(0.0, 0.0, 0.0, 0.0)
     bot = Color(0.0, 0.0, 0.0, 1.0)
 

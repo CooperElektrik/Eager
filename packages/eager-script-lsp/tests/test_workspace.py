@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from eager_script_lsp.features import compute_diagnostics
-from eager_script_lsp.workspace import AssetIndex, WorkspaceIndex
+from eager_script_lsp.workspace import AssetIndex, WorkspaceIndex, path_to_uri
 
 
 def test_workspace_index_multi_file(
@@ -194,9 +194,9 @@ def test_workspace_index_incremental_graph_caching(tmp_path: Path, monkeypatch: 
     monkeypatch.setattr(inc_mod, "parse", _forbid_parse)
 
     # Updating other.es should not recompute main.es's resolved graph
-    main_uri = (tmp_path / "main.es").as_uri()
-    other_uri = (tmp_path / "other.es").as_uri()
-    shared_uri = (tmp_path / "shared.es").as_uri()
+    main_uri = path_to_uri(tmp_path / "main.es")
+    other_uri = path_to_uri(tmp_path / "other.es")
+    shared_uri = path_to_uri(tmp_path / "shared.es")
     prev_main_graph = ws._resolved_doc_graphs[main_uri]
 
     ws.update_document(other_uri, "## Other --- other\nNarrator: Updated\n")

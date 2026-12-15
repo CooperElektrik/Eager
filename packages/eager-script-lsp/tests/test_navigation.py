@@ -240,11 +240,14 @@ def test_workspace_and_features_resolve_image_hook_assets(tmp_path: Path) -> Non
 
     pos = Position(line=1, character=18)
     defn = compute_definition(doc, ws, pos)
-    assert isinstance(defn, Location) and defn.uri == badge.as_uri()
+    assert isinstance(defn, Location) and normalize_uri(defn.uri) == normalize_uri(badge.as_uri())
 
     hov = compute_hover(doc, ws, pos)
     assert hov is not None and isinstance(hov.contents, MarkupContent)
     assert "badge.png" in hov.contents.value
 
     links = compute_document_links(doc, ws)
-    assert any(lnk.target == badge.as_uri() for lnk in links)
+    assert any(
+        lnk.target is not None and normalize_uri(lnk.target) == normalize_uri(badge.as_uri())
+        for lnk in links
+    )

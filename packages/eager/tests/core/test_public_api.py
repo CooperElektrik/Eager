@@ -59,6 +59,13 @@ _PUBLIC_MODULES: tuple[str, ...] = (
     "eager_script_lsp.workspace",
 )
 
+_OPTIONAL_GUI_EXPORTS: dict[str, set[str]] = {
+    "eager.ui": {"PygletPlayer"},
+    "eager.backends": {"PygletAssetResolver", "PygletAudioBackend", "PygletRenderer"},
+    "eager.backends.audio": {"PygletAudioBackend"},
+    "eager.backends.renderers": {"PygletAssetResolver", "PygletRenderer"},
+}
+
 _GUI_MODULES: tuple[str, ...] = (
     "eager.backends.audio.pyglet",
     "eager.backends.renderers.pyglet",
@@ -72,7 +79,13 @@ def test_public_module_all_exports_are_importable(mod_name: str) -> None:
     exported = getattr(mod, "__all__", None)
     assert isinstance(exported, (list, tuple)), f"{mod_name} must define __all__"
     assert len(exported) == len(set(exported)), f"{mod_name}.__all__ contains duplicates"
+    has_pyglet = importlib.util.find_spec("pyglet") is not None
+    optional_gui = _OPTIONAL_GUI_EXPORTS.get(mod_name, set())
     for symbol in exported:
+        if not has_pyglet and symbol in optional_gui:
+            with pytest.raises(ImportError, match="Pyglet is not installed"):
+                getattr(mod, symbol)
+            continue
         assert hasattr(mod, symbol), f"{mod_name}.__all__ exports missing symbol {symbol!r}"
 
 
