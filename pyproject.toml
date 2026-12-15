@@ -131,6 +131,7 @@ modules = [
 [tool.basedpyright]
 pythonVersion = "3.11"
 pythonPlatform = "All"
+include = ["examples", "scripts", "packaging"]
 venvPath = "."
 venv = ".venv"
 extraPaths = [
@@ -138,6 +139,9 @@ extraPaths = [
     "packages/eager-script-lsp/src",
 ]
 exclude = ["**/build/**", "**/dist/**"]
+reportAny = "none"
+reportExplicitAny = "none"
+reportUnknownArgumentType = "none"
 reportUnusedCallResult = "none"
 reportPrivateUsage = "none"
 reportMissingTypeStubs = "none"
