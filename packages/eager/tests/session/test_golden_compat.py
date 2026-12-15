@@ -149,3 +149,97 @@ def test_golden_v2_save_roundtrip(tmp_path: Path) -> None:
     assert session.audio.channels["music"].volume == 0.5
     assert session.director.ui_state.text == "Hello, world!"
     assert session.checkpoints.depth >= 1
+
+
+def test_golden_v1_to_v3_migration_and_v3_roundtrip(tmp_path: Path) -> None:
+    from eager.core.saves import SaveData, SaveManager
+
+    v1_payload = {
+        "version": 1,
+        "metadata": {
+            "version": 1,
+            "slot_name": "legacy_v1",
+            "timestamp": "2026-01-01T00:00:00+00:00",
+            "scene_id": "start",
+            "scene_name": "start",
+            "dialogue_snippet": "Hi",
+            "playtime_seconds": 12.0,
+        },
+        "checkpoint": {
+            "story": {
+                "version": 1,
+                "current_scene": "start",
+                "beat_index": 0,
+                "call_stack": [],
+                "variables": {"score": 7},
+            }
+        },
+    }
+    save_dir = tmp_path / "saves"
+    save_dir.mkdir()
+    (save_dir / "legacy_v1.json").write_text(json.dumps(v1_payload), encoding="utf-8")
+
+    mgr = SaveManager(save_dir)
+    loaded = mgr.load_slot_data("legacy_v1")
+    assert loaded is not None
+    assert loaded.version == SaveData.CURRENT_VERSION == 3
+    assert loaded.metadata.version == 2
+    assert loaded.checkpoint.story["variables"] == {"score": 7}
+    assert loaded.history == ()
+
+    # Round-trip save at v3 and reload
+    mgr.save_slot("v3_slot", loaded.checkpoint, {"scene_name": "start", "playtime_seconds": 12.0})
+    reloaded = mgr.load_slot_data("v3_slot")
+    assert reloaded is not None
+    assert reloaded.version == 3
+    assert reloaded.metadata.slot_name == "v3_slot"
+    assert reloaded.checkpoint.story["variables"] == {"score": 7}
+
+
+def test_golden_persistent_roundtrip_and_corrupt_backup(tmp_path: Path) -> None:
+    from eager.core.storage import PersistentData
+
+    pfile = tmp_path / "persistent.json"
+    p = PersistentData(pfile)
+    p["route"] = "true_end"
+    p.save()
+
+    p2 = PersistentData(pfile)
+    assert p2.get("route") == "true_end"
+
+    pfile.write_text("{corrupt", encoding="utf-8")
+    p3 = PersistentData(pfile)
+    assert p3.get("route") is None
+    assert (tmp_path / "persistent.json.corrupt.bak").is_file()
+
+
+def test_golden_ir_cache_v1_roundtrip_and_hash_invalidation(tmp_path: Path) -> None:
+    import importlib.util
+    import sys
+
+    from eager.script.includes import load_graph_with_cache
+    from eager.script.ir import try_load_cached_graph
+
+    script_file = tmp_path / "main.es"
+    script_file.write_text(_GOLDEN_SCRIPT, encoding="utf-8")
+
+    build_export_path = Path(__file__).resolve().parents[4] / "packaging" / "build_export.py"
+    spec = importlib.util.spec_from_file_location("eager_golden_build_export", build_export_path)
+    assert spec is not None and spec.loader is not None
+    build_export = importlib.util.module_from_spec(spec)
+    sys.modules["eager_golden_build_export"] = build_export
+    spec.loader.exec_module(build_export)
+
+    cache_path = build_export.compile_script_ir_cache(script_file)
+    payload = json.loads(cache_path.read_text(encoding="utf-8"))
+    assert payload["format_version"] == 1
+
+    cached = try_load_cached_graph(script_file)
+    assert cached is not None
+    assert "start" in cached.nodes
+
+    # Mutating the script invalidates the SHA-256 cache and falls back cleanly
+    script_file.write_text(_GOLDEN_SCRIPT + '\nNarrator: "Updated"\n', encoding="utf-8")
+    assert try_load_cached_graph(script_file) is None
+    fresh = load_graph_with_cache(script_file)
+    assert "start" in fresh.nodes

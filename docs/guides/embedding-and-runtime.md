@@ -36,8 +36,9 @@ session = GameSession(
 | `stage` / `ui` / `screens` | `None` | Custom `StageDirector` / `UIOverlay` / `ScreenManager` instances; `None` builds the defaults. |
 | `headless` | `False` | `True` installs Null renderer/audio regardless of `backend`. |
 | `renderer` | `None` | Explicit renderer; `None` + (`headless` or `backend="null"`) installs `NullRenderer`, otherwise adopted on first `draw()`. |
+| `rng_seed` | `None` | Optional seed for the VM's `PCG32` generator (`None` seeds from OS entropy); preserved across `restart_story()`. |
 
-There is **no `rng_seed` parameter** on `GameSession` (see [Deterministic RNG](#deterministic-rng) below).
+`GameSession(..., rng_seed=42)` forwards the seed to its `StoryVM` (including across `restart_story()`); with `rng_seed=None` (the default), it seeds from OS entropy.
 
 Core loop (works headless; a windowed frontend interleaves `handle_key_press`/`handle_input`,
 `update(dt)`, and `draw(...)` calls):
@@ -283,14 +284,11 @@ Player-facing behavior:
 
 ## Deterministic RNG
 
-`StoryVM(graph, rng_seed=...)` seeds a PCG32 generator (used by the `random()`/`chance()`
+`StoryVM(graph, rng_seed=...)` and `GameSession(project_or_script, rng_seed=...)` seed a PCG32 generator (used by the `random()`/`chance()`
 script helpers). Its `[state, inc]` pair is stored in every snapshot/checkpoint
 (`rng_state`), so rollback, roll-forward, and save/load restore the exact upcoming random
-sequence. With no seed it is seeded from OS entropy — pass an explicit `rng_seed` for
-deterministic runs. `GameSession` has **no** `rng_seed` parameter: it constructs its VM
-seeded from OS entropy, and `restart_story()` likewise reseeds from OS entropy (a fresh
-`StoryVM` with no seed). For deterministic embedder runs, construct a `StoryVM` yourself
-with `rng_seed=...` and pass it to `GameSession`.
+sequence. With `rng_seed=None` (the default), it is seeded from OS entropy — pass an explicit
+`rng_seed` for deterministic runs (also reused on `GameSession.restart_story()`).
 
 ## Customization hooks for embedders
 
@@ -330,12 +328,12 @@ session.register_hook("arcade_challenge", _launch_arcade, parse_args=True)
   must drive the suspending screen itself (e.g. `session.screens.update(dt, session)`)
   until it calls `resume(...)`. If the suspending hook declared an `into`/`result_var`
   target, `resume(result=value)` writes that value to it before advancing.
-- **While suspended, save/load/choose/rollback are refused** (interim guard): `save_game`
-  returns `None`, `load_game`/`quickload` return `False`, and `choose`/`rollback`/
-  `roll_forward`/`rollback_to_backlog_index`/`replay_scene` are no-ops. Suspend state is
-  not part of the checkpoint/save schema, so persisting mid-suspension would silently lose
-  the pending hook result — suspend persistence is a known open limitation; resume first,
-  then save.
+- **While suspended, save/load/choose/rollback are refused by default** (`session.can_save`
+  is `False`): `save_game`/`quicksave` return `None`, `load_game`/`quickload` return `False`,
+  and `choose`/`rollback`/`roll_forward`/`rollback_to_backlog_index`/`replay_scene` are no-ops.
+  Embedders that manage their own re-entry state via `SaveManager.register_after_load(...)`
+  may pass `suspend(reason, allow_save=True)` so `session.can_save` stays `True` and
+  `save_game`/`quicksave` remain permitted during suspension.
 - `set_window_hooks(on_quit=..., on_fullscreen=...)` must be called by a windowed host for
   Quit to actually close the window: `request_quit()` autosaves and flushes persistent data,
   but if no `on_quit` callback is registered it simply returns `False` and nothing closes.

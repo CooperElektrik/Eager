@@ -177,8 +177,7 @@ def _parse_choice_meta(
         key, val = k.strip().lower(), v.strip()
         if key == "timeout":
             try:
-                if (t := float(val)) > 0.0:
-                    timeout = t
+                timeout = float(val)
             except ValueError as exc:
                 raise ParseError(
                     f"Invalid choice timeout '{val}'", line_number, start_col, end_col

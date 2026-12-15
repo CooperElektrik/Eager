@@ -9,10 +9,11 @@ surprise you if you assume the opposite.
 ## Save paths and slots
 
 - **Default save directory** is `$XDG_DATA_HOME/eager/<slug>/` when
-  `XDG_DATA_HOME` is set, otherwise `~/.local/share/eager/<slug>/` — on
-  **all** platforms (there are no Windows/macOS branches despite the
-  "platform-standard" docstring). Pass `save_dir=` to `GameSession` to
-  override.
+  `XDG_DATA_HOME` is set (on all platforms); otherwise `%LOCALAPPDATA%/eager/<slug>/`
+  (falling back to `~/AppData/Local/eager/<slug>/`) on Windows,
+  `~/Library/Application Support/eager/<slug>/` on macOS, and
+  `~/.local/share/eager/<slug>/` on Linux/other POSIX systems. Pass
+  `save_dir=` to `GameSession` to override.
 - **Slug derivation:** the slugified `[game] title` from `game.toml` when a
   config is available (a bare `GameSession(path)` auto-loads the sibling
   `game.toml`, so this now applies there too); otherwise the slugified
@@ -72,13 +73,14 @@ hooks by channel/track. Any identifier containing interpolation
 `check_unused=True`, on-disk files with known extensions that no reference
 resolves to are reported as unused.
 
-## Enum spelling policies (they differ — on purpose?)
+## Enum spelling policies
 
 | Enum | Unknown value policy |
 |---|---|
-| `TransitionKind.from_str` | Normalises `-`→`_` and **silently returns `cut`** for unknown values. (The validator is stricter than the runtime here.) |
+| `TransitionKind.from_str` | Normalises `-`→`_`, logs a warning, and returns `cut` for unknown values. (The validator is stricter than the runtime here.) |
 | `Anchor.from_str` | Aliases `top`/`bottom`/`left`/`right`/`middle`, then **raises** `ValueError`. |
-| Easing names (`get_easing`) | `None` → `linear`; unknown raises `ValueError` — but `~ move` catches it and falls back to `ease_in_out_quad`, while `~ camera` lets it propagate. See [Staging](../user-guide/staging-and-effects.md#easings). |
+| `ScaleMode.from_str` | Normalises `-`→`_`, aliases `cover` → `crop`, then **raises** `ValueError`. |
+| Easing names (`get_easing`) | `None` → `linear`; unknown raises `ValueError` — both `~ move` and `~ camera` catch it, log a warning, and fall back to `ease_in_out_quad`. See [Staging](../user-guide/staging-and-effects.md#easings). |
 
 ## Reserved / internal names (brief)
 
@@ -121,6 +123,7 @@ environment surface is:
 | `W_CYCLE` | warning | A cycle of jumps/calls among scenes. |
 | `W_INVALID_HOOK_ARG` | warning | A hook argument fails its `HOOK_SCHEMA` type check. |
 | `W_DUPLICATE_CHARACTER` | warning | Duplicate `@character` id; the later definition wins. |
+| `W_INVALID_CHOICE_TIMEOUT` | warning | Choice `timeout` is `<= 0` and will be ignored at runtime. |
 
 ## Developer tooling in `scripts/` and friends
 

@@ -16,7 +16,7 @@ from eager.core.hooks import BUILTIN_HOOK_NAMES
 from eager.script.assets import check_assets
 from eager.script.ast import ProjectConfig, resolve_project_entry
 from eager.script.graph import to_graph
-from eager.script.includes import parse_file
+from eager.script.includes import discover_includes, parse_file
 from eager.script.validator import validate
 from eager.vm.runtime import StoryRuntimeError, StoryVM
 
@@ -78,6 +78,17 @@ def _poll_script_watch(paths: Sequence[Path], mtimes: dict[Path, float | None]) 
             changed = True
             mtimes[path] = mtime
     return changed
+
+
+def _collect_watch_paths(script_path: Path) -> list[Path]:
+    """Collect the entry script, transitive @included scripts, and sibling game.toml."""
+    paths = discover_includes(script_path, missing_ok=True)
+    if not paths:
+        paths = [script_path]
+    cfg_path = script_path.resolve().parent / "game.toml"
+    if cfg_path.is_file() and cfg_path not in paths:
+        paths.append(cfg_path)
+    return paths
 
 
 def _supports_watch_paths(player_cls: Any) -> bool:
@@ -336,7 +347,7 @@ def _cmd_play(args: argparse.Namespace) -> int:
         except StoryRuntimeError as err:
             sys.stderr.write(f"Error: {err}\n")
             return 1
-    watch_paths: list[Path] = [script_path] if getattr(args, "watch", False) else []
+    watch_paths: list[Path] = _collect_watch_paths(script_path) if getattr(args, "watch", False) else []
     if args.backend == "null":
         return _run_null_session(
             session,

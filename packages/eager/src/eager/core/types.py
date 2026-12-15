@@ -335,6 +335,17 @@ class ScaleMode(str, Enum):
         "fit_height",
     )
 
+    @classmethod
+    def from_str(cls, val: str) -> ScaleMode:
+        """Parse a scale mode name or alias (``"cover"`` -> ``CROP``)."""
+        clean = val.strip().lower().replace("-", "_")
+        if clean == "cover":
+            return cls.CROP
+        for member in cls:
+            if member.value == clean or member.name.lower() == clean:
+                return member
+        raise ValueError(f"Unknown scale mode value: '{val}'")
+
 
 class TransitionKind(str, Enum):
     """Standard visual transition types."""
@@ -351,7 +362,11 @@ class TransitionKind(str, Enum):
     @classmethod
     def from_str(cls, val: str) -> TransitionKind:
         clean = val.strip().lower().replace("-", "_")
-        return next((m for m in cls if m.value == clean or m.name.lower() == clean), cls.CUT)
+        match = next((m for m in cls if m.value == clean or m.name.lower() == clean), None)
+        if match is not None:
+            return match
+        logger.warning("Unknown transition kind %r; falling back to 'cut'", val)
+        return cls.CUT
 
 
 # ── Exceptions ───────────────────────────────────────────────────────────────

@@ -120,6 +120,7 @@ class GameSession:
         screens: ScreenManager | Any | None = None,
         headless: bool = False,
         renderer: Any = None,
+        rng_seed: int | None = None,
     ) -> None:
         self.script_path = (
             Path(project_or_script) if isinstance(project_or_script, (str, Path)) else None
@@ -127,6 +128,7 @@ class GameSession:
         self.backend = backend
         self.asset_dir = Path(asset_dir) if asset_dir is not None else None
         self._custom_save_dir = Path(save_dir) if save_dir is not None else None
+        self._rng_seed = rng_seed
         # Resolve the project entry (and its game.toml) up front so a bare
         # GameSession(path) honours [window]/[scenes]/[game] settings instead
         # of silently discarding the loaded ProjectConfig. An explicitly
@@ -199,6 +201,7 @@ class GameSession:
         )
         self._suspended = False
         self._suspend_reason: str | None = None
+        self._suspend_allow_save: bool = False
         self._pending_hook_result_var: str | None = None
         self._computed_vars: dict[str, Callable[[], Any]] = {}
         self._video_paused_channels: list[str] = []
@@ -212,7 +215,7 @@ class GameSession:
             self.vm = project_or_script
             self.vm.set_variable("persistent", self.persistent)
         else:
-            self.vm = StoryVM(self.graph, persistent=self.persistent)
+            self.vm = StoryVM(self.graph, rng_seed=self._rng_seed, persistent=self.persistent)
         self.vm.translate_fn = self.translations.translate
         self.dispatcher = EventDispatcher()
         if audio_backend is None and (headless or backend == "null"):
@@ -466,6 +469,7 @@ class GameSession:
         self.dialogue.clear_prompts()
         self._suspended = False
         self._suspend_reason = None
+        self._suspend_allow_save = False
         self._pending_hook_result_var = None
         self.pacer.reset_transient(clear_playback=clear_playback)
         if mode is not None:
@@ -502,10 +506,16 @@ class GameSession:
     def suspend_reason(self) -> str | None:
         return self._suspend_reason
 
-    def suspend(self, reason: str | None = None) -> None:
+    @property
+    def can_save(self) -> bool:
+        """True if saving is currently allowed (not suspended, or suspended with ``allow_save=True``)."""
+        return (not self._suspended) or self._suspend_allow_save
+
+    def suspend(self, reason: str | None = None, *, allow_save: bool = False) -> None:
         """Cooperatively pause VM stepping at the current hook until :meth:`resume` is called."""
         self._suspended = True
         self._suspend_reason = reason
+        self._suspend_allow_save = allow_save
         self.pacer.skip_mode = False
         self.pacer.auto_mode = False
 
@@ -521,6 +531,7 @@ class GameSession:
         target_var = self._pending_hook_result_var
         self._suspended = False
         self._suspend_reason = None
+        self._suspend_allow_save = False
         self._pending_hook_result_var = None
         if result is not _UNSET and target_var is not None:
             self._assign_hook_result(target_var, result)
@@ -807,7 +818,7 @@ class GameSession:
         of the checkpoint schema, so saving mid-suspension would silently
         lose the pending hook result.
         """
-        if self._suspended:
+        if self._suspended and not self._suspend_allow_save:
             logger.warning("save_game(%r) refused while session is suspended", slot_name)
             return None
         return self.saves.save_game(slot_name)
@@ -825,7 +836,7 @@ class GameSession:
 
     def quicksave(self) -> Any:
         """Quicksave current checkpoint."""
-        if self._suspended:
+        if self._suspended and not self._suspend_allow_save:
             logger.warning("quicksave() refused while session is suspended")
             return None
         return self.saves.quicksave()
@@ -926,6 +937,7 @@ class GameSession:
         logger.info("Restarting story session")
         self.vm = StoryVM(
             self.graph,
+            rng_seed=self._rng_seed,
             persistent=self.persistent,
             computed_vars=self._computed_vars,
         )

@@ -47,6 +47,33 @@ def test_get_default_save_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     assert save_dir.is_dir()
 
 
+def test_get_default_save_dir_platform_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    import sys
+
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert get_default_save_dir("vn") == (tmp_path / "home" / ".local" / "share" / "eager" / "vn").resolve()
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert (
+        get_default_save_dir("vn")
+        == (tmp_path / "home" / "Library" / "Application Support" / "eager" / "vn").resolve()
+    )
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    assert get_default_save_dir("vn") == (tmp_path / "home" / "AppData" / "Local" / "eager" / "vn").resolve()
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
+    assert get_default_save_dir("vn") == (tmp_path / "localappdata" / "eager" / "vn").resolve()
+
+    # Explicit XDG_DATA_HOME overrides platform-specific defaults.
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    assert get_default_save_dir("vn") == (tmp_path / "xdg" / "eager" / "vn").resolve()
+
+
 def test_safe_read_json_corrupt_creates_backup(tmp_path: Path):
     corrupt_file = tmp_path / "save_slot_1.json"
     corrupt_content = '{"unclosed_bracket": 123'

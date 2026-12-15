@@ -261,6 +261,12 @@ def validate(
                         f"hook '{cmd or 'dynamic'}' interpolation",
                     )
             elif isinstance(item, ParsedChoiceSet):
+                if item.timeout is not None and item.timeout <= 0:
+                    _warn(
+                        f"Choice timeout must be positive (got {item.timeout}); timer will be ignored",
+                        item.line_number,
+                        code="W_INVALID_CHOICE_TIMEOUT",
+                    )
                 for opt in item.options:
                     if opt.target is not None:
                         references.append((opt.target, opt.line_number, "choice"))

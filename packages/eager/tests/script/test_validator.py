@@ -438,3 +438,16 @@ def test_duplicate_character_warns() -> None:
         )
     )
     assert any(w.code == "W_DUPLICATE_CHARACTER" for w in result.warnings)
+
+
+def test_non_positive_choice_timeout_warns() -> None:
+    for bad_timeout in ("0", "-2"):
+        result = validate(
+            parse(
+                f"## S --- s\n"
+                f"? Wait (a) [timeout={bad_timeout}]\n"
+                f"? Go (a)\n"
+                f"## A --- a\nNarrator: Done.\n"
+            )
+        )
+        assert any(w.code == "W_INVALID_CHOICE_TIMEOUT" for w in result.warnings), bad_timeout

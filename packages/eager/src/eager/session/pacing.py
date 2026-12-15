@@ -67,7 +67,10 @@ class PlaybackPacer:
 
     def sync_choice_timeout(self, prompt: Any) -> None:
         """Sync choice timeout timers from an active ChoicePromptEvent (or None)."""
-        self._choice_timeout_remaining = prompt.timeout if prompt is not None else None
+        raw_timeout = prompt.timeout if prompt is not None else None
+        self._choice_timeout_remaining = (
+            raw_timeout if (raw_timeout is not None and raw_timeout > 0.0) else None
+        )
         self._choice_timeout_total = self._choice_timeout_remaining
 
     def mark_beat_seen(self, beat_key: str) -> bool:

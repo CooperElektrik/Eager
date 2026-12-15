@@ -178,7 +178,16 @@ class StageCompositor:
         easing: str = "ease_in_out_quad",
     ) -> None:
         """Pan and/or zoom the 2D stage camera."""
-        ease_fn = None if duration <= 0.0 else get_easing(easing)
+        if duration <= 0.0:
+            ease_fn = None
+        else:
+            try:
+                ease_fn = get_easing(easing)
+            except ValueError:
+                logger.warning(
+                    "Unknown camera easing %r; falling back to 'ease_in_out_quad'", easing
+                )
+                ease_fn = get_easing("ease_in_out_quad")
         for attr, target in (
             ("camera_x", None if x is None else float(x)),
             ("camera_y", None if y is None else float(y)),

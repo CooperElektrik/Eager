@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `GameSession(..., rng_seed=...)` constructor parameter forwarding an explicit `PCG32` seed to `StoryVM` (including across `restart_story()`).
+- `eager play --watch` now collects transitive `@include`d `.es` scripts and sibling `game.toml` in addition to the entry script.
+- `ScaleMode.from_str()` (supporting the `"cover"` alias -> `CROP`) in `eager.core.types`.
+- `W_INVALID_CHOICE_TIMEOUT` validator warning when a timed choice specifies `timeout <= 0`.
+- `GameSession.suspend(..., allow_save=True)` opt-in and `GameSession.can_save` property for embedders managing custom re-entry state.
+- Stability, Deprecation & Migration guide (`docs/guides/stability-and-migration.md`) plus golden schema/IR-cache and `__all__` public API contract tests.
+
+### Changed
+
+- `get_default_save_dir()` now uses platform-native data directories (`%LOCALAPPDATA%\eager\<slug>` on Windows, `~/Library/Application Support/eager/<slug>` on macOS, `~/.local/share/eager/<slug>` on Linux/POSIX) when `XDG_DATA_HOME` is unset, while preserving `XDG_DATA_HOME` as an explicit override on all platforms.
+- `TransitionKind.from_str()` now logs a warning when falling back to `cut`, and `StageCompositor.set_camera()` catches unknown easing names with a warning and falls back to `ease_in_out_quad` (matching `~ move`).
+
 ## [0.10.0] - 2026-12-15
 
 ### Added

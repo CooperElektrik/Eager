@@ -96,6 +96,7 @@ nav:
       - Import Conventions: guides/import-conventions.md
       - Embedding & Runtime: guides/embedding-and-runtime.md
       - Conventions & Sharp Edges: guides/conventions.md
+      - Stability & Migration: guides/stability-and-migration.md
     - Screenplay & DSL:
       - Expression Evaluation: guides/expression-evaluation.md
       - Hook Parsing: guides/hook-parsing.md

@@ -190,3 +190,25 @@ def test_vec2_geometry_invariants() -> None:
     large1 = Vec2(1e300, 0.0)
     large2 = Vec2(-1e300, 0.0)
     assert not math.isinf(large1.distance_to(large2))
+
+
+def test_enum_from_str_and_camera_easing_fallback(caplog: pytest.LogCaptureFixture) -> None:
+    import logging
+
+    from eager.core.types import ScaleMode, TransitionKind
+    from eager.stage.compositor import StageCompositor
+
+    assert ScaleMode.from_str("cover") == ScaleMode.CROP
+    assert ScaleMode.from_str("fit-width") == ScaleMode.FIT_WIDTH
+    with pytest.raises(ValueError, match="Unknown scale mode"):
+        ScaleMode.from_str("bogus")
+
+    with caplog.at_level(logging.WARNING):
+        assert TransitionKind.from_str("unknown_fx") == TransitionKind.CUT
+    assert "Unknown transition kind" in caplog.text
+
+    caplog.clear()
+    comp = StageCompositor()
+    with caplog.at_level(logging.WARNING):
+        comp.set_camera(x=10.0, duration=0.5, easing="not_an_easing")
+    assert "Unknown camera easing" in caplog.text

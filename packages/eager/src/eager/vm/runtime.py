@@ -468,7 +468,10 @@ class StoryVM:
                     enabled,
                 )
             )
-        return ChoicePromptEvent(tuple(options), item.source_line, item.timeout, item.default_index)
+        effective_timeout = (
+            item.timeout if (item.timeout is not None and item.timeout > 0.0) else None
+        )
+        return ChoicePromptEvent(tuple(options), item.source_line, effective_timeout, item.default_index)
 
     def _make_input_prompt(self, item: PromptInput) -> TextInputPromptEvent:
         return TextInputPromptEvent(

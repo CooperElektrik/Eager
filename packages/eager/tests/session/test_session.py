@@ -1555,3 +1555,45 @@ def test_load_slot_at_choice_prompt_into_fresh_session_restores_prompt_event(
         "Ask about castle",
         "Ask about forest",
     ]
+
+
+def test_session_rng_seed_is_deterministic_across_runs_and_restart(tmp_path: Path) -> None:
+    story = """
+## Start --- start
+$ r1 = random()
+$ r2 = random()
+Narrator: Rolled [r1] and [r2].
+"""
+    graph = eager.script.parse_graph(story)
+    s1 = GameSession(graph, save_dir=tmp_path / "s1", headless=True, rng_seed=12345)
+    s2 = GameSession(graph, save_dir=tmp_path / "s2", headless=True, rng_seed=12345)
+
+    ev1 = s1.advance()
+    ev2 = s2.advance()
+    assert isinstance(ev1, DialogueEvent) and isinstance(ev2, DialogueEvent)
+    assert ev1.text == ev2.text
+    first_pair = (s1.vm.get_variable("r1"), s1.vm.get_variable("r2"))
+    assert first_pair == (s2.vm.get_variable("r1"), s2.vm.get_variable("r2"))
+
+    s1.restart_story()
+    assert (s1.vm.get_variable("r1"), s1.vm.get_variable("r2")) == first_pair
+
+
+def test_session_suspend_allow_save_opt_in(tmp_path: Path) -> None:
+    graph = eager.script.parse_graph("## Start --- start\nNarrator: Hello.\n")
+    session = GameSession(graph, save_dir=tmp_path, headless=True)
+    session.advance()
+    assert session.can_save is True
+
+    session.suspend("modal")
+    assert session.can_save is False
+    assert session.save_game("blocked") is None
+    assert session.quicksave() is None
+
+    session.suspend("modal", allow_save=True)
+    assert session.can_save is True
+    assert session.save_game("allowed") is not None
+    assert session.quicksave() is not None
+
+    session.resume(advance=False)
+    assert session.can_save is True

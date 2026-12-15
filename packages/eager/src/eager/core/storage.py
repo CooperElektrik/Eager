@@ -9,6 +9,7 @@ import logging
 import math
 import os
 import shutil
+import sys
 from dataclasses import asdict, dataclass, fields, is_dataclass
 from enum import Enum
 from pathlib import Path
@@ -100,11 +101,15 @@ def safe_resolve(
 
 def get_default_save_dir(game_name: str = "default") -> Path:
     """Return platform-standard save data directory."""
-    base = (
-        Path(xdg)
-        if (xdg := os.environ.get("XDG_DATA_HOME"))
-        else (Path.home() / ".local" / "share")
-    )
+    if xdg := os.environ.get("XDG_DATA_HOME"):
+        base = Path(xdg)
+    elif sys.platform == "win32":
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        base = Path(local_app_data) if local_app_data else (Path.home() / "AppData" / "Local")
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path.home() / ".local" / "share"
     eager_root = (base / "eager").resolve()
     if not game_name or game_name in (".", "..") or "/" in game_name or "\\" in game_name:
         raise StorageError(f"Invalid game_name for save directory: {game_name!r}")

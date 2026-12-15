@@ -483,3 +483,32 @@ def test_cli_play_pyglet_watch_unsupported_warns_and_continues(
     err = capsys.readouterr().err
     assert "Warning: --watch" in err
     assert "watch_paths" in err
+
+
+def test_cli_play_watch_collects_includes_and_game_toml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chapter = tmp_path / "chapter.es"
+    chapter.write_text("## Chapter --- chapter\nNarrator: In chapter.\n", encoding="utf-8")
+    main_es = tmp_path / "main.es"
+    main_es.write_text(
+        '## Start --- start\n@include "chapter.es"\nNarrator: Main.\n', encoding="utf-8"
+    )
+    game_toml = tmp_path / "game.toml"
+    game_toml.write_text('[game]\ntitle = "Watch Test"\nentry_script = "main.es"\n', encoding="utf-8")
+
+    captured: dict[str, Any] = {}
+
+    class FakePlayer:
+        def __init__(self, **kwargs: Any) -> None:
+            captured["kwargs"] = kwargs
+
+        def run(self) -> None:
+            pass
+
+    _install_fake_player_module(monkeypatch, FakePlayer)
+    assert main(["play", str(tmp_path), "--backend", "pyglet", "--watch"]) == 0
+    watched = [Path(p).resolve() for p in captured["kwargs"]["watch_paths"]]
+    assert main_es.resolve() in watched
+    assert chapter.resolve() in watched
+    assert game_toml.resolve() in watched

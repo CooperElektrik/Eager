@@ -975,3 +975,28 @@ Narrator: done
     assert vm.get_variable("roll") == 1
     assert vm.get_variable("hit") is True
     assert vm.get_variable("read_seen") == "user-seen"
+
+
+def test_runtime_choice_condition_error_logs_warning_and_disables_option(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    from eager.core.events import ChoicePromptEvent
+
+    script = """\
+## Start --- start
+? Broken (start) if undefined_var > 0
+? Safe (end)
+
+## End --- end
+Narrator: Done.
+"""
+    vm = StoryVM(parse_graph(script))
+    vm.step()  # SceneEnterEvent
+    with caplog.at_level(logging.WARNING):
+        prompt = vm.step()
+    assert isinstance(prompt, ChoicePromptEvent)
+    assert prompt.options[0].enabled is False
+    assert prompt.options[1].enabled is True
+    assert "Error evaluating choice condition" in caplog.text
